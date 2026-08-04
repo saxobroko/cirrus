@@ -1,0 +1,198 @@
+/** OpenSubsonic / Subsonic API types used by Cirrus */
+
+export interface SubsonicResponse<T = Record<string, unknown>> {
+  'subsonic-response': {
+    status: 'ok' | 'failed'
+    version: string
+    type?: string
+    serverVersion?: string
+    openSubsonic?: boolean
+    error?: { code: number; message: string }
+  } & T
+}
+
+export interface Artist {
+  id: string
+  name: string
+  albumCount?: number
+  coverArt?: string
+  artistImageUrl?: string
+  starred?: string
+}
+
+export interface Album {
+  id: string
+  name: string
+  artist?: string
+  artistId?: string
+  coverArt?: string
+  songCount?: number
+  duration?: number
+  year?: number
+  genre?: string
+  created?: string
+  starred?: string
+  playCount?: number
+  userRating?: number
+  song?: Song[]
+}
+
+export interface Song {
+  id: string
+  parent?: string
+  title: string
+  album?: string
+  albumId?: string
+  artist?: string
+  artistId?: string
+  track?: number
+  year?: number
+  genre?: string
+  size?: number
+  contentType?: string
+  suffix?: string
+  duration?: number
+  bitRate?: number
+  path?: string
+  coverArt?: string
+  userRating?: number
+  averageRating?: number
+  playCount?: number
+  discNumber?: number
+  created?: string
+  starred?: string
+  type?: string
+  isDir?: boolean
+  isVideo?: boolean
+}
+
+export interface Playlist {
+  id: string
+  name: string
+  comment?: string
+  owner?: string
+  public?: boolean
+  songCount?: number
+  duration?: number
+  created?: string
+  changed?: string
+  coverArt?: string
+  entry?: Song[]
+}
+
+export interface SearchResult {
+  artist?: Artist[]
+  album?: Album[]
+  song?: Song[]
+  /** Client-side / local library only — not all servers return this */
+  playlist?: Playlist[]
+}
+
+export interface Genre {
+  value: string
+  songCount: number
+  albumCount: number
+}
+
+/** Plain lyrics from classic getLyrics */
+export interface Lyrics {
+  artist?: string
+  title?: string
+  value?: string
+}
+
+/** OpenSubsonic structured lyrics line */
+export interface StructuredLyricLine {
+  start?: number
+  value: string
+}
+
+export interface StructuredLyrics {
+  lang?: string
+  synced?: boolean
+  displayArtist?: string
+  displayTitle?: string
+  offset?: number
+  line?: StructuredLyricLine[]
+}
+
+export type AlbumListType =
+  | 'random'
+  | 'newest'
+  | 'highest'
+  | 'frequent'
+  | 'recent'
+  | 'alphabeticalByName'
+  | 'alphabeticalByArtist'
+  | 'starred'
+  | 'byYear'
+  | 'byGenre'
+
+export type CloudflareAuthMode = 'none' | 'service-token' | 'jwt' | 'custom'
+
+export interface CloudflareConfig {
+  mode: CloudflareAuthMode
+  /** Access Service Token Client ID */
+  clientId: string
+  /** Access Service Token Client Secret */
+  clientSecret: string
+  /** CF_Authorization / Cf-Access-Jwt-Assertion JWT */
+  jwt: string
+  /** Extra headers (name → value) for custom mode or extras */
+  customHeaders: Record<string, string>
+}
+
+/** Where music comes from for this account */
+export type LibraryKind = 'local' | 'external'
+
+export interface ServerConfig {
+  name: string
+  url: string
+  username: string
+  /** Stored only for token generation; prefer not logging */
+  password: string
+  /** Use plaintext password auth (legacy Subsonic) */
+  legacyAuth: boolean
+  cloudflare: CloudflareConfig
+  /**
+   * local = Cirrus hosts the library (built-in media server / Navidrome alternative)
+   * external = remote Subsonic/Navidrome URL
+   */
+  kind?: LibraryKind
+}
+
+/** Sentinel URL stored for local library mode */
+export const LOCAL_LIBRARY_URL = '__cirrus_local__'
+
+export function isLocalLibrary(config: ServerConfig | null | undefined): boolean {
+  if (!config) return false
+  return config.kind === 'local' || config.url === LOCAL_LIBRARY_URL
+}
+
+export const defaultCloudflareConfig = (): CloudflareConfig => ({
+  mode: 'none',
+  clientId: '',
+  clientSecret: '',
+  jwt: '',
+  customHeaders: {},
+})
+
+export const defaultServerConfig = (): ServerConfig => ({
+  name: 'My Server',
+  url: '',
+  username: '',
+  password: '',
+  legacyAuth: false,
+  cloudflare: defaultCloudflareConfig(),
+  kind: 'external',
+})
+
+export const localLibraryConfig = (username: string): ServerConfig => ({
+  name: 'Cirrus Library',
+  url: LOCAL_LIBRARY_URL,
+  username: username || 'user',
+  password: 'local',
+  legacyAuth: true,
+  cloudflare: defaultCloudflareConfig(),
+  kind: 'local',
+})

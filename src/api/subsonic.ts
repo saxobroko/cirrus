@@ -1,0 +1,666 @@
+import SparkMD5 from 'spark-md5'
+import type {
+  Album,
+  AlbumListType,
+  Artist,
+  Genre,
+  Playlist,
+  SearchResult,
+  ServerConfig,
+  Song,
+  SubsonicResponse,
+} from './types'
+import { isLocalLibrary } from './types'
+import {
+  buildCloudflareHeaders,
+  shouldUseServerProxy,
+} from '../lib/cloudflare'
+import { getApiBase, getHostAccessHeaders } from '../lib/api-base'
+import { cirrusFetch } from '../lib/cirrus-fetch'
+import { getToken } from './account'
+
+const CLIENT_NAME = 'Cirrus'
+const API_VERSION = '1.16.1'
+
+function randomSalt(length = 12): string {
+  const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+  const arr = new Uint8Array(length)
+  crypto.getRandomValues(arr)
+  return Array.from(arr, (b) => chars[b % chars.length]).join('')
+}
+
+/**
+ * Auth params for one-shot API calls. Uses a fresh salt each time (fine for
+ * JSON endpoints that are not used as long-lived media URLs).
+ */
+function authParams(config: ServerConfig): Record<string, string> {
+  if (config.legacyAuth) {
+    return {
+      u: config.username,
+      p: config.password,
+      v: API_VERSION,
+      c: CLIENT_NAME,
+      f: 'json',
+    }
+  }
+  const salt = randomSalt()
+  const token = SparkMD5.hash(config.password + salt)
+  return {
+    u: config.username,
+    t: token,
+    s: salt,
+    v: API_VERSION,
+    c: CLIENT_NAME,
+    f: 'json',
+  }
+}
+
+/**
+ * Stable auth for media URLs (stream / cover art). Reusing a session salt keeps
+ * <audio src> and <img src> stable across React re-renders so the browser does
+ * not constantly reload the media element.
+ */
+const mediaAuthCache = new Map<string, { salt: string; token: string; password: string }>()
+
+function mediaAuthParams(config: ServerConfig): Record<string, string> {
+  if (config.legacyAuth) {
+    return {
+      u: config.username,
+      p: config.password,
+      v: API_VERSION,
+      c: CLIENT_NAME,
+      f: 'json',
+    }
+  }
+  const key = `${config.url}|${config.username}`
+  const cached = mediaAuthCache.get(key)
+  if (cached && cached.password === config.password) {
+    return {
+      u: config.username,
+      t: cached.token,
+      s: cached.salt,
+      v: API_VERSION,
+      c: CLIENT_NAME,
+      f: 'json',
+    }
+  }
+  const salt = randomSalt(16)
+  const token = SparkMD5.hash(config.password + salt)
+  mediaAuthCache.set(key, { salt, token, password: config.password })
+  return {
+    u: config.username,
+    t: token,
+    s: salt,
+    v: API_VERSION,
+    c: CLIENT_NAME,
+    f: 'json',
+  }
+}
+
+function localOrigin(): string {
+  const api = getApiBase()
+  if (api) return api
+  try {
+    if (typeof window !== 'undefined' && /^https?:/.test(window.location.protocol)) {
+      return window.location.origin
+    }
+  } catch {
+    /* ignore */
+  }
+  return ''
+}
+
+function baseUrl(config: ServerConfig): string {
+  // Built-in Cirrus library — hit /rest on this Cirrus host (no Navidrome)
+  if (isLocalLibrary(config)) {
+    return localOrigin()
+  }
+  // Same-origin proxy when Cloudflare Zero Trust is enabled (service token / JWT)
+  if (shouldUseServerProxy(config.cloudflare)) {
+    const api = getApiBase()
+    if (api) return `${api}/api/proxy`
+    return `${window.location.origin}/api/proxy`
+  }
+  return config.url.replace(/\/+$/, '')
+}
+
+function needsAccessToken(config: ServerConfig): boolean {
+  return isLocalLibrary(config) || shouldUseServerProxy(config.cloudflare)
+}
+
+function buildUrl(
+  config: ServerConfig,
+  endpoint: string,
+  params: Record<string, string | number | boolean | undefined> = {},
+  opts?: { stableAuth?: boolean },
+): string {
+  const root = baseUrl(config).replace(/\/+$/, '')
+  let origin = root
+  if (!origin) {
+    origin =
+      typeof window !== 'undefined' && /^https?:/.test(window.location.protocol)
+        ? window.location.origin
+        : 'http://127.0.0.1'
+  }
+  // proxy base already ends with /api/proxy; local/external root is host
+  const restBase = shouldUseServerProxy(config.cloudflare) && !isLocalLibrary(config)
+    ? `${origin}/rest/${endpoint}`
+    : `${origin}/rest/${endpoint}`
+
+  const url = new URL(restBase)
+  const auth = opts?.stableAuth ? mediaAuthParams(config) : authParams(config)
+  const all = { ...auth, ...params }
+  for (const [k, v] of Object.entries(all)) {
+    if (v !== undefined && v !== '') url.searchParams.set(k, String(v))
+  }
+  if (needsAccessToken(config)) {
+    const token = getToken()
+    if (token) url.searchParams.set('access_token', token)
+  }
+  return url.toString()
+}
+
+async function readSubsonicJson<T>(res: Response): Promise<T> {
+  const text = await res.text()
+  if (!text) throw new Error('Empty response from music server')
+
+  const contentType = res.headers.get('content-type') || ''
+  if (contentType.includes('text/html') || text.trimStart().startsWith('<')) {
+    throw new Error(
+      'Received HTML instead of JSON — Cloudflare Access login page or proxy error. Check Zero Trust credentials.',
+    )
+  }
+
+  let json: SubsonicResponse<T> | { error?: string }
+  try {
+    json = JSON.parse(text) as SubsonicResponse<T> | { error?: string }
+  } catch {
+    const snippet = text.slice(0, 160).replace(/\s+/g, ' ')
+    const truncated =
+      !text.trimEnd().endsWith('}') && !text.trimEnd().endsWith(']')
+        ? ' Response looks truncated — update Cirrus so the proxy buffers JSON API calls.'
+        : ''
+    throw new Error(
+      `Music server returned invalid JSON (${snippet}…).${truncated}`,
+    )
+  }
+
+  if ('error' in json && json.error && !('subsonic-response' in json)) {
+    throw new Error(String(json.error))
+  }
+
+  const body = (json as SubsonicResponse<T>)['subsonic-response']
+  if (!body) throw new Error('Invalid Subsonic response (missing subsonic-response)')
+  if (body.status === 'failed') {
+    throw new Error(body.error?.message || `Subsonic error ${body.error?.code}`)
+  }
+  return body as T
+}
+
+export async function subsonicFetch<T>(
+  config: ServerConfig,
+  endpoint: string,
+  params: Record<string, string | number | boolean | undefined> = {},
+): Promise<T> {
+  const url = buildUrl(config, endpoint, params)
+  const headers: Record<string, string> = {}
+  const viaProxy = shouldUseServerProxy(config.cloudflare)
+  const local = isLocalLibrary(config)
+  if (!viaProxy && !local) {
+    Object.assign(headers, buildCloudflareHeaders(config.cloudflare))
+  } else {
+    const token = getToken()
+    if (token) headers.Authorization = `Bearer ${token}`
+    Object.assign(headers, getHostAccessHeaders())
+  }
+
+  // Local library + proxy both hit Cirrus host — use cirrusFetch
+  const res =
+    viaProxy || local
+      ? await cirrusFetch(url, {
+          method: 'GET',
+          headers,
+          credentials: 'omit',
+        })
+      : await fetch(url, {
+          method: 'GET',
+          headers,
+          credentials: 'omit',
+        })
+
+  if (res.status === 302 || res.status === 401 || res.status === 403) {
+    const text = await res.text().catch(() => '')
+    if (
+      res.headers.get('cf-mitigated') ||
+      text.includes('cloudflare') ||
+      text.includes('Access') ||
+      res.status === 302
+    ) {
+      throw new Error(
+        'Blocked by Cloudflare Zero Trust. Check your Access service token or JWT configuration.',
+      )
+    }
+    throw new Error(`HTTP ${res.status}: ${res.statusText || text.slice(0, 80)}`)
+  }
+
+  if (!res.ok) {
+    let detail = res.statusText || ''
+    try {
+      const errBody = JSON.parse(await res.clone().text()) as { error?: string }
+      if (errBody.error) detail = errBody.error
+    } catch {
+      /* ignore */
+    }
+    throw new Error(detail ? `HTTP ${res.status}: ${detail}` : `HTTP ${res.status}`)
+  }
+
+  return readSubsonicJson<T>(res)
+}
+
+/** Like subsonicFetch but supports repeated query keys (songId, songIdToAdd, …). */
+async function subsonicFetchMultiParam<T>(
+  config: ServerConfig,
+  endpoint: string,
+  params: Record<string, string | number | boolean | undefined> = {},
+  multi: [string, string][] = [],
+): Promise<T> {
+  const url = new URL(`${baseUrl(config)}/rest/${endpoint}`)
+  const auth = authParams(config)
+  for (const [k, v] of Object.entries({ ...auth, ...params })) {
+    if (v !== undefined && v !== '') url.searchParams.set(k, String(v))
+  }
+  for (const [k, v] of multi) {
+    url.searchParams.append(k, v)
+  }
+  if (shouldUseServerProxy(config.cloudflare)) {
+    const token = getToken()
+    if (token) url.searchParams.set('access_token', token)
+  }
+
+  const headers: Record<string, string> = {}
+  const viaProxy = shouldUseServerProxy(config.cloudflare)
+  const local = isLocalLibrary(config)
+  if (!viaProxy && !local) {
+    Object.assign(headers, buildCloudflareHeaders(config.cloudflare))
+  } else {
+    const token = getToken()
+    if (token) headers.Authorization = `Bearer ${token}`
+    Object.assign(headers, getHostAccessHeaders())
+  }
+  const res =
+    viaProxy || local
+      ? await cirrusFetch(url.toString(), {
+          method: 'GET',
+          headers,
+          credentials: 'omit',
+        })
+      : await fetch(url.toString(), {
+          method: 'GET',
+          headers,
+          credentials: 'omit',
+        })
+
+  if (!res.ok) {
+    let detail = res.statusText || ''
+    try {
+      const errBody = JSON.parse(await res.clone().text()) as { error?: string }
+      if (errBody.error) detail = errBody.error
+    } catch {
+      /* ignore */
+    }
+    throw new Error(detail ? `HTTP ${res.status}: ${detail}` : `HTTP ${res.status}`)
+  }
+  return readSubsonicJson<T>(res)
+}
+
+export async function ping(config: ServerConfig) {
+  return subsonicFetch<{
+    status: string
+    version: string
+    type?: string
+    serverVersion?: string
+    openSubsonic?: boolean
+  }>(config, 'ping.view')
+}
+
+export async function getAlbumList2(
+  config: ServerConfig,
+  type: AlbumListType = 'newest',
+  size = 50,
+  offset = 0,
+  extra: Record<string, string | number | undefined> = {},
+) {
+  const body = await subsonicFetch<{ albumList2?: { album?: Album[] } }>(
+    config,
+    'getAlbumList2.view',
+    { type, size, offset, ...extra },
+  )
+  return body.albumList2?.album ?? []
+}
+
+export async function getAlbum(config: ServerConfig, id: string) {
+  const body = await subsonicFetch<{ album?: Album }>(config, 'getAlbum.view', { id })
+  return body.album
+}
+
+export async function getArtist(config: ServerConfig, id: string) {
+  const body = await subsonicFetch<{
+    artist?: Artist & { album?: Album[] }
+  }>(config, 'getArtist.view', { id })
+  return body.artist
+}
+
+export async function getArtists(config: ServerConfig) {
+  const body = await subsonicFetch<{
+    artists?: { index?: { name: string; artist?: Artist[] }[] }
+  }>(config, 'getArtists.view')
+  const list: Artist[] = []
+  for (const idx of body.artists?.index ?? []) {
+    for (const a of idx.artist ?? []) list.push(a)
+  }
+  return list
+}
+
+export async function search3(config: ServerConfig, query: string, count = 20) {
+  const body = await subsonicFetch<{ searchResult3?: SearchResult }>(
+    config,
+    'search3.view',
+    {
+      query,
+      artistCount: count,
+      albumCount: count,
+      songCount: count,
+    },
+  )
+  return body.searchResult3 ?? {}
+}
+
+export async function getPlaylists(config: ServerConfig) {
+  const body = await subsonicFetch<{ playlists?: { playlist?: Playlist[] } }>(
+    config,
+    'getPlaylists.view',
+  )
+  return body.playlists?.playlist ?? []
+}
+
+export async function getPlaylist(config: ServerConfig, id: string) {
+  const body = await subsonicFetch<{ playlist?: Playlist }>(config, 'getPlaylist.view', {
+    id,
+  })
+  return body.playlist
+}
+
+/** Create a playlist. Optionally seed with song IDs. */
+export async function createPlaylist(
+  config: ServerConfig,
+  name: string,
+  songIds: string[] = [],
+) {
+  const params: Record<string, string | number | boolean | undefined> = { name }
+  // Subsonic accepts repeated songId params; encode manually if needed
+  const body = await subsonicFetchMultiParam<{ playlist?: Playlist }>(
+    config,
+    'createPlaylist.view',
+    params,
+    songIds.map((id) => ['songId', id]),
+  )
+  return body.playlist
+}
+
+/** Replace playlist name / add or remove songs by id. */
+export async function updatePlaylist(
+  config: ServerConfig,
+  playlistId: string,
+  opts: {
+    name?: string
+    comment?: string
+    songIdsToAdd?: string[]
+    songIndicesToRemove?: number[]
+  } = {},
+) {
+  const params: Record<string, string | number | boolean | undefined> = {
+    playlistId,
+    name: opts.name,
+    comment: opts.comment,
+  }
+  const multi: [string, string][] = []
+  for (const id of opts.songIdsToAdd ?? []) multi.push(['songIdToAdd', id])
+  for (const idx of opts.songIndicesToRemove ?? []) {
+    multi.push(['songIndexToRemove', String(idx)])
+  }
+  await subsonicFetchMultiParam(config, 'updatePlaylist.view', params, multi)
+}
+
+export async function deletePlaylist(config: ServerConfig, id: string) {
+  await subsonicFetch(config, 'deletePlaylist.view', { id })
+}
+
+/** Classic lyrics by artist + title (widely supported, including Navidrome). */
+export async function getLyrics(
+  config: ServerConfig,
+  artist: string,
+  title: string,
+) {
+  const body = await subsonicFetch<{
+    lyrics?: { artist?: string; title?: string; value?: string }
+  }>(config, 'getLyrics.view', { artist, title })
+  return body.lyrics ?? null
+}
+
+/** OpenSubsonic structured / synced lyrics by song id. */
+export async function getLyricsBySongId(config: ServerConfig, id: string) {
+  try {
+    const body = await subsonicFetch<{
+      lyricsList?: {
+        structuredLyrics?: {
+          lang?: string
+          synced?: boolean
+          displayArtist?: string
+          displayTitle?: string
+          offset?: number
+          line?: { start?: number; value: string }[]
+        }[]
+      }
+    }>(config, 'getLyricsBySongId.view', { id })
+    return body.lyricsList?.structuredLyrics ?? []
+  } catch {
+    return []
+  }
+}
+
+export async function getStarred2(config: ServerConfig) {
+  const body = await subsonicFetch<{
+    starred2?: { artist?: Artist[]; album?: Album[]; song?: Song[] }
+  }>(config, 'getStarred2.view')
+  return body.starred2 ?? {}
+}
+
+export async function getRandomSongs(config: ServerConfig, size = 50) {
+  const body = await subsonicFetch<{ randomSongs?: { song?: Song[] } }>(
+    config,
+    'getRandomSongs.view',
+    { size },
+  )
+  return body.randomSongs?.song ?? []
+}
+
+/** Top songs for an artist (Navidrome: needs Last.fm; falls back empty). */
+export async function getTopSongs(config: ServerConfig, artist: string, count = 20) {
+  try {
+    const body = await subsonicFetch<{ topSongs?: { song?: Song[] } }>(
+      config,
+      'getTopSongs.view',
+      { artist, count },
+    )
+    return body.topSongs?.song ?? []
+  } catch {
+    return []
+  }
+}
+
+/** Similar songs for radio-from-track (OpenSubsonic / Last.fm). */
+export async function getSimilarSongs2(config: ServerConfig, id: string, count = 50) {
+  try {
+    const body = await subsonicFetch<{ similarSongs2?: { song?: Song[] } }>(
+      config,
+      'getSimilarSongs2.view',
+      { id, count },
+    )
+    return body.similarSongs2?.song ?? []
+  } catch {
+    return []
+  }
+}
+
+export async function getSong(config: ServerConfig, id: string) {
+  const body = await subsonicFetch<{ song?: Song }>(config, 'getSong.view', { id })
+  return body.song ?? null
+}
+
+export async function getGenres(config: ServerConfig) {
+  const body = await subsonicFetch<{ genres?: { genre?: Genre[] } }>(config, 'getGenres.view')
+  return body.genres?.genre ?? []
+}
+
+export async function scrobble(config: ServerConfig, id: string, submission = true) {
+  await subsonicFetch(config, 'scrobble.view', {
+    id,
+    submission,
+    time: Date.now(),
+  })
+}
+
+export async function star(config: ServerConfig, id: string) {
+  await subsonicFetch(config, 'star.view', { id })
+}
+
+export async function unstar(config: ServerConfig, id: string) {
+  await subsonicFetch(config, 'unstar.view', { id })
+}
+
+/** Build a stream URL. Stable query params — never regenerate mid-play. */
+export function streamUrl(
+  config: ServerConfig,
+  id: string,
+  opts?: { maxBitRate?: number; format?: 'raw' | 'mp3' | 'aac' },
+): string {
+  // `raw` = original file (best quality, may start slower for huge FLACs).
+  // With maxBitRate + mp3/aac the server can transcode for snappier mobile start.
+  const maxBitRate = opts?.maxBitRate
+  const format =
+    opts?.format ??
+    (maxBitRate != null && maxBitRate > 0 ? 'mp3' : 'raw')
+  return buildUrl(
+    config,
+    'stream.view',
+    {
+      id,
+      ...(maxBitRate != null && maxBitRate > 0 ? { maxBitRate } : {}),
+      format,
+      // estimateContentLength helps some players seek without ending early
+      estimateContentLength: true,
+    },
+    { stableAuth: true },
+  )
+}
+
+/** In-flight stream prefetches so we don't double-hit the same track */
+const streamPrefetchInflight = new Set<string>()
+
+/**
+ * Warm TCP/TLS + server for the next track.
+ *
+ * IMPORTANT: never put Range responses into the HTTP cache (`force-cache`).
+ * Browsers can treat a partial 206 as the full body for that URL, then
+ * <audio> only gets the first ~1MB and streaming "breaks" for that track.
+ * Use `no-store` so we only warm the connection / origin, not poison cache.
+ */
+export function prefetchStream(
+  config: ServerConfig,
+  id: string,
+  opts?: { maxBitRate?: number; format?: 'raw' | 'mp3' | 'aac' },
+): void {
+  try {
+    const key = `${id}|${opts?.maxBitRate ?? 'raw'}|${opts?.format ?? ''}`
+    if (streamPrefetchInflight.has(key)) return
+    streamPrefetchInflight.add(key)
+    // Allow re-prefetch after a while (e.g. looped playlist)
+    window.setTimeout(() => streamPrefetchInflight.delete(key), 90_000)
+
+    const url = streamUrl(config, id, opts)
+    // Small first slice only — enough to open the file handle / TLS session
+    const end = opts?.maxBitRate ? 131_071 : 262_143 // 128KB vs 256KB
+    let sameOrigin = false
+    try {
+      sameOrigin = new URL(url, window.location.href).origin === window.location.origin
+    } catch {
+      /* ignore */
+    }
+    const creds: RequestCredentials = sameOrigin ? 'include' : 'omit'
+    void fetch(url, {
+      method: 'GET',
+      headers: { Range: `bytes=0-${end}` },
+      mode: 'cors',
+      credentials: creds,
+      // MUST be no-store — see comment above
+      cache: 'no-store',
+    }).catch(() => {})
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Lightweight next-track warm via a muted audio element.
+ * preload="metadata" only — never "auto" (that would open a full second
+ * download and starve the currently playing track).
+ */
+const preloadAudioPool: HTMLAudioElement[] = []
+
+export function preloadTrackAudio(
+  config: ServerConfig,
+  id: string,
+  opts?: { maxBitRate?: number; format?: 'raw' | 'mp3' | 'aac' },
+): void {
+  try {
+    if (typeof Audio === 'undefined') return
+    const url = streamUrl(config, id, opts)
+    let el = preloadAudioPool.find((a) => a.dataset.songId === id)
+    if (el && el.src === url) return
+    if (!el) {
+      el = new Audio()
+      el.preload = 'metadata'
+      el.muted = true
+      ;(el as HTMLAudioElement & { playsInline?: boolean }).playsInline = true
+      preloadAudioPool.push(el)
+      while (preloadAudioPool.length > 2) {
+        const old = preloadAudioPool.shift()
+        if (old) {
+          old.removeAttribute('src')
+          old.load()
+        }
+      }
+    }
+    el.dataset.songId = id
+    if (el.src !== url) {
+      el.preload = 'metadata'
+      el.src = url
+      el.load()
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+export function coverArtUrl(
+  config: ServerConfig,
+  id: string | undefined,
+  size = 300,
+): string | null {
+  if (!id) return null
+  return buildUrl(config, 'getCoverArt.view', { id, size }, { stableAuth: true })
+}
+
+export function downloadUrl(config: ServerConfig, id: string): string {
+  return buildUrl(config, 'download.view', { id }, { stableAuth: true })
+}

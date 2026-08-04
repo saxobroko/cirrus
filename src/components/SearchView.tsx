@@ -1,0 +1,572 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { Album, Artist, Playlist, Song } from '../api/types'
+import { useConfigStore } from '../stores/config'
+import { useLibraryStore } from '../stores/library'
+import { usePlayerStore } from '../stores/player'
+import { useSearchHistoryStore } from '../stores/searchHistory'
+import { useHistoryStore } from '../stores/history'
+import { highlightMatch } from '../lib/highlight'
+import {
+  playSongs,
+  playNext,
+  playAlbum,
+  queueAlbum,
+  goToAlbum,
+  goToPlaylist,
+} from '../lib/media-actions'
+import { CoverArt } from './CoverArt'
+import { SongTable } from './SongTable'
+import { AlbumGrid } from './AlbumGrid'
+import { SongRail } from './HorizontalRail'
+import { EmptyState } from './EmptyState'
+import { LoadingState } from './LoadingState'
+import { MediaActionBar } from './MediaActionBar'
+import {
+  IconDisc,
+  IconHeart,
+  IconPlay,
+  IconPlus,
+  IconSearch,
+  IconSparkles,
+  IconUser,
+  IconList,
+  IconX,
+} from './Icons'
+
+type FilterId = 'all' | 'songs' | 'albums' | 'artists' | 'playlists'
+
+const FILTERS: { id: FilterId; label: string; key: string }[] = [
+  { id: 'all', label: 'All', key: '1' },
+  { id: 'songs', label: 'Songs', key: '2' },
+  { id: 'albums', label: 'Albums', key: '3' },
+  { id: 'artists', label: 'Artists', key: '4' },
+  { id: 'playlists', label: 'Playlists', key: '5' },
+]
+
+type FlatItem =
+  | { kind: 'song'; song: Song; i: number }
+  | { kind: 'album'; album: Album }
+  | { kind: 'artist'; artist: Artist }
+  | { kind: 'playlist'; playlist: Playlist }
+
+export function SearchView({
+  query,
+  onQueryChange,
+}: {
+  query: string
+  onQueryChange: (q: string) => void
+}) {
+  const server = useConfigStore((s) => s.server)
+  const searchQuery = useLibraryStore((s) => s.searchQuery)
+  const searchResults = useLibraryStore((s) => s.searchResults)
+  const searchLoading = useLibraryStore((s) => s.searchLoading)
+  const search = useLibraryStore((s) => s.search)
+  const navigate = useLibraryStore((s) => s.navigate)
+  const loadArtist = useLibraryStore((s) => s.loadArtist)
+  const playQueue = usePlayerStore((s) => s.playQueue)
+  const recentSearches = useSearchHistoryStore((s) => s.recent)
+  const pushSearch = useSearchHistoryStore((s) => s.push)
+  const removeSearch = useSearchHistoryStore((s) => s.remove)
+  const clearSearches = useSearchHistoryStore((s) => s.clear)
+  const historySongs = useHistoryStore((s) => s.recentSongs)
+
+  const [filter, setFilter] = useState<FilterId>('all')
+  const [active, setActive] = useState(0)
+  const listRef = useRef<HTMLDivElement>(null)
+  const debounceRef = useRef(0)
+
+  // Live typeahead from header-linked query
+  useEffect(() => {
+    if (!server) return
+    const q = query.trim()
+    window.clearTimeout(debounceRef.current)
+    if (!q) {
+      if (searchQuery) void search(server, '')
+      return
+    }
+    if (q === searchQuery) return
+    debounceRef.current = window.setTimeout(() => {
+      pushSearch(q)
+      void search(server, q)
+    }, 200)
+    return () => window.clearTimeout(debounceRef.current)
+  }, [query, server, search, searchQuery, pushSearch])
+
+  const flat = useMemo(() => {
+    const items: FlatItem[] = []
+    const show = (f: FilterId) => filter === 'all' || filter === f
+    if (show('songs')) {
+      searchResults.song.forEach((song, i) => items.push({ kind: 'song', song, i }))
+    }
+    if (show('albums')) {
+      searchResults.album.forEach((album) => items.push({ kind: 'album', album }))
+    }
+    if (show('artists')) {
+      searchResults.artist.forEach((artist) => items.push({ kind: 'artist', artist }))
+    }
+    if (show('playlists')) {
+      ;(searchResults.playlist ?? []).forEach((playlist) =>
+        items.push({ kind: 'playlist', playlist }),
+      )
+    }
+    return items
+  }, [searchResults, filter])
+
+  useEffect(() => {
+    setActive(0)
+  }, [searchQuery, filter])
+
+  const runPrimary = (item: FlatItem) => {
+    if (!server) return
+    if (item.kind === 'song') {
+      playSongs(searchResults.song, item.i, {
+        source: 'search',
+        label: searchQuery,
+      })
+    } else if (item.kind === 'album') {
+      void loadAlbumOrOpen(server, item.album)
+    } else if (item.kind === 'artist') {
+      void loadArtist(server, item.artist.id)
+    } else {
+      goToPlaylist(server, item.playlist.id)
+    }
+  }
+
+  const loadAlbumOrOpen = async (
+    cfg: NonNullable<typeof server>,
+    album: Album,
+  ) => {
+    try {
+      await playAlbum(cfg, album)
+    } catch {
+      goToAlbum(cfg, album.id)
+    }
+  }
+
+  // Keyboard: filters 1-5, arrows on results
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null
+      const inInput =
+        t &&
+        (t.tagName === 'INPUT' ||
+          t.tagName === 'TEXTAREA' ||
+          t.isContentEditable)
+      // Number filters work outside inputs
+      if (!inInput && e.key >= '1' && e.key <= '5' && !e.metaKey && !e.ctrlKey) {
+        const f = FILTERS[Number(e.key) - 1]
+        if (f) {
+          e.preventDefault()
+          setFilter(f.id)
+        }
+        return
+      }
+      if (!flat.length) return
+      if (e.key === 'ArrowDown') {
+        if (inInput && e.metaKey) return
+        if (!inInput || document.activeElement === listRef.current) {
+          e.preventDefault()
+          setActive((a) => Math.min(a + 1, flat.length - 1))
+        }
+      } else if (e.key === 'ArrowUp' && !inInput) {
+        e.preventDefault()
+        setActive((a) => Math.max(a - 1, 0))
+      } else if (e.key === 'Enter' && !inInput) {
+        e.preventDefault()
+        const item = flat[active]
+        if (!item) return
+        if (e.altKey && item.kind === 'song') {
+          playNext(item.song)
+        } else if ((e.metaKey || e.ctrlKey) && item.kind === 'song') {
+          goToAlbum(server, item.song.albumId)
+        } else {
+          runPrimary(item)
+        }
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flat, active, server, searchResults.song, searchQuery])
+
+  const q = searchQuery
+  const hasResults =
+    searchResults.song.length +
+      searchResults.album.length +
+      searchResults.artist.length +
+      (searchResults.playlist?.length ?? 0) >
+    0
+
+  if (!q) {
+    return (
+      <section className="content-section search-power">
+        <h2 className="section-title">Search</h2>
+        <div className="search-hub">
+          <p className="hint section-hint">
+            Search songs, albums, artists, and playlists — type above or press{' '}
+            <kbd>⌘K</kbd>. Filters: <kbd>1</kbd>–<kbd>5</kbd>
+          </p>
+          {recentSearches.length > 0 && (
+            <div className="recent-searches">
+              <div className="section-title-row">
+                <h3 className="subhead">Recent</h3>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => clearSearches()}
+                >
+                  Clear
+                </button>
+              </div>
+              <div className="chip-row">
+                {recentSearches.map((term) => (
+                  <span key={term} className="search-chip">
+                    <button
+                      type="button"
+                      className="library-chip on-soft"
+                      onClick={() => {
+                        onQueryChange(term)
+                        pushSearch(term)
+                        if (server) void search(server, term)
+                      }}
+                    >
+                      {term}
+                    </button>
+                    <button
+                      type="button"
+                      className="search-chip-x"
+                      title="Remove"
+                      aria-label={`Remove ${term}`}
+                      onClick={() => removeSearch(term)}
+                    >
+                      <IconX size={12} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+          <div className="search-shortcuts">
+            <h3 className="subhead">Browse instead</h3>
+            <div className="home-quick-actions">
+              <button type="button" className="home-qa" onClick={() => navigate('albums')}>
+                <IconDisc size={20} />
+                <span>Albums</span>
+              </button>
+              <button type="button" className="home-qa" onClick={() => navigate('artists')}>
+                <IconUser size={20} />
+                <span>Artists</span>
+              </button>
+              <button type="button" className="home-qa" onClick={() => navigate('genres')}>
+                <IconSparkles size={20} />
+                <span>Genres</span>
+              </button>
+              <button type="button" className="home-qa" onClick={() => navigate('stars')}>
+                <IconHeart size={20} filled />
+                <span>Liked</span>
+              </button>
+              <button type="button" className="home-qa" onClick={() => navigate('history')}>
+                <IconList size={20} />
+                <span>History</span>
+              </button>
+            </div>
+          </div>
+          {historySongs.length > 0 && (
+            <SongRail title="Jump back in" songs={historySongs.slice(0, 12)} />
+          )}
+        </div>
+      </section>
+    )
+  }
+
+  return (
+    <section className="content-section search-power">
+      <div className="section-title-row">
+        <h2 className="section-title">
+          Results for “{q}”
+        </h2>
+      </div>
+
+      <div className="search-filters" role="tablist" aria-label="Result type">
+        {FILTERS.map((f) => {
+          const count =
+            f.id === 'all'
+              ? searchResults.song.length +
+                searchResults.album.length +
+                searchResults.artist.length +
+                (searchResults.playlist?.length ?? 0)
+              : f.id === 'songs'
+                ? searchResults.song.length
+                : f.id === 'albums'
+                  ? searchResults.album.length
+                  : f.id === 'artists'
+                    ? searchResults.artist.length
+                    : searchResults.playlist?.length ?? 0
+          return (
+            <button
+              key={f.id}
+              type="button"
+              role="tab"
+              aria-selected={filter === f.id}
+              className={`library-chip ${filter === f.id ? 'on' : ''}`}
+              onClick={() => setFilter(f.id)}
+            >
+              {f.label}
+              {!searchLoading && <span className="chip-count">{count}</span>}
+            </button>
+          )
+        })}
+      </div>
+
+      {searchLoading && <LoadingState variant="list" label="Searching…" rows={6} />}
+
+      <div ref={listRef} className="search-results-kb" tabIndex={-1}>
+        {(filter === 'all' || filter === 'songs') && searchResults.song.length > 0 && (
+          <>
+            <div className="section-title-row">
+              <h3 className="subhead">
+                Songs · {searchResults.song.length}
+              </h3>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() =>
+                  playQueue(searchResults.song, 0, {
+                    source: 'search',
+                    sourceLabel: q,
+                  })
+                }
+              >
+                <IconPlay size={14} /> Play all
+              </button>
+            </div>
+            {filter === 'songs' ? (
+              <SongTable songs={searchResults.song} showCover />
+            ) : (
+              <div className="search-hit-list">
+                {searchResults.song.slice(0, 12).map((song, i) => (
+                  <div
+                    key={song.id}
+                    className={`search-hit ${flat[active]?.kind === 'song' && flat[active].kind === 'song' && (flat[active] as { i: number }).i === i && filter === 'all' ? 'is-active' : ''}`}
+                  >
+                    <button
+                      type="button"
+                      className="search-hit-main"
+                      onClick={() =>
+                        playSongs(searchResults.song, i, {
+                          source: 'search',
+                          label: q,
+                        })
+                      }
+                    >
+                      <CoverArt
+                        id={song.coverArt || song.albumId}
+                        size={80}
+                        className="search-hit-cover"
+                        alt=""
+                      />
+                      <div>
+                        <div className="search-hit-title">
+                          {highlightMatch(song.title, q)}
+                        </div>
+                        <div className="search-hit-sub">
+                          {highlightMatch(
+                            `${song.artist || ''}${song.album ? ` · ${song.album}` : ''}`,
+                            q,
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                    <MediaActionBar song={song} compact />
+                  </div>
+                ))}
+                {searchResults.song.length > 12 && filter === 'all' && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setFilter('songs')}
+                  >
+                    Show all {searchResults.song.length} songs
+                  </button>
+                )}
+              </div>
+            )}
+          </>
+        )}
+
+        {(filter === 'all' || filter === 'albums') && searchResults.album.length > 0 && (
+          <>
+            {filter === 'all' ? (
+              <>
+                <h3 className="subhead">Albums · {searchResults.album.length}</h3>
+                <div className="search-hit-list">
+                  {searchResults.album.slice(0, 8).map((album) => (
+                    <div key={album.id} className="search-hit">
+                      <button
+                        type="button"
+                        className="search-hit-main"
+                        onClick={() => server && goToAlbum(server, album.id)}
+                      >
+                        <CoverArt
+                          album={album}
+                          id={album.coverArt || album.id}
+                          size={80}
+                          className="search-hit-cover"
+                          alt=""
+                        />
+                        <div>
+                          <div className="search-hit-title">
+                            {highlightMatch(album.name, q)}
+                          </div>
+                          <div className="search-hit-sub">
+                            {highlightMatch(album.artist || '', q)}
+                          </div>
+                        </div>
+                      </button>
+                      <div className="media-action-bar media-action-bar--compact">
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="Play"
+                          aria-label={`Play ${album.name}`}
+                          onClick={() =>
+                            server && void playAlbum(server, album).catch(() => {})
+                          }
+                        >
+                          <IconPlay size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="Queue album"
+                          aria-label={`Queue ${album.name}`}
+                          onClick={() =>
+                            server &&
+                            void queueAlbum(server, album.id).catch(() => {})
+                          }
+                        >
+                          <IconPlus size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <AlbumGrid
+                albums={searchResults.album}
+                title={`Albums · ${searchResults.album.length}`}
+              />
+            )}
+          </>
+        )}
+
+        {(filter === 'all' || filter === 'artists') &&
+          searchResults.artist.length > 0 && (
+            <>
+              <h3 className="subhead">
+                Artists · {searchResults.artist.length}
+              </h3>
+              <div className="search-hit-list">
+                {searchResults.artist.map((a) => (
+                  <div key={a.id} className="search-hit">
+                    <button
+                      type="button"
+                      className="search-hit-main"
+                      onClick={() => server && void loadArtist(server, a.id)}
+                    >
+                      <CoverArt
+                        id={a.coverArt || a.id}
+                        size={80}
+                        className="search-hit-cover artist-avatar"
+                        alt=""
+                      />
+                      <div>
+                        <div className="search-hit-title">
+                          {highlightMatch(a.name, q)}
+                        </div>
+                        <div className="search-hit-sub">
+                          {a.albumCount != null
+                            ? `${a.albumCount} albums`
+                            : 'Artist'}
+                        </div>
+                      </div>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+
+        {(filter === 'all' || filter === 'playlists') &&
+          (searchResults.playlist?.length ?? 0) > 0 && (
+            <>
+              <h3 className="subhead">
+                Playlists · {searchResults.playlist!.length}
+              </h3>
+              <div className="search-hit-list">
+                {searchResults.playlist!.map((p) => (
+                  <div key={p.id} className="search-hit">
+                    <button
+                      type="button"
+                      className="search-hit-main"
+                      onClick={() => goToPlaylist(server, p.id)}
+                    >
+                      <CoverArt
+                        id={p.coverArt || p.id}
+                        size={80}
+                        className="search-hit-cover"
+                        alt=""
+                      />
+                      <div>
+                        <div className="search-hit-title">
+                          {highlightMatch(p.name, q)}
+                        </div>
+                        <div className="search-hit-sub">
+                          {p.songCount != null
+                            ? `${p.songCount} songs`
+                            : 'Playlist'}
+                        </div>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="Open"
+                      aria-label={`Open ${p.name}`}
+                      onClick={() => goToPlaylist(server, p.id)}
+                    >
+                      <IconList size={14} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+      </div>
+
+      {!searchLoading && !hasResults && (
+        <EmptyState
+          title="No results"
+          body={`Nothing matched “${q}”. Try a different spelling or browse the library.`}
+          icon={<IconSearch size={28} />}
+          primary={
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => navigate('albums')}
+            >
+              Browse albums
+            </button>
+          }
+        />
+      )}
+
+      <p className="search-kb-hint muted">
+        <kbd>↑</kbd>
+        <kbd>↓</kbd> move · <kbd>Enter</kbd> play/open · <kbd>⌥Enter</kbd> play
+        next · <kbd>1</kbd>–<kbd>5</kbd> filters
+      </p>
+    </section>
+  )
+}

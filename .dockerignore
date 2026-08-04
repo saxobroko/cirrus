@@ -1,0 +1,13 @@
+# Keep the build context small and deterministic — the image builds
+# web + server from source, so never ship local artifacts into context.
+node_modules
+server/node_modules
+dist
+server/dist
+ios
+android
+.git
+.claude
+.DS_Store
+*.log
+data

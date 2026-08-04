@@ -1,0 +1,2028 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
+import type { Song } from '../api/types'
+import { useConfigStore } from '../stores/config'
+import { useLibraryStore, type AlbumSortId } from '../stores/library'
+import { usePlayerStore } from '../stores/player'
+import { AlbumGrid } from './AlbumGrid'
+import { AlbumRail, SongRail } from './HorizontalRail'
+import { SongTable } from './SongTable'
+import { CoverArt } from './CoverArt'
+import { Setup } from './Setup'
+import { PlaylistEditor } from './PlaylistEditor'
+import { LetterIndex, firstLetter } from './LetterIndex'
+import { SearchView } from './SearchView'
+import { EmptyState } from './EmptyState'
+import { analyzeLibraryHealth } from '../lib/library-health'
+import {
+  DEFAULT_HOME_SECTIONS,
+  HOME_SECTION_LABELS,
+  type HomeSectionConfig,
+  type HomeSectionId,
+} from '../stores/prefs'
+import { formatDuration } from '../lib/format'
+import { useLikedStore } from '../stores/liked'
+import { useAuthStore } from '../stores/auth'
+import { useHistoryStore } from '../stores/history'
+import { useSearchHistoryStore } from '../stores/searchHistory'
+import { useSleepStore, type SleepMinutes } from '../stores/sleep'
+import { useToastStore } from '../stores/toast'
+import {
+  deletePlaylist,
+  getAlbum,
+  getSimilarSongs2,
+  getRandomSongs,
+} from '../api/subsonic'
+import {
+  ACCENT_PRESETS,
+  type AccentId,
+  type LyricsFollow,
+  type StartTab,
+  type StreamQuality,
+  usePrefsStore,
+} from '../stores/prefs'
+import { useEnrichmentStore } from '../stores/enrichment'
+import {
+  changePassword,
+  updateProfile,
+} from '../api/account'
+import { clearLyricsSessionCache } from '../lib/lyrics'
+import { AdminPanel } from './AdminPanel'
+import { ImportNavidrome } from './ImportNavidrome'
+import {
+  IconPlay,
+  IconSearch,
+  IconChevronLeft,
+  IconShuffle,
+  IconPlus,
+  IconPlusCircle,
+  IconHeart,
+  IconRadio,
+  IconUser,
+  IconSparkles,
+  IconCirrusMark,
+  IconLogout,
+  IconShield,
+  IconMoon,
+  IconRefresh,
+  IconTrash,
+  IconQueue,
+  IconList,
+} from './Icons'
+
+function greetingForHour(h: number): string {
+  if (h < 5) return 'Still up?'
+  if (h < 12) return 'Good morning'
+  if (h < 17) return 'Good afternoon'
+  if (h < 22) return 'Good evening'
+  return 'Good night'
+}
+
+const ALBUM_SORTS: { id: AlbumSortId; label: string }[] = [
+  { id: 'alphabeticalByName', label: 'A–Z' },
+  { id: 'newest', label: 'Newest' },
+  { id: 'recent', label: 'Recently played' },
+  { id: 'frequent', label: 'Most played' },
+  { id: 'random', label: 'Random' },
+  { id: 'starred', label: 'Starred' },
+]
+
+const SLEEP_OPTIONS: SleepMinutes[] = [0, 5, 15, 30, 45, 60, 90]
+
+export function MainView() {
+  const server = useConfigStore((s) => s.server)
+  const {
+    view,
+    recentAlbums,
+    recentAlbumsLoading,
+    frequentAlbums,
+    quickPicks,
+    homeExtrasLoading,
+    albums,
+    albumsLoading,
+    albumSort,
+    artists,
+    artistsLoading,
+    playlists,
+    playlistsLoading,
+    genres,
+    genresLoading,
+    genreAlbums,
+    genreName,
+    starred,
+    searchQuery,
+    becauseSongs,
+    becauseReason,
+    deepCutSongs,
+    deepCutReason,
+    rediscoverAlbums,
+    rediscoverReason,
+    detailAlbum,
+    detailArtist,
+    artistTopSongs,
+    detailPlaylist,
+    detailLoading,
+    libraryStats,
+    error,
+    navigate,
+    loadHome,
+    loadAlbums,
+    setAlbumSort,
+    loadArtists,
+    loadPlaylists,
+    loadGenres,
+    loadGenre,
+    loadStarred,
+    loadArtist,
+    loadPlaylist,
+    search,
+    shuffleAll,
+    // Shallow-compared snapshot: without this the whole page tree re-renders
+    // on every store write (each background loader tick) — a real jank source.
+  } = useLibraryStore(useShallow((s) => s))
+
+  const playQueue = usePlayerStore((s) => s.playQueue)
+  const playNext = usePlayerStore((s) => s.playNext)
+  const appendToQueue = usePlayerStore((s) => s.appendToQueue)
+  const setPlaying = usePlayerStore((s) => s.setPlaying)
+  const startAutoplay = usePlayerStore((s) => s.startAutoplay)
+  const autoplay = usePlayerStore((s) => s.autoplay)
+  const toast = useToastStore((s) => s.show)
+  const pushSearch = useSearchHistoryStore((s) => s.push)
+  const [artistFilter, setArtistFilter] = useState('')
+  const [albumFilter, setAlbumFilter] = useState('')
+  const [gridCompact, setGridCompact] = useState(
+    () => localStorage.getItem('cirrus-grid') === 'compact',
+  )
+  const likedSongs = useLikedStore((s) => s.songs)
+  const likedLoading = useLikedStore((s) => s.loading)
+  const hydrateLiked = useLikedStore((s) => s.hydrate)
+  const historySongs = useHistoryStore((s) => s.recentSongs)
+  const historyAlbums = useHistoryStore((s) => s.recentAlbums)
+  const clearHistory = useHistoryStore((s) => s.clear)
+  const sleepMinutes = useSleepStore((s) => s.minutes)
+  const sleepEndsAt = useSleepStore((s) => s.endsAt)
+  const setSleep = useSleepStore((s) => s.setSleep)
+  const clearSleep = useSleepStore((s) => s.clear)
+  const user = useAuthStore((s) => s.user)
+  const logout = useAuthStore((s) => s.logout)
+  const setUser = useAuthStore((s) => s.setUser)
+  const prefs = usePrefsStore(useShallow((s) => s))
+  const setEnrichmentEnabled = useEnrichmentStore((s) => s.setEnabled)
+  const clearEnrichmentCache = useEnrichmentStore((s) => s.clearCache)
+  const resetLocal = useConfigStore((s) => s.resetLocal)
+  const greeting = useMemo(
+    () => greetingForHour(new Date().getHours()),
+    // recompute when home is focused is fine with view
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [view],
+  )
+  const displayName =
+    prefs.displayName?.trim() || user?.displayName || user?.username || ''
+  const [query, setQuery] = useState(searchQuery)
+  const [showCreatePlaylist, setShowCreatePlaylist] = useState(false)
+  const [addSongs, setAddSongs] = useState<Song[] | null>(null)
+  const [pageAnim, setPageAnim] = useState<'forward' | 'back' | 'none'>('none')
+  const prevViewRef = useRef(view)
+  const [displayNameDraft, setDisplayNameDraft] = useState(prefs.displayName)
+  const [pwCurrent, setPwCurrent] = useState('')
+  const [pwNew, setPwNew] = useState('')
+  const [pwNew2, setPwNew2] = useState('')
+  const [accountMsg, setAccountMsg] = useState<string | null>(null)
+  const [accountErr, setAccountErr] = useState<string | null>(null)
+  const [accountBusy, setAccountBusy] = useState(false)
+  const [customizeHome, setCustomizeHome] = useState(false)
+  const [albumFavOnly, setAlbumFavOnly] = useState(false)
+  const [albumMissingArt, setAlbumMissingArt] = useState(false)
+  const [albumYearSort, setAlbumYearSort] = useState(false)
+  const historyEntries = useHistoryStore((s) => s.entries)
+  const removeHistory = useHistoryStore((s) => s.remove)
+
+  const homeSections = useMemo(() => {
+    const list =
+      prefs.homeSections?.length > 0
+        ? prefs.homeSections
+        : DEFAULT_HOME_SECTIONS
+    return [...list].sort((a, b) => a.order - b.order)
+  }, [prefs.homeSections])
+
+  const filteredAlbums = useMemo(() => {
+    let list = albums
+    const f = albumFilter.trim().toLowerCase()
+    if (f) {
+      list = list.filter(
+        (a) =>
+          a.name?.toLowerCase().includes(f) ||
+          a.artist?.toLowerCase().includes(f) ||
+          a.genre?.toLowerCase().includes(f),
+      )
+    }
+    if (albumFavOnly) list = list.filter((a) => Boolean(a.starred))
+    if (albumMissingArt) list = list.filter((a) => !a.coverArt)
+    if (albumYearSort) {
+      list = [...list].sort((a, b) => (b.year ?? 0) - (a.year ?? 0))
+    }
+    return list
+  }, [albums, albumFilter, albumFavOnly, albumMissingArt, albumYearSort])
+
+  const healthReport = useMemo(
+    () =>
+      view === 'libraryHealth'
+        ? analyzeLibraryHealth({ albums, artists, songs: likedSongs })
+        : null,
+    [view, albums, artists, likedSongs],
+  )
+
+  useEffect(() => {
+    setDisplayNameDraft(prefs.displayName)
+  }, [prefs.displayName])
+
+  useEffect(() => {
+    if (!server) return
+    // Cached lists: no re-fetch / re-sort when flicking between tabs
+    if (view === 'home') void loadHome(server)
+    if (view === 'albums') void loadAlbums(server)
+    if (view === 'artists') void loadArtists(server)
+    if (view === 'playlists') void loadPlaylists(server)
+    if (view === 'genres') void loadGenres(server)
+    if (view === 'stars') {
+      void loadStarred(server)
+      void hydrateLiked(server)
+    }
+  }, [
+    view,
+    server,
+    loadHome,
+    loadAlbums,
+    loadArtists,
+    loadPlaylists,
+    loadGenres,
+    loadStarred,
+    hydrateLiked,
+  ])
+
+  // Directional page transitions (detail → list = back slide)
+  useEffect(() => {
+    const prev = prevViewRef.current
+    prevViewRef.current = view
+    if (prev === view) return
+    const detailViews = new Set(['album', 'artist', 'playlist', 'genre'])
+    const listViews = new Set([
+      'albums',
+      'artists',
+      'playlists',
+      'genres',
+      'home',
+      'stars',
+      'search',
+    ])
+    let dir: 'forward' | 'back' = 'forward'
+    if (detailViews.has(prev) && listViews.has(view)) dir = 'back'
+    else if (listViews.has(prev) && detailViews.has(view)) dir = 'forward'
+    else if (prev === 'settings' || view === 'settings') dir = 'forward'
+    setPageAnim(dir)
+    const t = window.setTimeout(() => setPageAnim('none'), 320)
+    return () => window.clearTimeout(t)
+  }, [view])
+
+  // NOTE: every hook must run before the `!server` guard below — an early
+  // return above a hook crashes React the moment the server is cleared
+  // ("Rendered fewer hooks than expected" → white screen on sign-out).
+  const filteredArtists = useMemo(() => {
+    const q = artistFilter.trim().toLowerCase()
+    if (!q) return artists
+    return artists.filter((a) => a.name.toLowerCase().includes(q))
+  }, [artists, artistFilter])
+
+  const artistLetters = useMemo(() => {
+    const set = new Set(filteredArtists.map((a) => firstLetter(a.name)))
+    return [...set].sort((a, b) => (a === '#' ? 1 : b === '#' ? -1 : a.localeCompare(b)))
+  }, [filteredArtists])
+
+  if (!server) return null
+
+  const onSearch = (e: React.FormEvent) => {
+    e.preventDefault()
+    const q = query.trim()
+    if (q) pushSearch(q)
+    void search(server, query)
+  }
+
+  const jumpToArtistLetter = (L: string) => {
+    const el = document.getElementById(`artist-letter-${L}`)
+    el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
+  const goBack = () => {
+    if (view === 'genre') {
+      navigate('genres')
+      return
+    }
+    navigate(
+      view === 'album'
+        ? 'albums'
+        : view === 'artist'
+          ? 'artists'
+          : view === 'playlist'
+            ? 'playlists'
+            : 'home',
+    )
+  }
+
+  // Desktop: search lives in the header on every view (mobile keeps it on
+  // Home/Search only — CSS hides `search-bar--persistent` on small screens).
+  const searchIsPrimary = view === 'search' || view === 'home'
+  const headerSearch = (
+    <form
+      className={`search-bar ${searchIsPrimary ? '' : 'search-bar--persistent'}`}
+      onSubmit={onSearch}
+    >
+      <IconSearch size={16} />
+      <input
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder="What do you want to listen to?"
+      />
+      <kbd className="search-kbd" aria-hidden>⌘K</kbd>
+    </form>
+  )
+
+  const libraryTab =
+    view === 'albums' ||
+    view === 'artists' ||
+    view === 'playlists' ||
+    view === 'genres' ||
+    view === 'genre' ||
+    view === 'album' ||
+    view === 'artist' ||
+    view === 'playlist'
+
+  return (
+    <main className={`main-view page-anim page-anim--${pageAnim}`}>
+      <header className="main-header">
+        {(view === 'album' ||
+          view === 'artist' ||
+          view === 'playlist' ||
+          view === 'genre') && (
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm back-btn"
+            onClick={goBack}
+          >
+            <IconChevronLeft size={16} /> Back
+          </button>
+        )}
+        {view === 'home' && (
+          <div className="mobile-page-title">
+            <h1>Home</h1>
+          </div>
+        )}
+        {view === 'stars' && (
+          <div className="mobile-page-title">
+            <h1>Liked</h1>
+          </div>
+        )}
+        {view === 'settings' && (
+          <div className="mobile-page-title">
+            <h1>You</h1>
+          </div>
+        )}
+        {view === 'genres' && (
+          <div className="mobile-page-title">
+            <h1>Genres</h1>
+          </div>
+        )}
+        {headerSearch}
+        {view === 'home' && (
+          <div className="header-actions desktop-only">
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => void loadHome(server, { force: true })}
+              title="Refresh home"
+            >
+              <IconRefresh size={14} />
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${autoplay ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => void startAutoplay(server)}
+              title="Unlimited random radio — keeps going forever"
+            >
+              <IconRadio size={14} /> {autoplay ? 'Radio on' : 'Radio'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={async () => {
+                const songs = await shuffleAll(server)
+                if (songs.length) playQueue(songs, 0)
+              }}
+            >
+              <IconShuffle size={14} /> Surprise me
+            </button>
+          </div>
+        )}
+        <button
+          type="button"
+          className="user-chip desktop-only"
+          onClick={() => navigate('settings')}
+          title="Your account & settings"
+        >
+          <span className="user-chip-avatar">
+            {(displayName || user?.username || '?').slice(0, 1).toUpperCase()}
+          </span>
+          <span className="user-chip-name">{displayName || user?.username}</span>
+        </button>
+      </header>
+
+      {/* Mobile library segmented control */}
+      {libraryTab &&
+        view !== 'album' &&
+        view !== 'artist' &&
+        view !== 'playlist' &&
+        view !== 'genre' && (
+        <div className="library-chips mobile-only">
+          {(
+            [
+              ['albums', 'Albums'],
+              ['artists', 'Artists'],
+              ['playlists', 'Playlists'],
+              ['genres', 'Genres'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className={`library-chip ${view === id ? 'on' : ''}`}
+              onClick={() => navigate(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {error && (
+        <div className="alert alert-error" style={{ margin: '0 1.5rem 1rem' }}>
+          {error}
+        </div>
+      )}
+
+      {view === 'home' && (
+        <div className="home-feed">
+          <div className="section-title-row home-customize-row">
+            <span className="muted">Your dashboard</span>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => setCustomizeHome((v) => !v)}
+            >
+              {customizeHome ? 'Done' : 'Customize'}
+            </button>
+          </div>
+
+          {customizeHome && (
+            <div className="home-customizer">
+              <p className="hint">Show, hide, and reorder home sections. Changes save automatically.</p>
+              <ul className="home-customizer-list">
+                {homeSections.map((sec, i) => (
+                  <li key={sec.id} className="home-customizer-item">
+                    <label className="home-customizer-vis">
+                      <input
+                        type="checkbox"
+                        checked={sec.visible}
+                        onChange={() => {
+                          const next = homeSections.map((s) =>
+                            s.id === sec.id ? { ...s, visible: !s.visible } : s,
+                          )
+                          prefs.setHomeSections(next)
+                        }}
+                      />
+                      {HOME_SECTION_LABELS[sec.id as HomeSectionId] || sec.id}
+                    </label>
+                    <div className="home-customizer-ops">
+                      <select
+                        value={sec.size}
+                        onChange={(e) => {
+                          const size = e.target.value as HomeSectionConfig['size']
+                          prefs.setHomeSections(
+                            homeSections.map((s) =>
+                              s.id === sec.id ? { ...s, size } : s,
+                            ),
+                          )
+                        }}
+                        aria-label="Section size"
+                      >
+                        <option value="compact">Compact</option>
+                        <option value="comfortable">Comfortable</option>
+                        <option value="wide">Wide</option>
+                      </select>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        disabled={i === 0}
+                        onClick={() => {
+                          const next = [...homeSections]
+                          ;[next[i - 1], next[i]] = [next[i], next[i - 1]]
+                          prefs.setHomeSections(
+                            next.map((s, order) => ({ ...s, order })),
+                          )
+                        }}
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        disabled={i === homeSections.length - 1}
+                        onClick={() => {
+                          const next = [...homeSections]
+                          ;[next[i], next[i + 1]] = [next[i + 1], next[i]]
+                          prefs.setHomeSections(
+                            next.map((s, order) => ({ ...s, order })),
+                          )
+                        }}
+                      >
+                        ↓
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => prefs.resetHomeSections()}
+              >
+                Reset layout
+              </button>
+            </div>
+          )}
+
+          {homeSections
+            .filter((s) => s.visible)
+            .map((sec) => {
+              const limit =
+                sec.size === 'compact' ? 10 : sec.size === 'wide' ? 24 : 16
+              if (sec.id === 'hero') {
+                return (
+                  <section key="hero" className="home-hero">
+                    <div className="home-greeting">
+                      <h1>
+                        {greeting}
+                        {displayName ? `, ${displayName}` : ''}
+                      </h1>
+                      <p>
+                        Browse, queue, playlists, radio, and likes — your self-hosted
+                        library, full power.
+                      </p>
+                    </div>
+                    <div className="home-quick-actions">
+                      <button
+                        type="button"
+                        className={`home-qa ${autoplay ? 'on' : ''}`}
+                        onClick={() => void startAutoplay(server)}
+                      >
+                        <IconRadio size={20} />
+                        <span>Radio</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="home-qa"
+                        onClick={async () => {
+                          const songs = await shuffleAll(server)
+                          if (songs.length) playQueue(songs, 0)
+                        }}
+                      >
+                        <IconShuffle size={20} />
+                        <span>Shuffle all</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="home-qa"
+                        onClick={() => navigate('stars')}
+                      >
+                        <IconHeart size={20} filled />
+                        <span>Liked</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="home-qa"
+                        onClick={() => navigate('history')}
+                      >
+                        <IconList size={20} />
+                        <span>History</span>
+                      </button>
+                    </div>
+                    <div className="home-stats">
+                      <button type="button" className="home-stat" onClick={() => navigate('albums')}>
+                        <strong>{libraryStats.albums || albums.length || '—'}</strong>
+                        <span>Albums</span>
+                      </button>
+                      <button type="button" className="home-stat" onClick={() => navigate('artists')}>
+                        <strong>{libraryStats.artists || artists.length || '—'}</strong>
+                        <span>Artists</span>
+                      </button>
+                      <button type="button" className="home-stat" onClick={() => navigate('playlists')}>
+                        <strong>{libraryStats.playlists || playlists.length || '—'}</strong>
+                        <span>Playlists</span>
+                      </button>
+                      <button type="button" className="home-stat" onClick={() => navigate('libraryHealth')}>
+                        <strong>{libraryStats.genres || genres.length || '—'}</strong>
+                        <span>Health</span>
+                      </button>
+                    </div>
+                  </section>
+                )
+              }
+              if (sec.id === 'jumpBackIn') {
+                return (
+                  <SongRail
+                    key={sec.id}
+                    title="Jump back in"
+                    songs={historySongs.slice(0, limit)}
+                  />
+                )
+              }
+              if (sec.id === 'recentAlbums') {
+                return (
+                  <AlbumRail
+                    key={sec.id}
+                    title="Recent albums"
+                    albums={historyAlbums.slice(0, limit)}
+                  />
+                )
+              }
+              if (sec.id === 'quickPicks') {
+                return (
+                  <SongRail
+                    key={sec.id}
+                    title="Quick picks"
+                    songs={quickPicks.slice(0, limit)}
+                    loading={homeExtrasLoading && quickPicks.length === 0}
+                    action={
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => void loadHome(server, { force: true })}
+                      >
+                        <IconRefresh size={14} />
+                      </button>
+                    }
+                  />
+                )
+              }
+              if (sec.id === 'becauseYouPlayed') {
+                return (
+                  <SongRail
+                    key={sec.id}
+                    title="Because you played…"
+                    reason={becauseReason}
+                    songs={becauseSongs.slice(0, limit)}
+                    loading={homeExtrasLoading && becauseSongs.length === 0}
+                  />
+                )
+              }
+              if (sec.id === 'recentlyAdded') {
+                return (
+                  <AlbumRail
+                    key={sec.id}
+                    title="New in your library"
+                    reason="Recently added to your server"
+                    albums={recentAlbums.slice(0, limit)}
+                    loading={recentAlbumsLoading}
+                  />
+                )
+              }
+              if (sec.id === 'heavyRotation') {
+                return (
+                  <AlbumRail
+                    key={sec.id}
+                    title="Heavy rotation"
+                    reason="Most played on your server"
+                    albums={frequentAlbums.slice(0, limit)}
+                    loading={homeExtrasLoading && frequentAlbums.length === 0}
+                  />
+                )
+              }
+              if (sec.id === 'rediscover') {
+                return (
+                  <AlbumRail
+                    key={sec.id}
+                    title="Rediscover"
+                    reason={rediscoverReason}
+                    albums={rediscoverAlbums.slice(0, limit)}
+                  />
+                )
+              }
+              if (sec.id === 'deepCuts') {
+                return (
+                  <SongRail
+                    key={sec.id}
+                    title="Deep cuts"
+                    reason={deepCutReason}
+                    songs={deepCutSongs.slice(0, limit)}
+                    loading={homeExtrasLoading && deepCutSongs.length === 0}
+                  />
+                )
+              }
+              if (sec.id === 'likes' && likedSongs.length > 0) {
+                return (
+                  <SongRail
+                    key={sec.id}
+                    title="Your likes"
+                    songs={likedSongs.slice(0, limit)}
+                  />
+                )
+              }
+              return null
+            })}
+        </div>
+      )}
+
+      {view === 'albums' && (
+        <>
+          <div className="sort-chips">
+            {ALBUM_SORTS.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                className={`library-chip ${albumSort === s.id ? 'on' : ''}`}
+                onClick={() => setAlbumSort(s.id, server)}
+              >
+                {s.label}
+              </button>
+            ))}
+            <span className="sort-chips-spacer" />
+            <div className="grid-density desktop-only" role="group" aria-label="Grid density">
+              <button
+                type="button"
+                className={`library-chip ${!gridCompact ? 'on' : ''}`}
+                onClick={() => {
+                  setGridCompact(false)
+                  localStorage.setItem('cirrus-grid', 'cozy')
+                }}
+                title="Comfortable grid"
+              >
+                Cozy
+              </button>
+              <button
+                type="button"
+                className={`library-chip ${gridCompact ? 'on' : ''}`}
+                onClick={() => {
+                  setGridCompact(true)
+                  localStorage.setItem('cirrus-grid', 'compact')
+                }}
+                title="Compact grid"
+              >
+                Dense
+              </button>
+            </div>
+          </div>
+          <div className="lib-filter-row">
+            <form
+              className="search-bar search-bar--inline"
+              onSubmit={(e) => e.preventDefault()}
+            >
+              <IconSearch size={16} />
+              <input
+                value={albumFilter}
+                onChange={(e) => setAlbumFilter(e.target.value)}
+                placeholder="Filter albums…"
+              />
+            </form>
+            <button
+              type="button"
+              className={`library-chip ${albumFavOnly ? 'on' : ''}`}
+              onClick={() => setAlbumFavOnly((v) => !v)}
+            >
+              Favourites
+            </button>
+            <button
+              type="button"
+              className={`library-chip ${albumMissingArt ? 'on' : ''}`}
+              onClick={() => setAlbumMissingArt((v) => !v)}
+            >
+              Missing art
+            </button>
+            <button
+              type="button"
+              className={`library-chip ${albumYearSort ? 'on' : ''}`}
+              onClick={() => setAlbumYearSort((v) => !v)}
+            >
+              By year
+            </button>
+            <span className="lib-count">
+              {filteredAlbums.length}
+              {albumFilter || albumFavOnly || albumMissingArt
+                ? ` / ${albums.length}`
+                : ''}{' '}
+              albums
+            </span>
+          </div>
+          <AlbumGrid
+            albums={filteredAlbums}
+            title={ALBUM_SORTS.find((s) => s.id === albumSort)?.label || 'Albums'}
+            loading={albumsLoading}
+            compact={gridCompact}
+          />
+        </>
+      )}
+
+      {view === 'genres' && (
+        <section className="content-section">
+          <h2 className="section-title">Browse genres</h2>
+          <p className="hint section-hint">
+            Dive into your library the way you would in Navidrome — by genre.
+          </p>
+          {genresLoading && <div className="loading">Loading…</div>}
+          <div className="genre-grid">
+            {genres.map((g) => {
+              const name = g.value
+              if (!name) return null
+              return (
+                <button
+                  key={name}
+                  type="button"
+                  className="genre-card"
+                  onClick={() => void loadGenre(server, name)}
+                >
+                  <span className="genre-card-name">{name}</span>
+                  <span className="genre-card-meta">
+                    {g.albumCount != null ? `${g.albumCount} albums` : ''}
+                    {g.songCount != null
+                      ? `${g.albumCount != null ? ' · ' : ''}${g.songCount} tracks`
+                      : ''}
+                  </span>
+                </button>
+              )
+            })}
+            {!genresLoading && genres.length === 0 && (
+              <div className="empty">No genres reported by your music server.</div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {view === 'genre' && (
+        <AlbumGrid
+          albums={genreAlbums}
+          title={genreName || 'Genre'}
+          loading={detailLoading}
+        />
+      )}
+
+      {view === 'artists' && (
+        <section className="content-section">
+          <div className="section-title-row">
+            <h2 className="section-title">Artists</h2>
+            <span className="lib-count">{filteredArtists.length}</span>
+          </div>
+          <div className="lib-filter-row">
+            <form
+              className="search-bar search-bar--inline"
+              onSubmit={(e) => e.preventDefault()}
+            >
+              <IconSearch size={16} />
+              <input
+                value={artistFilter}
+                onChange={(e) => setArtistFilter(e.target.value)}
+                placeholder="Filter artists…"
+              />
+            </form>
+          </div>
+          <LetterIndex letters={artistLetters} onJump={jumpToArtistLetter} />
+          {artistsLoading && <div className="loading">Loading…</div>}
+          <div className="artist-grid">
+            {filteredArtists.map((a, idx) => {
+              const L = firstLetter(a.name)
+              const prevL =
+                idx > 0 ? firstLetter(filteredArtists[idx - 1].name) : null
+              const showLetter = L !== prevL
+              return (
+                <button
+                  key={a.id}
+                  type="button"
+                  id={showLetter ? `artist-letter-${L}` : undefined}
+                  className="artist-card"
+                  onClick={() => loadArtist(server, a.id)}
+                >
+                  <CoverArt
+                    id={a.coverArt || a.id}
+                    size={200}
+                    className="artist-avatar"
+                    alt={a.name}
+                  />
+                  <div className="artist-name">{a.name}</div>
+                  {a.albumCount != null && (
+                    <div className="artist-meta">
+                      {a.albumCount} album{a.albumCount === 1 ? '' : 's'}
+                    </div>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+          {!artistsLoading && filteredArtists.length === 0 && (
+            <div className="empty empty--rich">
+              <p>No artists match that filter.</p>
+            </div>
+          )}
+        </section>
+      )}
+
+      {view === 'playlists' && (
+        <section className="content-section">
+          <div className="section-title-row">
+            <h2 className="section-title">Playlists</h2>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => setShowCreatePlaylist(true)}
+            >
+              <IconPlus size={14} /> New playlist
+            </button>
+          </div>
+          <p className="hint section-hint">
+            Create playlists on your Navidrome server, add tracks from any song list
+            (⋯ menu → Add to playlist), and manage them here.
+          </p>
+          {playlistsLoading && <div className="loading">Loading…</div>}
+          <div className="playlist-list">
+            {playlists.map((p) => (
+              <div key={p.id} className="playlist-row-wrap">
+                <button
+                  type="button"
+                  className="playlist-row"
+                  onClick={() => loadPlaylist(server, p.id)}
+                >
+                  <CoverArt id={p.coverArt || p.id} size={120} className="playlist-cover" />
+                  <div>
+                    <div className="playlist-name">{p.name}</div>
+                    <div className="playlist-meta">
+                      {p.songCount ?? 0} songs
+                      {p.duration != null ? ` · ${formatDuration(p.duration)}` : ''}
+                    </div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn playlist-delete"
+                  title="Delete playlist"
+                  onClick={async (e) => {
+                    e.stopPropagation()
+                    if (
+                      !window.confirm(
+                        `Delete playlist “${p.name}” on the music server?`,
+                      )
+                    ) {
+                      return
+                    }
+                    try {
+                      await deletePlaylist(server, p.id)
+                      toast('Playlist deleted')
+                      void loadPlaylists(server, { force: true })
+                    } catch (err) {
+                      toast(err instanceof Error ? err.message : String(err))
+                    }
+                  }}
+                >
+                  <IconTrash size={16} />
+                </button>
+              </div>
+            ))}
+            {!playlistsLoading && playlists.length === 0 && (
+              <div className="empty empty--rich">
+                <p>No playlists yet.</p>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => setShowCreatePlaylist(true)}
+                >
+                  Create your first playlist
+                </button>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {view === 'stars' && (
+        <section className="content-section">
+          <div className="section-title-row">
+            <h2 className="section-title">
+              <IconHeart size={22} filled /> Liked Songs
+            </h2>
+            {likedSongs.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => playQueue(likedSongs, 0)}
+              >
+                <IconPlay size={14} /> Play all
+              </button>
+            )}
+          </div>
+          <p className="hint section-hint">
+            Heart any track in your library to add it here. Likes sync with Navidrome
+            stars on your server.
+          </p>
+          {(detailLoading || likedLoading) && <div className="loading">Loading…</div>}
+          {!detailLoading && !likedLoading && (
+            <SongTable
+              songs={likedSongs.length ? likedSongs : starred.song}
+              showAlbum
+              numberByPosition
+              numberOldestAtBottom
+            />
+          )}
+          {!detailLoading &&
+            !likedLoading &&
+            !likedSongs.length &&
+            !starred.song.length && (
+              <div className="empty">
+                No liked songs yet — press the heart on any track to save it here.
+              </div>
+            )}
+        </section>
+      )}
+
+      {view === 'search' && (
+        <SearchView query={query} onQueryChange={setQuery} />
+      )}
+
+      {view === 'history' && (
+        <section className="content-section">
+          <div className="section-title-row">
+            <h2 className="section-title">Listening history</h2>
+            {historyEntries.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  if (window.confirm('Clear listening history?')) clearHistory()
+                }}
+              >
+                Clear all
+              </button>
+            )}
+          </div>
+          <p className="hint section-hint">
+            Local to this device. Toggle privacy under You → Listening.
+          </p>
+          {historyEntries.length === 0 ? (
+            <EmptyState
+              title="No history yet"
+              body="Tracks you play will show up here with timestamps."
+              primary={
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => navigate('albums')}
+                >
+                  Browse albums
+                </button>
+              }
+            />
+          ) : (
+            <div className="history-list">
+              {historyEntries.map((e) => (
+                <div key={`${e.song.id}-${e.playedAt}`} className="history-row">
+                  <button
+                    type="button"
+                    className="history-row-main"
+                    onClick={() => {
+                      playQueue([e.song], 0, {
+                        source: 'manual',
+                        sourceLabel: 'History',
+                      })
+                      if (e.positionSec && e.positionSec > 5) {
+                        // Session restore path uses consumeRestoredTime — best effort
+                        try {
+                          sessionStorage.setItem(
+                            'cirrus-resume-once',
+                            JSON.stringify({
+                              id: e.song.id,
+                              t: e.positionSec,
+                            }),
+                          )
+                        } catch {
+                          /* ignore */
+                        }
+                      }
+                    }}
+                  >
+                    <CoverArt
+                      id={e.song.coverArt || e.song.albumId}
+                      size={80}
+                      className="history-cover"
+                      alt=""
+                    />
+                    <div>
+                      <div className="history-title">{e.song.title}</div>
+                      <div className="history-sub">
+                        {e.song.artist}
+                        {e.positionSec
+                          ? ` · resume ~${Math.floor(e.positionSec / 60)}:${String(
+                              Math.floor(e.positionSec % 60),
+                            ).padStart(2, '0')}`
+                          : ''}
+                      </div>
+                      <div className="history-time muted">
+                        {new Date(e.playedAt).toLocaleString()}
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="Remove"
+                    aria-label={`Remove ${e.song.title}`}
+                    onClick={() => removeHistory(e.song.id)}
+                  >
+                    <IconTrash size={14} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {view === 'libraryHealth' && (
+        <section className="content-section">
+          <h2 className="section-title">Library health</h2>
+          <p className="hint section-hint">
+            Client-side scan of loaded albums — missing art, duplicates, weak tags.
+            Load Albums first for a fuller report.
+          </p>
+          {!healthReport || healthReport.totals.albums === 0 ? (
+            <EmptyState
+              title="No album data yet"
+              body="Open Albums to load your library, then return here."
+              primary={
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    navigate('albums')
+                    if (server) void loadAlbums(server, { force: true })
+                  }}
+                >
+                  Load albums
+                </button>
+              }
+            />
+          ) : (
+            <>
+              <div className="health-summary">
+                <div className="home-stat">
+                  <strong>{healthReport.totals.albums}</strong>
+                  <span>Albums scanned</span>
+                </div>
+                <div className="home-stat">
+                  <strong>{healthReport.totals.issues}</strong>
+                  <span>Issues found</span>
+                </div>
+                <div className="home-stat">
+                  <strong>{healthReport.missingArt.length}</strong>
+                  <span>Missing art</span>
+                </div>
+                <div className="home-stat">
+                  <strong>{healthReport.duplicates.length}</strong>
+                  <span>Dupes listed</span>
+                </div>
+              </div>
+              {(
+                [
+                  ['Missing artwork', healthReport.missingArt],
+                  ['Possible duplicates', healthReport.duplicates],
+                  ['Unknown artist', healthReport.unknownArtists],
+                  ['Weak metadata', healthReport.weakMeta],
+                ] as const
+              ).map(([title, issues]) =>
+                issues.length ? (
+                  <div key={title} className="health-group">
+                    <h3 className="subhead">
+                      {title} · {issues.length}
+                    </h3>
+                    <ul className="health-list">
+                      {issues.slice(0, 30).map((iss) => (
+                        <li key={iss.id}>
+                          <button
+                            type="button"
+                            className="linkish"
+                            onClick={() => {
+                              if (iss.albumId && server)
+                                void useLibraryStore
+                                  .getState()
+                                  .loadAlbum(server, iss.albumId)
+                            }}
+                          >
+                            {iss.title}
+                          </button>
+                          <span className="muted"> — {iss.detail}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null,
+              )}
+            </>
+          )}
+        </section>
+      )}
+
+      {view === 'album' && (
+        <section className="content-section detail">
+          {detailLoading && <div className="loading">Loading…</div>}
+          {detailAlbum && (
+            <>
+              <div className="detail-hero">
+                <CoverArt
+                  album={detailAlbum}
+                  id={detailAlbum.coverArt || detailAlbum.id}
+                  size={400}
+                  priority
+                  className="detail-cover"
+                  alt={detailAlbum.name}
+                />
+                <div className="detail-info">
+                  <div className="detail-type">Album</div>
+                  <h1>{detailAlbum.name}</h1>
+                  <p className="detail-meta">
+                    {detailAlbum.artistId ? (
+                      <button
+                        type="button"
+                        className="linkish"
+                        onClick={() => loadArtist(server, detailAlbum.artistId!)}
+                      >
+                        {detailAlbum.artist}
+                      </button>
+                    ) : (
+                      detailAlbum.artist
+                    )}
+                    {detailAlbum.year ? ` · ${detailAlbum.year}` : ''}
+                    {detailAlbum.songCount != null
+                      ? ` · ${detailAlbum.songCount} tracks`
+                      : ''}
+                    {detailAlbum.duration != null
+                      ? ` · ${formatDuration(detailAlbum.duration)}`
+                      : ''}
+                  </p>
+                  <div className="detail-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => {
+                        const songs = detailAlbum.song ?? []
+                        if (songs.length) playQueue(songs, 0)
+                      }}
+                    >
+                      <IconPlay size={16} /> Play
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => {
+                        const songs = [...(detailAlbum.song ?? [])]
+                        for (let i = songs.length - 1; i > 0; i--) {
+                          const j = Math.floor(Math.random() * (i + 1))
+                          ;[songs[i], songs[j]] = [songs[j], songs[i]]
+                        }
+                        if (songs.length) playQueue(songs, 0)
+                      }}
+                    >
+                      <IconShuffle size={16} /> Shuffle
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => {
+                        const songs = detailAlbum.song ?? []
+                        if (songs.length) {
+                          appendToQueue(songs)
+                          toast('Album added to queue')
+                        }
+                      }}
+                    >
+                      <IconQueue size={16} /> Queue
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => {
+                        const songs = detailAlbum.song ?? []
+                        if (songs.length) {
+                          playNext(songs)
+                          toast('Playing next')
+                        }
+                      }}
+                    >
+                      Play next
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <SongTable
+                songs={detailAlbum.song ?? []}
+                showAlbum={false}
+                emptyMessage="This album has no playable tracks."
+              />
+            </>
+          )}
+        </section>
+      )}
+
+      {view === 'artist' && (
+        <section className="content-section detail">
+          {detailLoading && <div className="loading">Loading…</div>}
+          {detailArtist && (
+            <>
+              <div className="detail-hero">
+                <CoverArt
+                  id={detailArtist.coverArt || detailArtist.id}
+                  size={300}
+                  priority
+                  className="detail-cover artist-avatar"
+                  alt={detailArtist.name}
+                />
+                <div className="detail-info">
+                  <div className="detail-type">Artist</div>
+                  <h1>{detailArtist.name}</h1>
+                  <p className="detail-meta">
+                    {detailArtist.albumCount != null
+                      ? `${detailArtist.albumCount} albums`
+                      : ''}
+                  </p>
+                  <div className="detail-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={async () => {
+                        const albums = detailArtist.album ?? []
+                        if (!albums.length) return
+                        const first = await getAlbum(server, albums[0].id)
+                        const songs = first?.song ?? []
+                        if (songs.length) playQueue(songs, 0)
+                        // Load remaining albums into queue after start
+                        for (const al of albums.slice(1, 8)) {
+                          try {
+                            const full = await getAlbum(server, al.id)
+                            if (full?.song?.length) appendToQueue(full.song)
+                          } catch {
+                            /* ignore */
+                          }
+                        }
+                      }}
+                    >
+                      <IconPlay size={16} /> Play
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={async () => {
+                        const albums = detailArtist.album ?? []
+                        const songs: Song[] = []
+                        for (const al of albums.slice(0, 12)) {
+                          try {
+                            const full = await getAlbum(server, al.id)
+                            if (full?.song) songs.push(...full.song)
+                          } catch {
+                            /* ignore */
+                          }
+                        }
+                        for (let i = songs.length - 1; i > 0; i--) {
+                          const j = Math.floor(Math.random() * (i + 1))
+                          ;[songs[i], songs[j]] = [songs[j], songs[i]]
+                        }
+                        if (songs.length) playQueue(songs, 0)
+                        else toast('Could not load songs for shuffle')
+                      }}
+                    >
+                      <IconShuffle size={16} /> Shuffle
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={async () => {
+                        let similar = artistTopSongs[0]
+                          ? await getSimilarSongs2(server, artistTopSongs[0].id, 40)
+                          : []
+                        if (!similar.length) similar = await getRandomSongs(server, 40)
+                        if (similar.length) {
+                          playQueue(similar, 0, { autoplay: true })
+                          toast('Artist radio')
+                        }
+                      }}
+                    >
+                      <IconRadio size={16} /> Radio
+                    </button>
+                  </div>
+                </div>
+              </div>
+              {artistTopSongs.length > 0 && (
+                <>
+                  <h3 className="subhead">Popular tracks</h3>
+                  <SongTable songs={artistTopSongs} showCover showAlbum />
+                </>
+              )}
+              <AlbumGrid albums={detailArtist.album ?? []} title="Albums" />
+            </>
+          )}
+        </section>
+      )}
+
+      {view === 'playlist' && (
+        <section className="content-section detail">
+          {detailLoading && <div className="loading">Loading…</div>}
+          {detailPlaylist && (
+            <>
+              <div className="detail-hero">
+                <CoverArt
+                  id={detailPlaylist.coverArt || detailPlaylist.id}
+                  size={300}
+                  priority
+                  className="detail-cover"
+                  alt={detailPlaylist.name}
+                />
+                <div className="detail-info">
+                  <div className="detail-type">Playlist</div>
+                  <h1>{detailPlaylist.name}</h1>
+                  <p className="detail-meta">
+                    {detailPlaylist.songCount ?? detailPlaylist.entry?.length ?? 0} songs
+                    {detailPlaylist.duration != null
+                      ? ` · ${formatDuration(detailPlaylist.duration)}`
+                      : ''}
+                  </p>
+                  <div className="detail-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => {
+                        const songs = detailPlaylist.entry ?? []
+                        if (songs.length) playQueue(songs, 0)
+                      }}
+                    >
+                      <IconPlay size={16} /> Play
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => {
+                        const songs = [...(detailPlaylist.entry ?? [])]
+                        for (let i = songs.length - 1; i > 0; i--) {
+                          const j = Math.floor(Math.random() * (i + 1))
+                          ;[songs[i], songs[j]] = [songs[j], songs[i]]
+                        }
+                        if (songs.length) playQueue(songs, 0)
+                      }}
+                    >
+                      <IconShuffle size={16} /> Shuffle
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => setAddSongs([])}
+                    >
+                      <IconPlusCircle size={16} /> Add songs
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => {
+                        const songs = detailPlaylist.entry ?? []
+                        if (songs.length) {
+                          appendToQueue(songs)
+                          toast('Playlist queued')
+                        }
+                      }}
+                    >
+                      <IconQueue size={16} /> Queue
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <SongTable songs={detailPlaylist.entry ?? []} />
+            </>
+          )}
+        </section>
+      )}
+
+      {view === 'settings' && (
+        <section className="content-section you-page">
+          <div className="you-hero">
+            <div className="you-avatar">
+              <IconCirrusMark size={32} />
+            </div>
+            <div>
+              <h2 className="you-name">
+                {prefs.displayName?.trim() || user?.displayName || user?.username || 'You'}
+              </h2>
+              <p className="you-sub">
+                @{user?.username}
+                {user?.isAdmin ? (
+                  <span className="role-pill role-pill--admin"> admin</span>
+                ) : null}
+                {user?.createdAt
+                  ? ` · member since ${new Date(user.createdAt).toLocaleDateString()}`
+                  : ''}
+              </p>
+            </div>
+          </div>
+
+          {user?.isAdmin && <AdminPanel />}
+
+          {/* Why the Cirrus account exists */}
+          <div className="prefs-card account-purpose">
+            <div className="prefs-card-head">
+              <IconShield size={16} />
+              <h3>Your Cirrus account</h3>
+            </div>
+            <p className="account-purpose-lead">
+              This isn&apos;t just a login wall — it&apos;s your private vault on this
+              Cirrus instance. Other people on the same server never see your music
+              library or settings.
+            </p>
+            <ul className="account-benefits">
+              <li className={user?.hasServer || server ? 'on' : ''}>
+                <strong>Music server credentials</strong>
+                <span>Navidrome URL + password, encrypted at rest</span>
+              </li>
+              <li className={user?.hasServer || server ? 'on' : ''}>
+                <strong>Zero Trust tokens</strong>
+                <span>Cloudflare Access service tokens / JWT, restored on every device</span>
+              </li>
+              <li className={prefs.lastCloudSync ? 'on' : ''}>
+                <strong>App preferences</strong>
+                <span>Theme, stream quality, lyrics behaviour — synced to the cloud</span>
+              </li>
+              <li className="on">
+                <strong>Cross-device restore</strong>
+                <span>Sign in on phone or desktop and pick up where you left off</span>
+              </li>
+            </ul>
+            <div className="account-sync-row">
+              <div className="prefs-label">
+                <strong>
+                  Cloud sync{' '}
+                  <span className={`sync-pill sync-pill--${prefs.syncStatus}`}>
+                    {prefs.syncStatus === 'syncing'
+                      ? 'Syncing…'
+                      : prefs.syncStatus === 'ok'
+                        ? 'Up to date'
+                        : prefs.syncStatus === 'error'
+                          ? 'Error'
+                          : 'Local'}
+                  </span>
+                </strong>
+                <span>
+                  {prefs.lastCloudSync
+                    ? `Last synced ${new Date(prefs.lastCloudSync).toLocaleString()}`
+                    : 'Not synced yet — changes save to this device and your account'}
+                  {prefs.syncError ? ` · ${prefs.syncError}` : ''}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={prefs.syncStatus === 'syncing'}
+                onClick={() => void prefs.pushToCloud()}
+              >
+                Sync now
+              </button>
+            </div>
+          </div>
+
+          <div className="prefs-card">
+            <div className="prefs-card-head">
+              <IconUser size={16} />
+              <h3>Profile</h3>
+            </div>
+            <label className="field">
+              <span>Display name</span>
+              <input
+                value={displayNameDraft}
+                onChange={(e) => setDisplayNameDraft(e.target.value)}
+                placeholder={user?.username || 'Your name'}
+                maxLength={64}
+              />
+            </label>
+            <div className="prefs-actions">
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={accountBusy}
+                onClick={async () => {
+                  setAccountBusy(true)
+                  setAccountErr(null)
+                  setAccountMsg(null)
+                  try {
+                    prefs.setDisplayName(displayNameDraft.trim())
+                    const { user: u } = await updateProfile(displayNameDraft.trim())
+                    setUser(u)
+                    await prefs.pushToCloud()
+                    setAccountMsg('Profile saved to your account')
+                  } catch (e) {
+                    setAccountErr(e instanceof Error ? e.message : String(e))
+                  } finally {
+                    setAccountBusy(false)
+                  }
+                }}
+              >
+                Save profile
+              </button>
+            </div>
+
+            <div className="prefs-divider" />
+            <p className="prefs-mini-title">Change password</p>
+            <label className="field">
+              <span>Current password</span>
+              <input
+                type="password"
+                value={pwCurrent}
+                onChange={(e) => setPwCurrent(e.target.value)}
+                autoComplete="current-password"
+              />
+            </label>
+            <label className="field">
+              <span>New password</span>
+              <input
+                type="password"
+                value={pwNew}
+                onChange={(e) => setPwNew(e.target.value)}
+                autoComplete="new-password"
+              />
+            </label>
+            <label className="field">
+              <span>Confirm new password</span>
+              <input
+                type="password"
+                value={pwNew2}
+                onChange={(e) => setPwNew2(e.target.value)}
+                autoComplete="new-password"
+              />
+            </label>
+            <div className="prefs-actions">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={accountBusy || !pwCurrent || !pwNew}
+                onClick={async () => {
+                  setAccountBusy(true)
+                  setAccountErr(null)
+                  setAccountMsg(null)
+                  try {
+                    if (pwNew.length < 8) throw new Error('New password must be 8+ characters')
+                    if (pwNew !== pwNew2) throw new Error('New passwords do not match')
+                    await changePassword(pwCurrent, pwNew)
+                    setPwCurrent('')
+                    setPwNew('')
+                    setPwNew2('')
+                    setAccountMsg('Password updated')
+                  } catch (e) {
+                    setAccountErr(e instanceof Error ? e.message : String(e))
+                  } finally {
+                    setAccountBusy(false)
+                  }
+                }}
+              >
+                Update password
+              </button>
+            </div>
+            {accountMsg && <div className="alert alert-success">{accountMsg}</div>}
+            {accountErr && <div className="alert alert-error">{accountErr}</div>}
+          </div>
+
+          <div className="prefs-card">
+            <div className="prefs-card-head">
+              <IconSparkles size={16} />
+              <h3>Look & feel</h3>
+            </div>
+
+            <div className="prefs-row">
+              <div className="prefs-label">
+                <strong>Accent colour</strong>
+                <span>Brand tint across buttons and highlights</span>
+              </div>
+              <div className="accent-swatches">
+                {(Object.keys(ACCENT_PRESETS) as AccentId[]).map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={`accent-swatch ${prefs.accent === id ? 'on' : ''}`}
+                    style={{ background: ACCENT_PRESETS[id].accent }}
+                    title={ACCENT_PRESETS[id].label}
+                    aria-label={ACCENT_PRESETS[id].label}
+                    onClick={() => prefs.setAccent(id)}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div className="prefs-row">
+              <div className="prefs-label">
+                <strong>Start tab</strong>
+                <span>Where Cirrus opens after launch</span>
+              </div>
+              <select
+                className="prefs-select"
+                value={prefs.startTab}
+                onChange={(e) => prefs.setStartTab(e.target.value as StartTab)}
+              >
+                <option value="home">Home</option>
+                <option value="albums">Albums</option>
+                <option value="stars">Liked</option>
+              </select>
+            </div>
+
+            <label className="prefs-toggle">
+              <div className="prefs-label">
+                <strong>Lively UI</strong>
+                <span>Staggered cards, soft motion, press feedback</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.livelyUi}
+                onChange={(e) => prefs.setLivelyUi(e.target.checked)}
+              />
+            </label>
+
+            <label className="prefs-toggle">
+              <div className="prefs-label">
+                <strong>Reduce motion</strong>
+                <span>Calmer transitions (accessibility)</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.reduceMotion}
+                onChange={(e) => prefs.setReduceMotion(e.target.checked)}
+              />
+            </label>
+
+            <label className="prefs-toggle">
+              <div className="prefs-label">
+                <strong>Compact lists</strong>
+                <span>Tighter song rows on small screens</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.denseLists}
+                onChange={(e) => prefs.setDenseLists(e.target.checked)}
+              />
+            </label>
+          </div>
+
+          <div className="prefs-card">
+            <div className="prefs-card-head">
+              <IconRadio size={16} />
+              <h3>Playback & lyrics</h3>
+            </div>
+
+            <div className="prefs-row">
+              <div className="prefs-label">
+                <strong>Stream quality</strong>
+                <span>
+                  High/Medium start smoother on phones. Original (FLAC) is best quality
+                  but can stutter on cold start.
+                </span>
+              </div>
+              <select
+                className="prefs-select"
+                value={prefs.streamQuality}
+                onChange={(e) =>
+                  prefs.setStreamQuality(e.target.value as StreamQuality)
+                }
+              >
+                <option value="high">High (320 kbps, recommended)</option>
+                <option value="medium">Medium (160 kbps, fastest start)</option>
+                <option value="raw">Original / FLAC (best quality)</option>
+              </select>
+            </div>
+
+            <div className="prefs-row">
+              <div className="prefs-label">
+                <strong>Lyrics follow</strong>
+                <span>Auto-scroll with the song, or only when you tap Follow</span>
+              </div>
+              <select
+                className="prefs-select"
+                value={prefs.lyricsFollow}
+                onChange={(e) =>
+                  prefs.setLyricsFollow(e.target.value as LyricsFollow)
+                }
+              >
+                <option value="auto">Auto (until you scroll)</option>
+                <option value="tap">Manual (tap Follow)</option>
+              </select>
+            </div>
+
+            <label className="prefs-toggle">
+              <div className="prefs-label">
+                <strong>Online covers & lyrics</strong>
+                <span>Fill in art/lyrics only when the server has none</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.enrichmentEnabled}
+                onChange={(e) => {
+                  prefs.setEnrichmentEnabled(e.target.checked)
+                  setEnrichmentEnabled(e.target.checked)
+                }}
+              />
+            </label>
+
+            <h3 className="subhead" style={{ marginTop: '1.25rem' }}>
+              Listening privacy
+            </h3>
+            <label className="prefs-toggle">
+              <div className="prefs-label">
+                <strong>Save listening history</strong>
+                <span>Jump back in and History page on this device</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.historyEnabled !== false}
+                onChange={(e) => prefs.setHistoryEnabled(e.target.checked)}
+              />
+            </label>
+            <label className="prefs-toggle">
+              <div className="prefs-label">
+                <strong>History influences recommendations</strong>
+                <span>“Because you played” and Rediscover on Home</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.historyInfluencesDiscover !== false}
+                onChange={(e) =>
+                  prefs.setHistoryInfluencesDiscover(e.target.checked)
+                }
+              />
+            </label>
+            <label className="prefs-toggle">
+              <div className="prefs-label">
+                <strong>Scrobble to server</strong>
+                <span>Report plays to Navidrome / Subsonic for play counts</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.scrobbleEnabled !== false}
+                onChange={(e) => prefs.setScrobbleEnabled(e.target.checked)}
+              />
+            </label>
+
+            <label className="prefs-toggle">
+              <div className="prefs-label">
+                <strong>Open now playing on play</strong>
+                <span>Jump to the full player when a track starts</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.openNowPlayingOnPlay}
+                onChange={(e) => prefs.setOpenNowPlayingOnPlay(e.target.checked)}
+              />
+            </label>
+
+            <label className="prefs-toggle">
+              <div className="prefs-label">
+                <strong>Keep screen awake</strong>
+                <span>Prevent sleep while music is playing (supported browsers)</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.keepAwake}
+                onChange={(e) => prefs.setKeepAwake(e.target.checked)}
+              />
+            </label>
+
+            <label className="prefs-toggle">
+              <div className="prefs-label">
+                <strong>Soft track transition</strong>
+                <span>Gentle volume ease when changing songs</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.softCrossfade}
+                onChange={(e) => prefs.setSoftCrossfade(e.target.checked)}
+              />
+            </label>
+
+            <div className="prefs-row">
+              <div className="prefs-label">
+                <strong>
+                  <IconMoon size={14} style={{ verticalAlign: '-2px' }} /> Sleep timer
+                </strong>
+                <span>
+                  {sleepEndsAt
+                    ? `Pauses in about ${Math.max(1, Math.round((sleepEndsAt - Date.now()) / 60000))} min`
+                    : 'Auto-pause after a set time'}
+                </span>
+              </div>
+              <select
+                className="prefs-select"
+                value={sleepMinutes}
+                onChange={(e) => {
+                  const m = Number(e.target.value) as SleepMinutes
+                  if (!m) clearSleep()
+                  else
+                    setSleep(m, () => {
+                      setPlaying(false)
+                    })
+                }}
+              >
+                {SLEEP_OPTIONS.map((m) => (
+                  <option key={m} value={m}>
+                    {m === 0 ? 'Off' : `${m} minutes`}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="prefs-card">
+            <div className="prefs-card-head">
+              <IconCirrusMark size={16} />
+              <h3>Data on this device</h3>
+            </div>
+            <p className="account-purpose-lead">
+              Clears local caches only — your account, server config, and cloud
+              prefs stay on the Cirrus server.
+            </p>
+            <div className="prefs-actions wrap">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  clearEnrichmentCache()
+                  clearLyricsSessionCache()
+                  setAccountMsg('Cleared cover & lyrics cache')
+                  setAccountErr(null)
+                }}
+              >
+                Clear covers & lyrics cache
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  clearHistory()
+                  setAccountMsg('Cleared listening history on this device')
+                  setAccountErr(null)
+                }}
+              >
+                Clear jump-back-in history
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  logout()
+                  resetLocal()
+                }}
+              >
+                <IconLogout size={14} /> Sign out
+              </button>
+            </div>
+          </div>
+
+          <ImportNavidrome />
+
+          <div className="prefs-card">
+            <div className="prefs-card-head">
+              <IconUser size={16} />
+              <h3>Music server</h3>
+            </div>
+            <Setup initial={server} asPage={false} onDone={() => navigate('home')} />
+          </div>
+        </section>
+      )}
+
+      {showCreatePlaylist && (
+        <PlaylistEditor
+          mode="create"
+          onClose={() => setShowCreatePlaylist(false)}
+          onSaved={(pl) => {
+            setShowCreatePlaylist(false)
+            void loadPlaylists(server)
+            void loadPlaylist(server, pl.id)
+          }}
+        />
+      )}
+
+      {addSongs && detailPlaylist && (
+        <PlaylistEditor
+          mode="add-to"
+          targetPlaylist={detailPlaylist}
+          initialSongs={addSongs}
+          onClose={() => setAddSongs(null)}
+          onSaved={() => {
+            setAddSongs(null)
+            void loadPlaylist(server, detailPlaylist.id)
+            void loadPlaylists(server)
+          }}
+        />
+      )}
+    </main>
+  )
+}

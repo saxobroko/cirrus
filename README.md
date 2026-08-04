@@ -1,2 +1,242 @@
-# CIRRUS
-A custom designed open-source music player for navidrome and subsonic
+# Cirrus
+
+**A modern self-hosted music app — either a full library server (Navidrome alternative) or a player for existing OpenSubsonic hosts, with first-class Cloudflare Zero Trust support.**
+
+### Two ways to use it
+
+1. **Cirrus library** — mount your music folders; Cirrus scans tags, streams audio, covers, playlists, and likes. No Navidrome required.
+2. **External server** — connect to Navidrome / Gonic / Ampache (including hosts behind Cloudflare Access).
+
+Feishin and most Subsonic clients break when your music server sits behind [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/). Browser login cookies never reach native players, and HTML5 `<audio>` cannot send custom auth headers. Cirrus is built around that problem.
+
+![License](https://img.shields.io/badge/license-MIT-blue)
+![Stack](https://img.shields.io/badge/stack-React%20%2B%20TypeScript%20%2B%20Vite-6c8cff)
+
+## Why Cirrus?
+
+| Problem with typical clients | Cirrus |
+|---|---|
+| Cloudflare Access login only works in a browser | **Service Token** auth (`CF-Access-Client-Id` / `CF-Access-Client-Secret`) |
+| Media streams ignore custom headers | **Service worker** injects Access headers on every stream & cover-art request |
+| JWT / cookie auth is awkward | Paste a `CF_Authorization` JWT, or add **custom headers** |
+| Zero Trust is an afterthought | Zero Trust is a first-class setup step |
+
+## Features
+
+- **Multi-user accounts** — login / register on the Cirrus instance
+- **Per-user music servers** — each account configures its own Navidrome/Subsonic URL (not shared)
+- **Server-side persistence** — music server + Zero Trust settings sync across devices when signed in
+- **OpenSubsonic / Subsonic / Navidrome** compatible REST API
+- **Cloudflare Zero Trust** modes (service token, JWT, custom headers)
+- Liked songs, playlists, unlimited autoplay, lyrics enrichment
+- Docker image with volume for user data
+- **Progressive Web App (PWA)** — install to iPhone/Android home screen for an app-like experience
+
+## Mobile apps (iOS & Android)
+
+Cirrus is a Capacitor app (plus PWA). Native shells talk to your self-hosted Cirrus URL.
+
+### Android (publish / sideload)
+
+Requirements: [Android Studio](https://developer.android.com/studio), JDK 21+, Android SDK.
+
+```bash
+npm run cap:android
+# or: npm run build:web && npx cap sync android && npx cap open android
+```
+
+In Android Studio:
+
+1. Wait for Gradle sync.
+2. Run on a device/emulator, or **Build → Generate Signed Bundle / APK** for Play Store / sideload.
+3. On first launch enter your **Cirrus server URL** (HTTPS or LAN `http://192.168.x.x:9180`).
+
+App id: `io.github.errnoresponse.cirrus`. Cleartext HTTP is allowed for home-lab servers.
+
+### iOS
+
+```bash
+npm run cap:ios
+```
+
+Open the project in Xcode, set your signing team, Run on a device.
+
+### Install as a mobile app (PWA)
+
+Cirrus is also a PWA. You do **not** need the App Store for basic use.
+
+### iPhone / iPad (Safari)
+
+1. Open your Cirrus URL in **Safari** (not Chrome).
+2. Tap the **Share** button.
+3. Tap **Add to Home Screen**.
+4. Open **Cirrus** from the home screen — it runs full screen like an app.
+
+### Android (Chrome)
+
+1. Open Cirrus in Chrome.
+2. Tap the menu → **Install app** / **Add to Home screen**, or use the in-app **Install** banner.
+3. Launch from the home screen.
+
+Requirements: **HTTPS** (or localhost). Cloudflare Tunnel / reverse proxy HTTPS is fine.
+
+## Quick start
+
+### Development
+
+```bash
+cd cirrus
+npm install
+npm install --prefix server
+npm run dev:all    # web :5173 + API :9180
+```
+
+Open http://localhost:5173 (API proxied to :9180).
+
+### Production / Docker
+
+```bash
+# Build & run (or pull from GHCR after multi-arch push)
+export CIRRUS_SECRET='a-long-random-secret'
+docker compose up -d --build
+```
+
+Open http://localhost:9180
+
+```yaml
+volumes:
+  - cirrus-data:/app/data
+  - /path/to/your/music:/music:ro   # enables built-in library (optional)
+environment:
+  - CIRRUS_SECRET=...              # encrypts secrets at rest
+  - CIRRUS_ALLOW_REGISTER=false    # public signup (default off)
+  - CIRRUS_MUSIC_PATH=/music       # inside the container
+  # Optional: create first admin on empty volume without the UI
+  # - CIRRUS_ADMIN_USER=admin
+  # - CIRRUS_ADMIN_PASSWORD=long-password
+```
+
+### Cirrus as a Navidrome alternative
+
+1. Mount your music folder at `/music` (or set `CIRRUS_MUSIC_PATH`).
+2. Start Cirrus — it scans in the background.
+3. Create the first admin account → choose **Cirrus library**.
+4. Play. Rescan anytime under **You → Admin**.
+
+OpenSubsonic-compatible API is exposed at `/rest/*` (other Subsonic clients can use Cirrus credentials).
+
+### Import likes & playlists from Navidrome
+
+After Cirrus has scanned the same music files:
+
+1. Sign in → use **Cirrus library**.
+2. **You → Import from Navidrome**.
+3. Enter your Navidrome URL + credentials (and Cloudflare Service Token if needed).
+4. Choose liked songs and/or playlists → **Start import**.
+
+Tracks are matched by artist / album / title (not Navidrome IDs). Unmatched items are listed so you can fix tags or re-scan.
+
+## Accounts & admins
+
+| Who | What they can do |
+|-----|------------------|
+| **First user** (empty server) | Self-registers as **admin** |
+| **Admin** | Create / delete accounts, promote other admins (You → Admin) |
+| **User** | Sign in, own music server + prefs only |
+| **Public** | Cannot register unless `CIRRUS_ALLOW_REGISTER=true` |
+
+1. Deploy Cirrus → open the app (web or iOS) → **Create admin** on first launch.
+2. Sign in → **You → Admin** → create accounts for other people.
+3. Each user adds **their** Navidrome server (not shared).
+
+Other people on the same Cirrus instance only see **their** accounts and **their** servers.
+
+## Connecting a music server
+
+1. Sign in → setup form for **your** Subsonic/Navidrome server.
+2. Optional: Cloudflare Zero Trust service token / JWT.
+3. **Test connection** → **Connect** (saved to your account on the Cirrus server).
+
+### Cloudflare Service Token (recommended)
+
+1. In **Zero Trust → Access → Service Auth**, create a **Service Token**.
+2. Copy **Client ID** and **Client Secret** into Cirrus.
+3. On the Access application that protects Navidrome, add a policy:
+   - **Action:** Service Auth  
+   - **Include:** Service Token → *your token*
+4. Keep a separate policy for human browser logins if you still want the Navidrome web UI.
+
+Cirrus sends:
+
+```http
+CF-Access-Client-Id: <client id>
+CF-Access-Client-Secret: <client secret>
+```
+
+on every API call. A service worker attaches the same headers to `<audio>` streams and cover art images.
+
+### Access JWT mode
+
+1. Sign in to the Access-protected URL in a normal browser.
+2. From DevTools → Application → Cookies, copy `CF_Authorization`.
+3. Paste it into Cirrus as the JWT.
+
+JWTs expire. Prefer service tokens for always-on setups.
+
+### Custom headers
+
+Use this for non-Cloudflare reverse proxies or experimental Access setups. Headers are merged onto every request (including media).
+
+## Architecture
+
+```
+┌─────────────┐     fetch + CF headers      ┌──────────────────┐
+│  Cirrus UI  │ ───────────────────────────▶│ Cloudflare Access│
+│  (browser)  │                             │  (Zero Trust)    │
+└──────┬──────┘                             └────────┬─────────┘
+       │ Service Worker injects                      │
+       │ CF headers on media/cover art               ▼
+       └──────────────────────────────────▶  Navidrome / Subsonic
+```
+
+- **API layer** (`src/api/subsonic.ts`) — token/salt auth, JSON responses, CF header injection via `fetch`.
+- **Cloudflare helpers** (`src/lib/cloudflare.ts`) — builds Access headers for each mode.
+- **Service worker** (`public/sw.js`) — intercepts requests to the music server origin and injects Access credentials so streaming works without a backend proxy.
+
+## Supported servers
+
+Any server implementing Subsonic / OpenSubsonic APIs, including:
+
+- [Navidrome](https://www.navidrome.org/)
+- [gonic](https://github.com/sentriz/gonic)
+- [Ampache](https://ampache.org/)
+- [LMS](https://github.com/epoupon/lms)
+- Other OpenSubsonic-compatible servers
+
+## Scripts
+
+| Command | Description |
+|---|---|
+| `npm run dev` | Vite dev server |
+| `npm run build` | Typecheck + production build |
+| `npm run preview` | Preview production build |
+| `npm run lint` | Oxlint |
+
+## Security notes
+
+- Service tokens are powerful: treat Client Secret like a password.
+- Prefer hosting Cirrus on a trusted device or behind its own Access app.
+- Passwords are used only to compute Subsonic tokens (`md5(password + salt)`) unless legacy auth is enabled.
+- The service worker only injects headers for the configured music server **origin**.
+
+## Roadmap ideas
+
+- Offline cache / downloads
+- Lyrics (synced + plain)
+- Jellyfin backend
+- Desktop shell (Tauri/Electron) reusing the same Zero Trust path
+- Multi-server profiles
+
+## License
+
+MIT — inspired by the Feishin / Sonixd ecosystem, built for Zero Trust deployments.

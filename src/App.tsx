@@ -1,0 +1,390 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Capacitor } from '@capacitor/core'
+import { useAuthStore } from './stores/auth'
+import { useConfigStore } from './stores/config'
+import { useLikedStore } from './stores/liked'
+import { useLibraryStore, type ViewId } from './stores/library'
+import { useEnrichmentStore } from './stores/enrichment'
+import {
+  applyAccent,
+  usePrefsStore,
+} from './stores/prefs'
+import { ping } from './api/subsonic'
+import {
+  registerServiceWorker,
+  syncHostAccessToServiceWorker,
+  syncServiceWorkerAuth,
+} from './lib/sw-bridge'
+import { Login } from './components/Login'
+import { Setup } from './components/Setup'
+import { Sidebar } from './components/Sidebar'
+import { MobileNav } from './components/MobileNav'
+import { MainView } from './components/MainView'
+import { PlayerBar } from './components/PlayerBar'
+import { InstallPrompt } from './components/InstallPrompt'
+import { IntroSplash } from './components/IntroSplash'
+import { Toast } from './components/Toast'
+import { CommandPalette } from './components/CommandPalette'
+import { ShortcutsHelp } from './components/ShortcutsHelp'
+import { getCurrentSong, usePlayerStore } from './stores/player'
+import './App.css'
+
+function ConnectedShell({
+  showIntro,
+  paletteOpen,
+  closePalette,
+  helpOpen,
+  closeHelp,
+}: {
+  showIntro: boolean
+  paletteOpen: boolean
+  closePalette: () => void
+  helpOpen: boolean
+  closeHelp: () => void
+}) {
+  const queueOpen = usePlayerStore((s) => s.queueOpen)
+  const setQueueOpen = usePlayerStore((s) => s.setQueueOpen)
+  const nowPlayingOpen = usePlayerStore((s) => s.nowPlayingOpen)
+  const setNowPlayingOpen = usePlayerStore((s) => s.setNowPlayingOpen)
+
+  // Esc closes overlays in priority order
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      if (paletteOpen) {
+        closePalette()
+        return
+      }
+      if (helpOpen) {
+        closeHelp()
+        return
+      }
+      if (nowPlayingOpen) {
+        setNowPlayingOpen(false)
+        return
+      }
+      if (queueOpen) {
+        setQueueOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [
+    paletteOpen,
+    helpOpen,
+    nowPlayingOpen,
+    queueOpen,
+    closePalette,
+    closeHelp,
+    setNowPlayingOpen,
+    setQueueOpen,
+  ])
+
+  return (
+    <div
+      className={`app-shell ${queueOpen ? 'queue-dock-open' : ''} ${
+        showIntro ? 'app-shell--behind-intro' : 'app-enter'
+      }`}
+    >
+      <Sidebar />
+      <div className="app-main">
+        <MainView />
+      </div>
+      <PlayerBar />
+      <MobileNav />
+      <InstallPrompt />
+      <CommandPalette open={paletteOpen} onClose={closePalette} />
+      {helpOpen && <ShortcutsHelp onClose={closeHelp} />}
+    </div>
+  )
+}
+
+export default function App() {
+  const authBooting = useAuthStore((s) => s.booting)
+  const user = useAuthStore((s) => s.user)
+  const bootstrapAuth = useAuthStore((s) => s.bootstrap)
+
+  const server = useConfigStore((s) => s.server)
+  const connected = useConfigStore((s) => s.connected)
+  const setConnected = useConfigStore((s) => s.setConnected)
+  const loadFromAccount = useConfigStore((s) => s.loadFromAccount)
+  const resetLocal = useConfigStore((s) => s.resetLocal)
+
+  const [booting, setBooting] = useState(true)
+  const [bootError, setBootError] = useState<string | null>(null)
+  const [showIntro, setShowIntro] = useState(true)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [helpOpen, setHelpOpen] = useState(false)
+  const dismissIntro = useCallback(() => setShowIntro(false), [])
+  const closePalette = useCallback(() => setPaletteOpen(false), [])
+  const closeHelp = useCallback(() => setHelpOpen(false), [])
+  const accent = usePrefsStore((s) => s.accent)
+  const reduceMotion = usePrefsStore((s) => s.reduceMotion)
+  const livelyUi = usePrefsStore((s) => s.livelyUi)
+  const denseLists = usePrefsStore((s) => s.denseLists)
+  const enrichmentEnabled = usePrefsStore((s) => s.enrichmentEnabled)
+  const warmLibrary = useLibraryStore((s) => s.warmLibrary)
+
+  // Session bootstrap + platform flags for safe-area / audio CSS
+  useEffect(() => {
+    if (Capacitor.isNativePlatform()) {
+      document.documentElement.classList.add('cirrus-native')
+    }
+    void registerServiceWorker()
+    void bootstrapAuth()
+  }, [bootstrapAuth])
+
+  // Apply personalization classes / CSS vars
+  useEffect(() => {
+    applyAccent(accent)
+  }, [accent])
+
+  useEffect(() => {
+    const root = document.documentElement
+    root.classList.toggle('reduce-motion', reduceMotion)
+    root.classList.toggle('lively-ui', livelyUi && !reduceMotion)
+    root.classList.toggle('dense-lists', denseLists)
+  }, [reduceMotion, livelyUi, denseLists])
+
+  useEffect(() => {
+    useEnrichmentStore.getState().setEnabled(enrichmentEnabled)
+  }, [enrichmentEnabled])
+
+  // After login: load this account's music server from Cirrus backend
+  useEffect(() => {
+    if (authBooting) return
+    if (!user) {
+      resetLocal()
+      setBooting(false)
+      return
+    }
+
+    let cancelled = false
+    ;(async () => {
+      setBooting(true)
+      setBootError(null)
+      try {
+        await loadFromAccount()
+        const cfg = useConfigStore.getState().server
+        if (cfg) {
+          await syncServiceWorkerAuth(cfg)
+          try {
+            const info = await ping(cfg)
+            if (!cancelled) {
+              setConnected(true, {
+                type: info.type,
+                version: info.version,
+                serverVersion: info.serverVersion,
+              })
+            }
+          } catch (e) {
+            if (!cancelled) {
+              setConnected(false)
+              setBootError(e instanceof Error ? e.message : String(e))
+            }
+          }
+        }
+      } finally {
+        if (!cancelled) setBooting(false)
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [user, authBooting, loadFromAccount, resetLocal, setConnected])
+
+  useEffect(() => {
+    void syncServiceWorkerAuth(server)
+    void syncHostAccessToServiceWorker()
+  }, [server])
+
+  useEffect(() => {
+    if (server && connected) {
+      void useLikedStore.getState().hydrate(server)
+      // Preload recently-added (and soft-warm other tabs) so menu flicks stay smooth
+      warmLibrary(server)
+      // Honour start-tab preference once connected
+      const start = usePrefsStore.getState().startTab
+      const lib = useLibraryStore.getState()
+      if (start !== 'home' && lib.view === 'home') {
+        lib.navigate(start)
+      }
+    }
+  }, [server, connected, warmLibrary])
+
+  const appReady = !authBooting && !booting
+
+  // Global keyboard shortcuts — full desktop control surface
+  useEffect(() => {
+    if (!user || !server || !connected) return
+    const onKey = (e: KeyboardEvent) => {
+      // ⌘K works even while typing (standard palette behavior)
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setPaletteOpen((v) => !v)
+        return
+      }
+      const t = e.target as HTMLElement | null
+      if (
+        t &&
+        (t.tagName === 'INPUT' ||
+          t.tagName === 'TEXTAREA' ||
+          t.tagName === 'SELECT' ||
+          t.isContentEditable)
+      ) {
+        return
+      }
+      const player = usePlayerStore.getState()
+      const key = e.key.toLowerCase()
+      if (e.code === 'Space') {
+        e.preventDefault()
+        player.togglePlay()
+      } else if (e.code === 'ArrowRight' && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault()
+        player.next()
+      } else if (e.code === 'ArrowLeft' && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault()
+        player.prev()
+      } else if (e.code === 'ArrowRight' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault()
+        window.dispatchEvent(new CustomEvent('cirrus:seek-by', { detail: 10 }))
+      } else if (e.code === 'ArrowLeft' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault()
+        window.dispatchEvent(new CustomEvent('cirrus:seek-by', { detail: -10 }))
+      } else if (e.key === '/' && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault()
+        useLibraryStore.getState().navigate('search')
+      } else if (key === 's' && !e.metaKey && !e.ctrlKey) {
+        player.toggleShuffle()
+      } else if (key === 'r' && !e.metaKey && !e.ctrlKey) {
+        player.cycleRepeat()
+      } else if (key === 'm' && !e.metaKey && !e.ctrlKey) {
+        player.toggleMute()
+      } else if (key === 'q' && !e.metaKey && !e.ctrlKey) {
+        window.dispatchEvent(new Event('cirrus:toggle-queue'))
+      } else if (key === 'n' && !e.metaKey && !e.ctrlKey) {
+        player.setNowPlayingOpen(!player.nowPlayingOpen)
+      } else if (key === 'f' && !e.metaKey && !e.ctrlKey) {
+        const song = getCurrentSong()
+        const cfg = useConfigStore.getState().server
+        if (song && cfg) void useLikedStore.getState().toggle(cfg, song).catch(() => {})
+      } else if (e.key === '?') {
+        setHelpOpen((v) => !v)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [user, server, connected])
+
+  // Browser history: back/forward buttons traverse views like a real web app
+  const popNavRef = useRef(false)
+  useEffect(() => {
+    if (!user || !server || !connected) return
+    const lib = useLibraryStore.getState()
+    window.history.replaceState({ view: lib.view, param: lib.viewParam }, '')
+
+    const unsub = useLibraryStore.subscribe((s, prev) => {
+      if (s.view === prev.view && s.viewParam === prev.viewParam) return
+      if (popNavRef.current) return
+      window.history.pushState({ view: s.view, param: s.viewParam }, '')
+    })
+
+    const onPop = (e: PopStateEvent) => {
+      const st = (e.state ?? {}) as { view?: ViewId; param?: string | null }
+      if (!st.view) return
+      const cfg = useConfigStore.getState().server
+      const store = useLibraryStore.getState()
+      popNavRef.current = true
+      try {
+        if (st.view === 'album' && st.param && cfg) void store.loadAlbum(cfg, st.param)
+        else if (st.view === 'artist' && st.param && cfg) void store.loadArtist(cfg, st.param)
+        else if (st.view === 'playlist' && st.param && cfg) void store.loadPlaylist(cfg, st.param)
+        else if (st.view === 'genre' && st.param && cfg) void store.loadGenre(cfg, st.param)
+        else store.navigate(st.view)
+      } finally {
+        window.setTimeout(() => {
+          popNavRef.current = false
+        }, 0)
+      }
+    }
+    window.addEventListener('popstate', onPop)
+    return () => {
+      unsub()
+      window.removeEventListener('popstate', onPop)
+    }
+  }, [user, server, connected])
+
+  let body: ReactNode
+
+  if (!appReady) {
+    body = (
+      <div className="boot-screen boot-screen--soft">
+        <div className="boot-spinner" />
+        <p>Starting Cirrus…</p>
+      </div>
+    )
+  } else if (!user) {
+    // 1) Account gate
+    body = (
+      <div className={`app-shell app-shell--setup ${showIntro ? 'app-shell--behind-intro' : 'app-enter'}`}>
+        <Login />
+      </div>
+    )
+  } else if (!server || !connected) {
+    // 2) Per-user music server setup (required; never shared)
+    body = (
+      <div className={`app-shell app-shell--setup ${showIntro ? 'app-shell--behind-intro' : 'app-enter'}`}>
+        <div className="auth-user-bar">
+          Signed in as <strong>{user.username}</strong>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => {
+              useAuthStore.getState().logout()
+              resetLocal()
+            }}
+          >
+            Sign out
+          </button>
+        </div>
+        {bootError && server && (
+          <div className="alert alert-error setup-boot-error">
+            Could not reconnect to your music server: {bootError}. Update details
+            below.
+          </div>
+        )}
+        <Setup initial={server} />
+      </div>
+    )
+  } else {
+    // 3) Player shell — desktop: sidebar | main | queue dock; mobile: main | mini-player | tabs
+    body = (
+      <ConnectedShell
+        showIntro={showIntro}
+        paletteOpen={paletteOpen}
+        closePalette={closePalette}
+        helpOpen={helpOpen}
+        closeHelp={closeHelp}
+      />
+    )
+  }
+
+  return (
+    <>
+      <div className="aurora" aria-hidden>
+        <i className="aurora-ribbon" />
+        <i className="aurora-blob aurora-a" />
+        <i className="aurora-blob aurora-b" />
+        <i className="aurora-blob aurora-c" />
+        <i className="aurora-blob aurora-d" />
+        <i className="aurora-stars aurora-stars--far" />
+        <i className="aurora-stars aurora-stars--near" />
+        <i className="aurora-grid" />
+      </div>
+      {body}
+      <Toast />
+      {showIntro && <IntroSplash ready={appReady} onDone={dismissIntro} />}
+    </>
+  )
+}

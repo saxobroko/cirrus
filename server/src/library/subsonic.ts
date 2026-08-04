@@ -1,0 +1,947 @@
+/**
+ * OpenSubsonic-compatible API for the local Cirrus library.
+ * Mounted at /rest/* — power the existing SPA without Navidrome.
+ */
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import { createReadStream, existsSync, promises as fs, statSync } from 'node:fs'
+import { join } from 'node:path'
+import bcrypt from 'bcryptjs'
+import {
+  findUserById,
+  findUserByUsername,
+  type UserRecord,
+} from '../db.js'
+import {
+  albumsForArtist,
+  COVERS_DIR,
+  getAlbumById,
+  getArtistById,
+  getLibraryDb,
+  getSongById,
+  newId,
+  songsForAlbum,
+  type AlbumRow,
+  type ArtistRow,
+  type SongRow,
+} from './db.js'
+import { isPathUnderMusicRoots, recordPlay } from './scanner.js'
+import {
+  fetchLrclibLyrics,
+  parseStoredToStructured,
+  toPlainLyrics,
+  type StoredLyrics,
+} from './lyrics.js'
+import { bucketCoverSize, loadCoverBytes } from './cover-art.js'
+
+function saveSongLyrics(songId: string, stored: StoredLyrics) {
+  getLibraryDb()
+    .prepare(
+      `UPDATE songs SET lyrics = ?, lyrics_synced = ?, lyrics_source = ? WHERE id = ?`,
+    )
+    .run(stored.text, stored.synced ? 1 : 0, stored.source, songId)
+}
+
+async function resolveSongLyrics(song: SongRow): Promise<StoredLyrics | null> {
+  if (song.lyrics?.trim()) {
+    return {
+      text: song.lyrics,
+      synced: Boolean(song.lyrics_synced),
+      source: (song.lyrics_source as StoredLyrics['source']) || 'embedded',
+    }
+  }
+  const fetched = await fetchLrclibLyrics(
+    song.title || '',
+    song.artist_name || '',
+    song.album_name || '',
+    song.duration || 0,
+  )
+  if (fetched) saveSongLyrics(song.id, fetched)
+  return fetched
+}
+
+type AuthResult = UserRecord | null
+
+function ok(extra: Record<string, unknown> = {}) {
+  return {
+    'subsonic-response': {
+      status: 'ok',
+      version: '1.16.1',
+      type: 'cirrus',
+      serverVersion: '1.0.0',
+      openSubsonic: true,
+      ...extra,
+    },
+  }
+}
+
+function fail(code: number, message: string) {
+  return {
+    'subsonic-response': {
+      status: 'failed',
+      version: '1.16.1',
+      type: 'cirrus',
+      error: { code, message },
+    },
+  }
+}
+
+function q(req: FastifyRequest): Record<string, string> {
+  const out: Record<string, string> = {}
+  const raw = req.query as Record<string, string | string[] | undefined>
+  for (const [k, v] of Object.entries(raw || {})) {
+    if (Array.isArray(v)) out[k] = String(v[0] ?? '')
+    else if (v != null) out[k] = String(v)
+  }
+  return out
+}
+
+function tokenFromReq(req: FastifyRequest): string | null {
+  const header = req.headers.authorization
+  if (header?.startsWith('Bearer ')) return header.slice(7)
+  const cookie = req.headers.cookie || ''
+  const m = /(?:^|;\s*)cirrus_token=([^;]+)/.exec(cookie)
+  if (m?.[1]) return decodeURIComponent(m[1])
+  const query = q(req)
+  if (query.access_token) return query.access_token
+  return null
+}
+
+async function authSubsonic(
+  req: FastifyRequest,
+  jwtVerify: (token: string) => { sub: string } | null,
+): Promise<AuthResult> {
+  // Prefer Cirrus session
+  const token = tokenFromReq(req)
+  if (token) {
+    const payload = jwtVerify(token)
+    if (payload?.sub) {
+      const u = findUserById(payload.sub)
+      if (u) return u
+    }
+  }
+
+  const params = q(req)
+  const username = (params.u || '').trim()
+  if (!username) return null
+  const user = findUserByUsername(username)
+  if (!user) return null
+
+  // Legacy plaintext p= or enc:hex
+  if (params.p) {
+    let password = params.p
+    if (password.startsWith('enc:')) {
+      try {
+        password = Buffer.from(password.slice(4), 'hex').toString('utf8')
+      } catch {
+        return null
+      }
+    }
+    if (await bcrypt.compare(password, user.passwordHash)) return user
+    return null
+  }
+
+  // Token auth: t = md5(password + salt), s = salt
+  // We only store bcrypt hashes — cannot verify Subsonic token without plaintext.
+  // Document: use Bearer / cookie for SPA; for classic clients use p= password.
+  if (params.t && params.s) {
+    // Unsupported without reversible password store
+    return null
+  }
+
+  return null
+}
+
+function songXml(s: SongRow, starred?: string | null) {
+  return {
+    id: s.id,
+    parent: s.album_id || undefined,
+    title: s.title,
+    album: s.album_name || undefined,
+    albumId: s.album_id || undefined,
+    artist: s.artist_name || undefined,
+    artistId: s.artist_id || undefined,
+    track: s.track ?? undefined,
+    year: s.year ?? undefined,
+    genre: s.genre ?? undefined,
+    size: s.size,
+    contentType: s.content_type || undefined,
+    suffix: s.suffix || undefined,
+    duration: s.duration || undefined,
+    bitRate: s.bit_rate ?? undefined,
+    path: s.path,
+    coverArt: s.cover_art_id || s.album_id || s.id,
+    playCount: s.play_count,
+    discNumber: s.disc ?? undefined,
+    created: s.created || undefined,
+    type: 'music',
+    isDir: false,
+    starred: starred || undefined,
+  }
+}
+
+function albumXml(a: AlbumRow, starred?: string | null, songs?: SongRow[]) {
+  const base = {
+    id: a.id,
+    name: a.name,
+    artist: a.artist_name || undefined,
+    artistId: a.artist_id || undefined,
+    coverArt: a.cover_art_id || a.id,
+    songCount: a.song_count,
+    duration: a.duration,
+    year: a.year ?? undefined,
+    genre: a.genre || undefined,
+    created: a.created || undefined,
+    playCount: a.play_count,
+    starred: starred || undefined,
+  }
+  if (songs) {
+    return { ...base, song: songs.map((s) => songXml(s)) }
+  }
+  return base
+}
+
+function artistXml(a: ArtistRow, albums?: AlbumRow[]) {
+  const base = {
+    id: a.id,
+    name: a.name,
+    albumCount: a.album_count,
+    coverArt: a.cover_art_id || a.id,
+  }
+  if (albums) {
+    return { ...base, album: albums.map((al) => albumXml(al)) }
+  }
+  return base
+}
+
+function starredAt(
+  userId: string,
+  entityType: string,
+  entityId: string,
+): string | null {
+  const row = getLibraryDb()
+    .prepare(
+      `SELECT created FROM stars WHERE user_id = ? AND entity_type = ? AND entity_id = ?`,
+    )
+    .get(userId, entityType, entityId) as { created: string } | undefined
+  return row?.created ?? null
+}
+
+export function registerSubsonicRoutes(
+  app: FastifyInstance,
+  opts: {
+    jwtSecret: string
+    jwtVerify: (token: string) => { sub: string } | null
+  },
+) {
+  const handle = async (req: FastifyRequest, reply: FastifyReply) => {
+    const params = q(req)
+    const url = (req.url || '').split('?')[0]
+    const action = (url.split('/').pop() || '').split('?')[0]
+
+    const user = await authSubsonic(req, opts.jwtVerify)
+
+    if (!user && action !== 'ping.view') {
+      // ping is public-ish; others need auth
+      if (action !== 'getLicense.view') {
+        return reply.code(401).send(fail(40, 'Wrong username or password'))
+      }
+    }
+
+    try {
+      switch (action) {
+        case 'ping.view':
+          return reply.send(ok())
+
+        case 'getLicense.view':
+          return reply.send(ok({ license: { valid: true } }))
+
+        case 'getArtists.view': {
+          const artists = getLibraryDb()
+            .prepare('SELECT * FROM artists ORDER BY sort_name')
+            .all() as ArtistRow[]
+          const indexMap = new Map<string, ArtistRow[]>()
+          for (const a of artists) {
+            const letter = (a.sort_name[0] || '#').toUpperCase()
+            const key = letter >= 'A' && letter <= 'Z' ? letter : '#'
+            if (!indexMap.has(key)) indexMap.set(key, [])
+            indexMap.get(key)!.push(a)
+          }
+          const index = [...indexMap.entries()]
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([name, list]) => ({
+              name,
+              artist: list.map((ar) => artistXml(ar)),
+            }))
+          return reply.send(ok({ artists: { index } }))
+        }
+
+        case 'getArtist.view': {
+          const id = params.id
+          const artist = getArtistById(id)
+          if (!artist) return reply.send(fail(70, 'Artist not found'))
+          const albums = albumsForArtist(id)
+          return reply.send(ok({ artist: artistXml(artist, albums) }))
+        }
+
+        case 'getAlbum.view': {
+          const id = params.id
+          const album = getAlbumById(id)
+          if (!album) return reply.send(fail(70, 'Album not found'))
+          const songs = songsForAlbum(id)
+          const starred = user ? starredAt(user.id, 'album', id) : null
+          return reply.send(ok({ album: albumXml(album, starred, songs) }))
+        }
+
+        case 'getSong.view': {
+          const song = getSongById(params.id)
+          if (!song) return reply.send(fail(70, 'Song not found'))
+          const starred = user ? starredAt(user.id, 'song', song.id) : null
+          return reply.send(ok({ song: songXml(song, starred) }))
+        }
+
+        case 'getAlbumList2.view': {
+          const type = params.type || 'newest'
+          const size = Math.min(Number(params.size) || 50, 500)
+          const offset = Number(params.offset) || 0
+          const genre = params.genre || ''
+          let rows: AlbumRow[] = []
+          const d = getLibraryDb()
+
+          if (type === 'newest') {
+            rows = d
+              .prepare(
+                `SELECT * FROM albums ORDER BY created DESC LIMIT ? OFFSET ?`,
+              )
+              .all(size, offset) as AlbumRow[]
+          } else if (type === 'frequent') {
+            rows = d
+              .prepare(
+                `SELECT * FROM albums ORDER BY play_count DESC, name LIMIT ? OFFSET ?`,
+              )
+              .all(size, offset) as AlbumRow[]
+          } else if (type === 'recent') {
+            rows = d
+              .prepare(
+                `SELECT * FROM albums WHERE last_played IS NOT NULL
+                 ORDER BY last_played DESC LIMIT ? OFFSET ?`,
+              )
+              .all(size, offset) as AlbumRow[]
+          } else if (type === 'random') {
+            rows = d
+              .prepare(`SELECT * FROM albums ORDER BY RANDOM() LIMIT ?`)
+              .all(size) as AlbumRow[]
+          } else if (type === 'alphabeticalByName') {
+            rows = d
+              .prepare(
+                `SELECT * FROM albums ORDER BY sort_name LIMIT ? OFFSET ?`,
+              )
+              .all(size, offset) as AlbumRow[]
+          } else if (type === 'alphabeticalByArtist') {
+            rows = d
+              .prepare(
+                `SELECT * FROM albums ORDER BY artist_name, sort_name LIMIT ? OFFSET ?`,
+              )
+              .all(size, offset) as AlbumRow[]
+          } else if (type === 'starred' && user) {
+            rows = d
+              .prepare(
+                `SELECT a.* FROM albums a
+                 INNER JOIN stars s ON s.entity_id = a.id AND s.entity_type = 'album' AND s.user_id = ?
+                 ORDER BY s.created DESC LIMIT ? OFFSET ?`,
+              )
+              .all(user.id, size, offset) as AlbumRow[]
+          } else if (type === 'byGenre' && genre) {
+            rows = d
+              .prepare(
+                `SELECT * FROM albums WHERE genre = ? COLLATE NOCASE
+                 ORDER BY sort_name LIMIT ? OFFSET ?`,
+              )
+              .all(genre, size, offset) as AlbumRow[]
+          } else if (type === 'highest') {
+            rows = d
+              .prepare(
+                `SELECT * FROM albums ORDER BY play_count DESC LIMIT ? OFFSET ?`,
+              )
+              .all(size, offset) as AlbumRow[]
+          } else {
+            rows = d
+              .prepare(
+                `SELECT * FROM albums ORDER BY sort_name LIMIT ? OFFSET ?`,
+              )
+              .all(size, offset) as AlbumRow[]
+          }
+
+          return reply.send({
+            ...ok({
+              albumList2: { album: rows.map((a) => albumXml(a)) },
+            }),
+          })
+        }
+
+        case 'search3.view': {
+          const query = (params.query || '').trim()
+          const count = Math.min(Number(params.songCount) || 20, 100)
+          if (!query) {
+            return reply.send(
+              ok({ searchResult3: { artist: [], album: [], song: [] } }),
+            )
+          }
+          const like = `%${query}%`
+          const d = getLibraryDb()
+          const artists = d
+            .prepare(
+              `SELECT * FROM artists WHERE name LIKE ? COLLATE NOCASE LIMIT ?`,
+            )
+            .all(like, count) as ArtistRow[]
+          const albums = d
+            .prepare(
+              `SELECT * FROM albums WHERE name LIKE ? COLLATE NOCASE OR artist_name LIKE ? COLLATE NOCASE LIMIT ?`,
+            )
+            .all(like, like, count) as AlbumRow[]
+          const songs = d
+            .prepare(
+              `SELECT * FROM songs WHERE title LIKE ? COLLATE NOCASE
+               OR artist_name LIKE ? COLLATE NOCASE OR album_name LIKE ? COLLATE NOCASE
+               LIMIT ?`,
+            )
+            .all(like, like, like, count) as SongRow[]
+          return reply.send(
+            ok({
+              searchResult3: {
+                artist: artists.map((a) => artistXml(a)),
+                album: albums.map((a) => albumXml(a)),
+                song: songs.map((s) => songXml(s)),
+              },
+            }),
+          )
+        }
+
+        case 'getRandomSongs.view': {
+          const size = Math.min(Number(params.size) || 50, 500)
+          const songs = getLibraryDb()
+            .prepare(`SELECT * FROM songs ORDER BY RANDOM() LIMIT ?`)
+            .all(size) as SongRow[]
+          return reply.send(ok({ randomSongs: { song: songs.map((s) => songXml(s)) } }))
+        }
+
+        case 'getGenres.view': {
+          const rows = getLibraryDb()
+            .prepare(
+              `SELECT genre AS value,
+                      COUNT(*) AS songCount,
+                      COUNT(DISTINCT album_id) AS albumCount
+               FROM songs WHERE genre IS NOT NULL AND genre != ''
+               GROUP BY genre COLLATE NOCASE ORDER BY genre`,
+            )
+            .all() as { value: string; songCount: number; albumCount: number }[]
+          return reply.send(ok({ genres: { genre: rows } }))
+        }
+
+        case 'getStarred2.view': {
+          if (!user) return reply.send(fail(40, 'Unauthorized'))
+          const d = getLibraryDb()
+          const songIds = d
+            .prepare(
+              `SELECT entity_id FROM stars WHERE user_id = ? AND entity_type = 'song'`,
+            )
+            .all(user.id) as { entity_id: string }[]
+          const albumIds = d
+            .prepare(
+              `SELECT entity_id FROM stars WHERE user_id = ? AND entity_type = 'album'`,
+            )
+            .all(user.id) as { entity_id: string }[]
+          const artistIds = d
+            .prepare(
+              `SELECT entity_id FROM stars WHERE user_id = ? AND entity_type = 'artist'`,
+            )
+            .all(user.id) as { entity_id: string }[]
+          const songs = songIds
+            .map((r) => getSongById(r.entity_id))
+            .filter(Boolean) as SongRow[]
+          const albums = albumIds
+            .map((r) => getAlbumById(r.entity_id))
+            .filter(Boolean) as AlbumRow[]
+          const artists = artistIds
+            .map((r) => getArtistById(r.entity_id))
+            .filter(Boolean) as ArtistRow[]
+          return reply.send(
+            ok({
+              starred2: {
+                song: songs.map((s) => songXml(s, starredAt(user.id, 'song', s.id))),
+                album: albums.map((a) =>
+                  albumXml(a, starredAt(user.id, 'album', a.id)),
+                ),
+                artist: artists.map((a) => artistXml(a)),
+              },
+            }),
+          )
+        }
+
+        case 'star.view': {
+          if (!user) return reply.send(fail(40, 'Unauthorized'))
+          const id = params.id
+          if (!id) return reply.send(fail(10, 'Missing id'))
+          let entityType = 'song'
+          if (getAlbumById(id)) entityType = 'album'
+          else if (getArtistById(id)) entityType = 'artist'
+          else if (!getSongById(id)) return reply.send(fail(70, 'Not found'))
+          getLibraryDb()
+            .prepare(
+              `INSERT OR REPLACE INTO stars(user_id, entity_type, entity_id, created)
+               VALUES(?,?,?,?)`,
+            )
+            .run(user.id, entityType, id, new Date().toISOString())
+          return reply.send(ok())
+        }
+
+        case 'unstar.view': {
+          if (!user) return reply.send(fail(40, 'Unauthorized'))
+          const id = params.id
+          getLibraryDb()
+            .prepare(`DELETE FROM stars WHERE user_id = ? AND entity_id = ?`)
+            .run(user.id, id)
+          return reply.send(ok())
+        }
+
+        case 'scrobble.view': {
+          if (!user) return reply.send(fail(40, 'Unauthorized'))
+          const id = params.id
+          const submission = params.submission !== 'false'
+          if (id && submission) recordPlay(id)
+          return reply.send(ok())
+        }
+
+        case 'getPlaylists.view': {
+          if (!user) return reply.send(fail(40, 'Unauthorized'))
+          const rows = getLibraryDb()
+            .prepare(
+              `SELECT * FROM playlists WHERE user_id = ? ORDER BY changed DESC`,
+            )
+            .all(user.id) as {
+            id: string
+            name: string
+            comment: string | null
+            created: string
+            changed: string
+            cover_art_id: string | null
+          }[]
+          const playlists = rows.map((p) => {
+            const count = (
+              getLibraryDb()
+                .prepare(
+                  `SELECT COUNT(*) AS c FROM playlist_songs WHERE playlist_id = ?`,
+                )
+                .get(p.id) as { c: number }
+            ).c
+            const dur = (
+              getLibraryDb()
+                .prepare(
+                  `SELECT COALESCE(SUM(s.duration),0) AS d FROM playlist_songs ps
+                   JOIN songs s ON s.id = ps.song_id WHERE ps.playlist_id = ?`,
+                )
+                .get(p.id) as { d: number }
+            ).d
+            return {
+              id: p.id,
+              name: p.name,
+              comment: p.comment || undefined,
+              owner: user.username,
+              public: false,
+              songCount: count,
+              duration: dur,
+              created: p.created,
+              changed: p.changed,
+              coverArt: p.cover_art_id || undefined,
+            }
+          })
+          return reply.send(ok({ playlists: { playlist: playlists } }))
+        }
+
+        case 'getPlaylist.view': {
+          if (!user) return reply.send(fail(40, 'Unauthorized'))
+          const p = getLibraryDb()
+            .prepare(`SELECT * FROM playlists WHERE id = ? AND user_id = ?`)
+            .get(params.id, user.id) as
+            | {
+                id: string
+                name: string
+                comment: string | null
+                created: string
+                changed: string
+                cover_art_id: string | null
+              }
+            | undefined
+          if (!p) return reply.send(fail(70, 'Playlist not found'))
+          const entries = getLibraryDb()
+            .prepare(
+              `SELECT s.* FROM playlist_songs ps
+               JOIN songs s ON s.id = ps.song_id
+               WHERE ps.playlist_id = ? ORDER BY ps.position`,
+            )
+            .all(p.id) as SongRow[]
+          const duration = entries.reduce((a, s) => a + (s.duration || 0), 0)
+          return reply.send(
+            ok({
+              playlist: {
+                id: p.id,
+                name: p.name,
+                comment: p.comment || undefined,
+                owner: user.username,
+                public: false,
+                songCount: entries.length,
+                duration,
+                created: p.created,
+                changed: p.changed,
+                coverArt: p.cover_art_id || entries[0]?.cover_art_id || undefined,
+                entry: entries.map((s) => songXml(s)),
+              },
+            }),
+          )
+        }
+
+        case 'createPlaylist.view': {
+          if (!user) return reply.send(fail(40, 'Unauthorized'))
+          const name = (params.name || 'Playlist').trim()
+          const id = newId()
+          const now = new Date().toISOString()
+          getLibraryDb()
+            .prepare(
+              `INSERT INTO playlists(id, user_id, name, comment, created, changed)
+               VALUES(?,?,?,?,?,?)`,
+            )
+            .run(id, user.id, name, '', now, now)
+          // songId may be repeated — Fastify may only give one; also check raw URL
+          const songIds: string[] = []
+          const rawUrl = req.raw.url || ''
+          const re = /[?&]songId=([^&]+)/g
+          let m: RegExpExecArray | null
+          while ((m = re.exec(rawUrl))) {
+            songIds.push(decodeURIComponent(m[1]))
+          }
+          if (params.songId && !songIds.includes(params.songId)) {
+            songIds.push(params.songId)
+          }
+          const ins = getLibraryDb().prepare(
+            `INSERT INTO playlist_songs(playlist_id, song_id, position) VALUES(?,?,?)`,
+          )
+          songIds.forEach((sid, i) => ins.run(id, sid, i))
+          const entries = songIds
+            .map((sid) => getSongById(sid))
+            .filter(Boolean) as SongRow[]
+          return reply.send(
+            ok({
+              playlist: {
+                id,
+                name,
+                owner: user.username,
+                public: false,
+                songCount: entries.length,
+                duration: entries.reduce((a, s) => a + (s.duration || 0), 0),
+                created: now,
+                changed: now,
+                entry: entries.map((s) => songXml(s)),
+              },
+            }),
+          )
+        }
+
+        case 'updatePlaylist.view': {
+          if (!user) return reply.send(fail(40, 'Unauthorized'))
+          const playlistId = params.playlistId || params.id
+          const p = getLibraryDb()
+            .prepare(`SELECT * FROM playlists WHERE id = ? AND user_id = ?`)
+            .get(playlistId, user.id)
+          if (!p) return reply.send(fail(70, 'Playlist not found'))
+          const now = new Date().toISOString()
+          if (params.name) {
+            getLibraryDb()
+              .prepare(`UPDATE playlists SET name = ?, changed = ? WHERE id = ?`)
+              .run(params.name, now, playlistId)
+          }
+          if (params.comment != null) {
+            getLibraryDb()
+              .prepare(
+                `UPDATE playlists SET comment = ?, changed = ? WHERE id = ?`,
+              )
+              .run(params.comment, now, playlistId)
+          }
+          const rawUrl = req.raw.url || ''
+          const addIds: string[] = []
+          const reAdd = /[?&]songIdToAdd=([^&]+)/g
+          let m: RegExpExecArray | null
+          while ((m = reAdd.exec(rawUrl))) addIds.push(decodeURIComponent(m[1]))
+          if (params.songIdToAdd) addIds.push(params.songIdToAdd)
+
+          const maxPos = (
+            getLibraryDb()
+              .prepare(
+                `SELECT COALESCE(MAX(position), -1) AS m FROM playlist_songs WHERE playlist_id = ?`,
+              )
+              .get(playlistId) as { m: number }
+          ).m
+          const ins = getLibraryDb().prepare(
+            `INSERT INTO playlist_songs(playlist_id, song_id, position) VALUES(?,?,?)`,
+          )
+          addIds.forEach((sid, i) => ins.run(playlistId, sid, maxPos + 1 + i))
+
+          const removeIdx: number[] = []
+          const reRm = /[?&]songIndexToRemove=([^&]+)/g
+          while ((m = reRm.exec(rawUrl))) removeIdx.push(Number(m[1]))
+          if (params.songIndexToRemove != null) {
+            removeIdx.push(Number(params.songIndexToRemove))
+          }
+          // Remove by position (Subsonic: 0-based index in playlist)
+          if (removeIdx.length) {
+            const entries = getLibraryDb()
+              .prepare(
+                `SELECT song_id, position FROM playlist_songs WHERE playlist_id = ? ORDER BY position`,
+              )
+              .all(playlistId) as { song_id: string; position: number }[]
+            const toRemove = new Set(
+              removeIdx.map((i) => entries[i]?.song_id).filter(Boolean),
+            )
+            getLibraryDb()
+              .prepare(`DELETE FROM playlist_songs WHERE playlist_id = ?`)
+              .run(playlistId)
+            const keep = entries.filter((e) => !toRemove.has(e.song_id))
+            const ins2 = getLibraryDb().prepare(
+              `INSERT INTO playlist_songs(playlist_id, song_id, position) VALUES(?,?,?)`,
+            )
+            keep.forEach((e, i) => ins2.run(playlistId, e.song_id, i))
+          }
+          getLibraryDb()
+            .prepare(`UPDATE playlists SET changed = ? WHERE id = ?`)
+            .run(now, playlistId)
+          return reply.send(ok())
+        }
+
+        case 'deletePlaylist.view': {
+          if (!user) return reply.send(fail(40, 'Unauthorized'))
+          const id = params.id
+          const p = getLibraryDb()
+            .prepare(`SELECT id FROM playlists WHERE id = ? AND user_id = ?`)
+            .get(id, user.id)
+          if (!p) return reply.send(fail(70, 'Playlist not found'))
+          getLibraryDb()
+            .prepare(`DELETE FROM playlist_songs WHERE playlist_id = ?`)
+            .run(id)
+          getLibraryDb().prepare(`DELETE FROM playlists WHERE id = ?`).run(id)
+          return reply.send(ok())
+        }
+
+        case 'getTopSongs.view': {
+          const artist = (params.artist || '').trim()
+          const count = Math.min(Number(params.count) || 20, 100)
+          const songs = getLibraryDb()
+            .prepare(
+              `SELECT * FROM songs WHERE artist_name = ? COLLATE NOCASE
+               ORDER BY play_count DESC, title LIMIT ?`,
+            )
+            .all(artist, count) as SongRow[]
+          return reply.send(ok({ topSongs: { song: songs.map((s) => songXml(s)) } }))
+        }
+
+        case 'getSimilarSongs2.view':
+        case 'getSimilarSongs.view': {
+          const id = params.id
+          const count = Math.min(Number(params.count) || 50, 200)
+          const seed = getSongById(id)
+          let songs: SongRow[] = []
+          if (seed?.genre) {
+            songs = getLibraryDb()
+              .prepare(
+                `SELECT * FROM songs WHERE genre = ? COLLATE NOCASE AND id != ?
+                 ORDER BY RANDOM() LIMIT ?`,
+              )
+              .all(seed.genre, id, count) as SongRow[]
+          }
+          if (songs.length < count) {
+            const more = getLibraryDb()
+              .prepare(
+                `SELECT * FROM songs WHERE id != ? ORDER BY RANDOM() LIMIT ?`,
+              )
+              .all(id, count - songs.length) as SongRow[]
+            const seen = new Set(songs.map((s) => s.id))
+            for (const s of more) {
+              if (!seen.has(s.id)) songs.push(s)
+            }
+          }
+          const key =
+            action === 'getSimilarSongs2.view' ? 'similarSongs2' : 'similarSongs'
+          return reply.send(ok({ [key]: { song: songs.map((s) => songXml(s)) } }))
+        }
+
+        case 'getLyrics.view': {
+          const artist = (params.artist || '').trim()
+          const title = (params.title || '').trim()
+          let stored: StoredLyrics | null = null
+
+          // Prefer a library track match (embedded or previously cached)
+          if (title) {
+            const row = getLibraryDb()
+              .prepare(
+                `SELECT * FROM songs
+                 WHERE title = ? COLLATE NOCASE
+                   AND (? = '' OR artist_name = ? COLLATE NOCASE)
+                 LIMIT 1`,
+              )
+              .get(title, artist, artist) as SongRow | undefined
+            if (row) {
+              stored = await resolveSongLyrics(row)
+            }
+          }
+
+          // Artist+title LRCLIB when no library row (or row had nothing)
+          if (!stored && title) {
+            stored = await fetchLrclibLyrics(title, artist, '', 0)
+          }
+
+          return reply.send(
+            ok({
+              lyrics: {
+                artist: artist || undefined,
+                title: title || undefined,
+                value: stored ? toPlainLyrics(stored.text) : '',
+              },
+            }),
+          )
+        }
+
+        case 'getLyricsBySongId.view': {
+          const song = getSongById(params.id)
+          if (!song) {
+            return reply.send(ok({ lyricsList: { structuredLyrics: [] } }))
+          }
+          const stored = await resolveSongLyrics(song)
+          if (!stored?.text?.trim()) {
+            return reply.send(ok({ lyricsList: { structuredLyrics: [] } }))
+          }
+          const structured = parseStoredToStructured(
+            stored.text,
+            stored.synced,
+          )
+          structured.displayArtist = song.artist_name || undefined
+          structured.displayTitle = song.title || undefined
+          return reply.send(
+            ok({
+              lyricsList: {
+                structuredLyrics: [structured],
+              },
+            }),
+          )
+        }
+
+        case 'getCoverArt.view': {
+          const id = params.id
+          // Try cover cache, else album/song cover_art_id
+          let coverId = id
+          if (!existsSync(join(COVERS_DIR, `${coverId}.bin`))) {
+            const song = getSongById(id)
+            if (song?.cover_art_id) coverId = song.cover_art_id
+            else {
+              const album = getAlbumById(id)
+              if (album?.cover_art_id) coverId = album.cover_art_id
+              else {
+                const artist = getArtistById(id)
+                if (artist?.cover_art_id) coverId = artist.cover_art_id
+              }
+            }
+          }
+          const size = bucketCoverSize(params.size)
+          const cover = await loadCoverBytes(coverId, size)
+          if (!cover) {
+            // Real missing art — 404 so clients fall back to online enrichment
+            // instead of treating a 1×1 placeholder as a successful cover.
+            return reply.code(404).send(fail(70, 'Cover art not found'))
+          }
+          reply.header('Content-Type', cover.mime)
+          // Covers are content-addressed; thumbs are immutable once generated
+          reply.header('Cache-Control', 'public, max-age=604800, immutable')
+          reply.header('Content-Length', String(cover.data.length))
+          return reply.send(cover.data)
+        }
+
+        case 'stream.view':
+        case 'download.view': {
+          if (!user) return reply.code(401).send(fail(40, 'Unauthorized'))
+          // Don't kill long streams
+          req.raw.setTimeout?.(0)
+          reply.raw.setTimeout?.(0)
+
+          const song = getSongById(params.id)
+          if (!song) return reply.code(404).send(fail(70, 'Song not found'))
+          if (!isPathUnderMusicRoots(song.path) || !existsSync(song.path)) {
+            return reply.code(404).send(fail(70, 'File missing'))
+          }
+          const st = statSync(song.path)
+          const total = st.size
+          const ctype = song.content_type || 'application/octet-stream'
+          reply.header('Accept-Ranges', 'bytes')
+          reply.header('Content-Type', ctype)
+          reply.header(
+            'Content-Disposition',
+            `inline; filename="${song.id}.${song.suffix || 'bin'}"`,
+          )
+          // Do NOT long-cache full streams — partial Range responses can be
+          // mis-cached by browsers and break later <audio> loads of the same URL.
+          reply.header('Cache-Control', 'private, no-store')
+          reply.header('X-Content-Duration', String(song.duration || 0))
+          // Disable proxy buffering (nginx etc.)
+          reply.header('X-Accel-Buffering', 'no')
+
+          const streamOpts = {
+            // Larger chunks = fewer syscalls / smoother mobile playback
+            highWaterMark: 256 * 1024,
+          }
+
+          const range = req.headers.range
+          if (range) {
+            const m = /bytes=(\d+)-(\d*)/.exec(range)
+            if (m) {
+              const start = Number(m[1])
+              let end = m[2] ? Number(m[2]) : total - 1
+              // Cap open-ended first-chunk ranges so prefetch stays light
+              // (browser <audio> always sends explicit ranges after the first)
+              if (!m[2] && start === 0 && end - start > 4 * 1024 * 1024) {
+                end = Math.min(total - 1, start + 4 * 1024 * 1024 - 1)
+              }
+              if (start >= total || end >= total || start > end) {
+                reply.code(416)
+                reply.header('Content-Range', `bytes */${total}`)
+                return reply.send()
+              }
+              reply.code(206)
+              reply.header('Content-Range', `bytes ${start}-${end}/${total}`)
+              reply.header('Content-Length', String(end - start + 1))
+              return reply.send(
+                createReadStream(song.path, { start, end, ...streamOpts }),
+              )
+            }
+          }
+          reply.header('Content-Length', String(total))
+          return reply.send(createReadStream(song.path, streamOpts))
+        }
+
+        default:
+          return reply.send(fail(0, `Unsupported method: ${action}`))
+      }
+    } catch (err) {
+      req.log.error(err)
+      return reply.code(500).send(fail(0, err instanceof Error ? err.message : String(err)))
+    }
+  }
+
+  // Catch all Subsonic endpoints
+  app.route({
+    method: ['GET', 'POST', 'HEAD'],
+    url: '/rest/*',
+    handler: handle,
+  })
+  // Also without wildcard for direct .view paths some clients use
+  app.route({
+    method: ['GET', 'POST', 'HEAD'],
+    url: '/rest/:action',
+    handler: handle,
+  })
+}
+

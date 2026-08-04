@@ -1,0 +1,989 @@
+import Fastify from 'fastify'
+import cors from '@fastify/cors'
+import fastifyStatic from '@fastify/static'
+import bcrypt from 'bcryptjs'
+import jwt from 'jsonwebtoken'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { Readable } from 'node:stream'
+import { z } from 'zod'
+import {
+  adminCount,
+  adminListUser,
+  createUser,
+  decryptServerConfig,
+  deleteUser,
+  encryptServerConfig,
+  ensureDataDir,
+  findUserById,
+  findUserByUsername,
+  isAdmin,
+  listUsers,
+  mutate,
+  publicUser,
+  setUserPasswordHash,
+  setUserRole,
+  userCount,
+  type ServerConfigStored,
+  type UserRecord,
+  type UserRole,
+} from './db.js'
+import { getLibraryDb, libraryEnabled, libraryStats } from './library/db.js'
+import { importFromNavidrome } from './library/import-navidrome.js'
+import { getScanProgress, startLibraryScan } from './library/scanner.js'
+import { registerSubsonicRoutes } from './library/subsonic.js'
+
+const __dirname = dirname(fileURLToPath(import.meta.url))
+const PORT = Number(process.env.PORT || 9180)
+const HOST = process.env.HOST || '0.0.0.0'
+const STARTED_AT = new Date().toISOString()
+
+/**
+ * Fingerprint of the bundled web UI — the content hash Vite bakes into the
+ * asset filename. Lets `/api/health` prove which UI build this server ships,
+ * so "stale image" vs "stale browser cache" is a one-curl diagnosis.
+ */
+function readWebBuild(distDir: string): string {
+  try {
+    const html = readFileSync(join(distDir, 'index.html'), 'utf8')
+    const m = html.match(/\/assets\/index-([A-Za-z0-9_-]+)\.js/)
+    return m?.[1] ?? 'unknown'
+  } catch {
+    return 'missing'
+  }
+}
+const JWT_SECRET =
+  process.env.CIRRUS_SECRET || process.env.JWT_SECRET || 'change-me-in-production'
+/**
+ * Open self-service signup. Default OFF for security.
+ * First account on an empty instance is always allowed (becomes admin).
+ * Set CIRRUS_ALLOW_REGISTER=true only if you intentionally want public signups.
+ */
+const ALLOW_REGISTER = process.env.CIRRUS_ALLOW_REGISTER === 'true'
+const BOOTSTRAP_ADMIN_USER = (process.env.CIRRUS_ADMIN_USER || '').trim()
+const BOOTSTRAP_ADMIN_PASSWORD = process.env.CIRRUS_ADMIN_PASSWORD || ''
+
+if (JWT_SECRET === 'change-me-in-production') {
+  console.warn(
+    '[cirrus] WARNING: using default CIRRUS_SECRET. Set CIRRUS_SECRET in production.',
+  )
+}
+
+function canPublicRegister(): boolean {
+  // Empty instance: always allow creating the first (admin) account
+  if (userCount() === 0) return true
+  return ALLOW_REGISTER
+}
+
+function requireAdmin(req: {
+  headers: { authorization?: string; cookie?: string }
+  query?: unknown
+}): UserRecord | { error: string; status: number } {
+  const user = authUser(req)
+  if (!user) return { error: 'Unauthorized', status: 401 }
+  if (!isAdmin(user)) return { error: 'Admin access required', status: 403 }
+  return user
+}
+
+function normalizeUsername(raw: string): string | { error: string } {
+  const username = raw.trim()
+  if (username.length < 2 || username.length > 64) {
+    return { error: 'Username must be 2–64 characters.' }
+  }
+  if (!/^[a-zA-Z0-9._-]+$/.test(username)) {
+    return {
+      error:
+        'Username can only use letters, numbers, dots, underscores, and hyphens (no spaces or @).',
+    }
+  }
+  return username
+}
+
+type JwtPayload = { sub: string; username: string }
+
+function signToken(user: UserRecord): string {
+  return jwt.sign(
+    { sub: user.id, username: user.username } satisfies JwtPayload,
+    JWT_SECRET,
+    { expiresIn: '30d' },
+  )
+}
+
+function tokenFromRequest(req: {
+  headers: { authorization?: string; cookie?: string }
+  query?: unknown
+}): string | null {
+  const header = req.headers.authorization
+  if (header?.startsWith('Bearer ')) return header.slice(7)
+
+  // Cookie so <audio>/<img> same-origin requests authenticate without custom headers
+  const cookie = req.headers.cookie || ''
+  const m = /(?:^|;\s*)cirrus_token=([^;]+)/.exec(cookie)
+  if (m?.[1]) return decodeURIComponent(m[1])
+
+  const q = req.query as { access_token?: string } | undefined
+  if (q?.access_token) return q.access_token
+
+  return null
+}
+
+function authUser(req: {
+  headers: { authorization?: string; cookie?: string }
+  query?: unknown
+}): UserRecord | null {
+  const token = tokenFromRequest(req)
+  if (!token) return null
+  try {
+    const payload = jwt.verify(token, JWT_SECRET) as JwtPayload
+    return findUserById(payload.sub) ?? null
+  } catch {
+    return null
+  }
+}
+
+/** Headers Cloudflare Access expects for a Service Token (or JWT mode). */
+function cloudflareUpstreamHeaders(cf: ServerConfigStored['cloudflare']): Record<string, string> {
+  const headers: Record<string, string> = {}
+  const mode = cf.mode
+  if (mode === 'service-token') {
+    const id = (cf.clientId || '').trim()
+    const secret = (cf.clientSecret || '').trim()
+    if (id) headers['CF-Access-Client-Id'] = id
+    if (secret) headers['CF-Access-Client-Secret'] = secret
+  }
+  if (mode === 'jwt' && cf.jwt) {
+    const jwtVal = cf.jwt.trim()
+    headers['Cf-Access-Jwt-Assertion'] = jwtVal
+    headers['Cookie'] = `CF_Authorization=${jwtVal}`
+  }
+  if (cf.customHeaders) {
+    for (const [k, v] of Object.entries(cf.customHeaders)) {
+      if (k && v) headers[k] = v
+    }
+  }
+  return headers
+}
+
+async function main() {
+  ensureDataDir()
+  // Load DB early so migrations run before requests
+  listUsers()
+
+  // Optional headless bootstrap (Docker): create first admin if DB empty
+  if (
+    userCount() === 0 &&
+    BOOTSTRAP_ADMIN_USER &&
+    BOOTSTRAP_ADMIN_PASSWORD.length >= 8
+  ) {
+    const name = normalizeUsername(BOOTSTRAP_ADMIN_USER)
+    if (typeof name === 'string') {
+      const passwordHash = await bcrypt.hash(BOOTSTRAP_ADMIN_PASSWORD, 12)
+      createUser(name, passwordHash, 'admin')
+      console.log(
+        `[cirrus] Bootstrap admin created from CIRRUS_ADMIN_USER: "${name}"`,
+      )
+    } else {
+      console.warn('[cirrus] CIRRUS_ADMIN_USER invalid:', name.error)
+    }
+  } else if (userCount() === 0) {
+    console.log(
+      '[cirrus] No users yet — first signup becomes admin. Public registration is locked afterward unless CIRRUS_ALLOW_REGISTER=true.',
+    )
+  }
+
+  const app = Fastify({
+    logger: true,
+    // Long media streams must not be killed mid-track
+    connectionTimeout: 0,
+    requestTimeout: 0,
+  })
+  await app.register(cors, {
+    // capacitor:// and any browser origin that talks to a public Cirrus host
+    origin: true,
+    credentials: true,
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'Accept',
+      'Range',
+      'CF-Access-Client-Id',
+      'CF-Access-Client-Secret',
+      'Cf-Access-Jwt-Assertion',
+      'X-Requested-With',
+    ],
+    exposedHeaders: ['Content-Range', 'Accept-Ranges', 'Content-Length'],
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  })
+
+  // Init local library DB early (even if music path empty)
+  try {
+    getLibraryDb()
+  } catch (err) {
+    console.warn('[cirrus] library db init failed', err)
+  }
+
+  // Background scan if music volume is mounted
+  if (libraryEnabled()) {
+    console.log('[cirrus] Local music library enabled — scanning in background…')
+    void startLibraryScan(false)
+  }
+
+  app.get('/api/health', async () => {
+    const empty = userCount() === 0
+    const lib = libraryStats()
+    return {
+      ok: true,
+      name: 'Cirrus',
+      /** Content hash of the web UI this server ships (compare across deploys) */
+      webBuild: readWebBuild(join(__dirname, '../../dist')),
+      startedAt: STARTED_AT,
+      allowRegister: canPublicRegister(),
+      /** True when anyone may create the first admin account */
+      bootstrap: empty,
+      openRegistration: ALLOW_REGISTER,
+      userCount: userCount(),
+      /** Built-in media server (Navidrome alternative) */
+      libraryEnabled: lib.enabled,
+      libraryReady: lib.ready,
+      library: {
+        songs: lib.songs,
+        albums: lib.albums,
+        artists: lib.artists,
+        lastScanAt: lib.lastScanAt,
+        lastScanStatus: lib.lastScanStatus,
+      },
+    }
+  })
+
+  /** Public library status for setup UI */
+  app.get('/api/library/status', async (req) => {
+    const user = authUser(req)
+    const lib = libraryStats()
+    const scan = getScanProgress()
+    return {
+      ...lib,
+      scan,
+      // only admins see full path details
+      musicPaths: user && isAdmin(user) ? lib.musicPaths : lib.musicPaths.map(() => '•'),
+    }
+  })
+
+  // ── Auth ───────────────────────────────────────────
+  app.post('/api/auth/register', async (req, reply) => {
+    if (!canPublicRegister()) {
+      return reply.code(403).send({
+        error:
+          'Registration is closed. Ask an admin to create an account for you (You → Admin).',
+      })
+    }
+    const parsed = z
+      .object({
+        username: z.string().min(2).max(64),
+        password: z.string().min(8).max(128),
+      })
+      .safeParse(req.body)
+    if (!parsed.success) {
+      return reply.code(400).send({
+        error:
+          'Invalid username or password. Username 2–64 chars; password 8+ chars.',
+      })
+    }
+    const username = normalizeUsername(parsed.data.username)
+    if (typeof username !== 'string') {
+      return reply.code(400).send({ error: username.error })
+    }
+
+    if (findUserByUsername(username)) {
+      return reply.code(409).send({ error: 'Username already taken' })
+    }
+
+    const isFirst = userCount() === 0
+    const passwordHash = await bcrypt.hash(parsed.data.password, 12)
+    const user = createUser(username, passwordHash, isFirst ? 'admin' : 'user')
+    if (isFirst) {
+      console.log(`[cirrus] First user "${username}" is now admin`)
+    }
+    const token = signToken(user)
+    return { token, user: publicUser(user) }
+  })
+
+  app.post('/api/auth/login', async (req, reply) => {
+    const parsed = z
+      .object({
+        username: z.string().min(1),
+        password: z.string().min(1),
+      })
+      .safeParse(req.body)
+    if (!parsed.success) {
+      return reply
+        .code(400)
+        .send({ error: 'Enter both username and password.' })
+    }
+
+    const user = findUserByUsername(parsed.data.username.trim())
+    if (!user || !(await bcrypt.compare(parsed.data.password, user.passwordHash))) {
+      return reply.code(401).send({ error: 'Invalid username or password' })
+    }
+    return { token: signToken(user), user: publicUser(user) }
+  })
+
+  app.get('/api/auth/me', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    return { user: publicUser(user) }
+  })
+
+  // ── Admin (account management) ─────────────────────
+  app.get('/api/admin/users', async (req, reply) => {
+    const admin = requireAdmin(req)
+    if ('error' in admin) return reply.code(admin.status).send({ error: admin.error })
+    return {
+      users: listUsers().map(adminListUser),
+      openRegistration: ALLOW_REGISTER,
+    }
+  })
+
+  app.post('/api/admin/users', async (req, reply) => {
+    const admin = requireAdmin(req)
+    if ('error' in admin) return reply.code(admin.status).send({ error: admin.error })
+
+    const parsed = z
+      .object({
+        username: z.string().min(2).max(64),
+        password: z.string().min(8).max(128),
+        role: z.enum(['admin', 'user']).optional().default('user'),
+      })
+      .safeParse(req.body)
+    if (!parsed.success) {
+      return reply.code(400).send({
+        error:
+          'Invalid input. Username 2–64 chars; password 8+ chars; role admin|user.',
+      })
+    }
+    const username = normalizeUsername(parsed.data.username)
+    if (typeof username !== 'string') {
+      return reply.code(400).send({ error: username.error })
+    }
+    if (findUserByUsername(username)) {
+      return reply.code(409).send({ error: 'Username already taken' })
+    }
+
+    const role: UserRole = parsed.data.role === 'admin' ? 'admin' : 'user'
+    const passwordHash = await bcrypt.hash(parsed.data.password, 12)
+    const user = createUser(username, passwordHash, role)
+    return { user: adminListUser(user) }
+  })
+
+  app.patch('/api/admin/users/:id', async (req, reply) => {
+    const admin = requireAdmin(req)
+    if ('error' in admin) return reply.code(admin.status).send({ error: admin.error })
+
+    const { id } = req.params as { id: string }
+    const target = findUserById(id)
+    if (!target) return reply.code(404).send({ error: 'User not found' })
+
+    const parsed = z
+      .object({
+        role: z.enum(['admin', 'user']).optional(),
+        password: z.string().min(8).max(128).optional(),
+      })
+      .safeParse(req.body)
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Invalid update payload' })
+    }
+
+    if (parsed.data.role) {
+      // Prevent demoting the last admin
+      if (
+        target.role === 'admin' &&
+        parsed.data.role === 'user' &&
+        adminCount() <= 1
+      ) {
+        return reply
+          .code(400)
+          .send({ error: 'Cannot demote the last admin account' })
+      }
+      setUserRole(id, parsed.data.role)
+    }
+
+    if (parsed.data.password) {
+      const passwordHash = await bcrypt.hash(parsed.data.password, 12)
+      setUserPasswordHash(id, passwordHash)
+    }
+
+    const updated = findUserById(id)
+    if (!updated) return reply.code(404).send({ error: 'User not found' })
+    return { user: adminListUser(updated) }
+  })
+
+  app.delete('/api/admin/users/:id', async (req, reply) => {
+    const admin = requireAdmin(req)
+    if ('error' in admin) return reply.code(admin.status).send({ error: admin.error })
+
+    const { id } = req.params as { id: string }
+    if (id === admin.id) {
+      return reply.code(400).send({ error: 'You cannot delete your own account' })
+    }
+    const target = findUserById(id)
+    if (!target) return reply.code(404).send({ error: 'User not found' })
+    if (target.role === 'admin' && adminCount() <= 1) {
+      return reply.code(400).send({ error: 'Cannot delete the last admin' })
+    }
+    deleteUser(id)
+    return { ok: true }
+  })
+
+  app.get('/api/admin/library', async (req, reply) => {
+    const admin = requireAdmin(req)
+    if ('error' in admin) return reply.code(admin.status).send({ error: admin.error })
+    return { ...libraryStats(), scan: getScanProgress() }
+  })
+
+  app.post('/api/admin/library/scan', async (req, reply) => {
+    const admin = requireAdmin(req)
+    if ('error' in admin) return reply.code(admin.status).send({ error: admin.error })
+    const body = (req.body || {}) as { force?: boolean }
+    // Fire-and-forget long scan
+    void startLibraryScan(Boolean(body.force))
+    return { ok: true, scan: getScanProgress() }
+  })
+
+  // Local OpenSubsonic API (replaces Navidrome when music is mounted)
+  registerSubsonicRoutes(app, {
+    jwtSecret: JWT_SECRET,
+    jwtVerify: (token) => {
+      try {
+        return jwt.verify(token, JWT_SECRET) as { sub: string }
+      } catch {
+        return null
+      }
+    },
+  })
+
+  const serverConfigSchema = z.object({
+    name: z.string().min(1),
+    // http(s) URL, or __cirrus_local__ for built-in library
+    url: z.string().min(1),
+    username: z.string().min(1),
+    password: z.string().min(1),
+    legacyAuth: z.boolean().optional().default(false),
+    kind: z.enum(['local', 'external']).optional(),
+    cloudflare: z
+      .object({
+        mode: z.enum(['none', 'service-token', 'jwt', 'custom']),
+        clientId: z.string().optional().default(''),
+        clientSecret: z.string().optional().default(''),
+        jwt: z.string().optional().default(''),
+        customHeaders: z.record(z.string(), z.string()).optional().default({}),
+      })
+      .optional(),
+  })
+
+  function isLocalLibraryCfg(body: {
+    url: string
+    kind?: string
+  }): boolean {
+    return body.kind === 'local' || body.url.trim() === '__cirrus_local__'
+  }
+
+  function normalizeServerBody(body: z.infer<typeof serverConfigSchema>) {
+    const local = isLocalLibraryCfg(body)
+    if (!local) {
+      const u = body.url.trim()
+      if (!/^https?:\/\/.+/i.test(u)) {
+        throw new Error('URL must start with http:// or https://')
+      }
+    }
+    return {
+      name: body.name.trim(),
+      url: local ? '__cirrus_local__' : body.url.trim().replace(/\/+$/, ''),
+      username: body.username.trim(),
+      password: body.password,
+      legacyAuth: body.legacyAuth ?? false,
+      kind: local ? ('local' as const) : ('external' as const),
+      cloudflare: {
+        mode: local ? ('none' as const) : (body.cloudflare?.mode ?? ('none' as const)),
+        clientId: (body.cloudflare?.clientId ?? '').trim(),
+        clientSecret: (body.cloudflare?.clientSecret ?? '').trim(),
+        jwt: (body.cloudflare?.jwt ?? '').trim(),
+        customHeaders: body.cloudflare?.customHeaders ?? {},
+      },
+    }
+  }
+
+  /** Ping a music server with CF headers applied server-side (for setup / test). */
+  async function pingMusicServer(cfg: ReturnType<typeof normalizeServerBody>) {
+    if (cfg.kind === 'local' || cfg.url === '__cirrus_local__') {
+      const lib = libraryStats()
+      if (!lib.enabled) {
+        throw new Error(
+          'Local library is not available. Mount your music folder (CIRRUS_MUSIC_PATH=/music) and restart.',
+        )
+      }
+      if (!lib.ready) {
+        // Trigger scan and allow connect — UI can show empty until scan finishes
+        void startLibraryScan(false)
+        return {
+          type: 'cirrus',
+          version: '1.16.1',
+          serverVersion: '1.0.0',
+          openSubsonic: true,
+        }
+      }
+      return {
+        type: 'cirrus',
+        version: '1.16.1',
+        serverVersion: '1.0.0',
+        openSubsonic: true,
+      }
+    }
+    const salt = Math.random().toString(36).slice(2, 14)
+    // Simple token auth: md5(password + salt) — same as Subsonic clients
+    const { createHash } = await import('node:crypto')
+    const token = createHash('md5').update(cfg.password + salt).digest('hex')
+    const url = new URL(`${cfg.url}/rest/ping.view`)
+    if (cfg.legacyAuth) {
+      url.searchParams.set('u', cfg.username)
+      url.searchParams.set('p', cfg.password)
+    } else {
+      url.searchParams.set('u', cfg.username)
+      url.searchParams.set('t', token)
+      url.searchParams.set('s', salt)
+    }
+    url.searchParams.set('v', '1.16.1')
+    url.searchParams.set('c', 'Cirrus')
+    url.searchParams.set('f', 'json')
+
+    const headers = cloudflareUpstreamHeaders(cfg.cloudflare)
+    const upstream = await fetch(url.toString(), {
+      method: 'GET',
+      headers,
+      redirect: 'manual',
+    })
+
+    if (upstream.status === 302 || upstream.status === 401 || upstream.status === 403) {
+      throw new Error(
+        'Cloudflare Access blocked the request (HTTP ' +
+          upstream.status +
+          '). Check Client ID / Client Secret and that an Access policy allows this Service Token.',
+      )
+    }
+    if (!upstream.ok) {
+      throw new Error(`Music server returned HTTP ${upstream.status}`)
+    }
+    const ct = upstream.headers.get('content-type') || ''
+    if (ct.includes('text/html')) {
+      throw new Error(
+        'Got a Cloudflare login page instead of Subsonic JSON. Service token is missing, wrong, or not allowed by policy.',
+      )
+    }
+    const json = (await upstream.json()) as {
+      'subsonic-response'?: {
+        status: string
+        type?: string
+        version?: string
+        serverVersion?: string
+        openSubsonic?: boolean
+        error?: { message?: string }
+      }
+    }
+    const body = json['subsonic-response']
+    if (!body) throw new Error('Invalid Subsonic response')
+    if (body.status === 'failed') {
+      throw new Error(body.error?.message || 'Subsonic authentication failed')
+    }
+    return {
+      type: body.type,
+      version: body.version,
+      serverVersion: body.serverVersion,
+      openSubsonic: body.openSubsonic,
+    }
+  }
+
+  // ── Per-user music server config ───────────────────
+  app.get('/api/me/server', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    if (!user.serverConfig) return { server: null }
+    return {
+      server: decryptServerConfig(user.serverConfig, JWT_SECRET),
+    }
+  })
+
+  /** Test connection with the form values (does not require a prior save). */
+  app.post('/api/me/server/test', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    try {
+      const body = serverConfigSchema.parse(req.body)
+      const cfg = normalizeServerBody(body)
+      const info = await pingMusicServer(cfg)
+      return { ok: true, ...info }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      return reply.code(400).send({ error: msg })
+    }
+  })
+
+  app.put('/api/me/server', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+
+    let body: z.infer<typeof serverConfigSchema>
+    try {
+      body = serverConfigSchema.parse(req.body)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Invalid server config'
+      return reply.code(400).send({ error: msg })
+    }
+
+    const cfg = normalizeServerBody(body)
+
+    // Verify credentials (incl. CF token) before saving
+    try {
+      await pingMusicServer(cfg)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      return reply.code(400).send({ error: msg })
+    }
+
+    const stored = encryptServerConfig(cfg, JWT_SECRET)
+
+    mutate((db) => {
+      const u = db.users.find((x) => x.id === user.id)
+      if (u) u.serverConfig = stored
+    })
+
+    return {
+      server: decryptServerConfig(stored, JWT_SECRET),
+    }
+  })
+
+  app.delete('/api/me/server', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    mutate((db) => {
+      const u = db.users.find((x) => x.id === user.id)
+      if (u) u.serverConfig = null
+    })
+    return { ok: true }
+  })
+
+  /**
+   * Import liked songs + playlists from a remote Navidrome/Subsonic server
+   * into this user's local Cirrus library (metadata match).
+   */
+  app.post('/api/me/import/navidrome', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+
+    if (!libraryEnabled() || !libraryStats().ready) {
+      return reply.code(400).send({
+        error:
+          'Local Cirrus library is empty or disabled. Mount music, rescan, then import.',
+      })
+    }
+
+    const parsed = z
+      .object({
+        url: z.string().min(1),
+        username: z.string().min(1),
+        password: z.string().min(1),
+        legacyAuth: z.boolean().optional(),
+        importStars: z.boolean().optional(),
+        importPlaylists: z.boolean().optional(),
+        replacePlaylists: z.boolean().optional(),
+        cloudflare: z
+          .object({
+            mode: z.enum(['none', 'service-token', 'jwt', 'custom']).optional(),
+            clientId: z.string().optional(),
+            clientSecret: z.string().optional(),
+            jwt: z.string().optional(),
+            customHeaders: z.record(z.string(), z.string()).optional(),
+          })
+          .optional(),
+      })
+      .safeParse(req.body)
+
+    if (!parsed.success) {
+      return reply.code(400).send({
+        error:
+          'Provide remote Navidrome URL, username, and password (optional CF Access fields).',
+      })
+    }
+
+    try {
+      const report = await importFromNavidrome(
+        user.id,
+        {
+          url: parsed.data.url,
+          username: parsed.data.username,
+          password: parsed.data.password,
+          legacyAuth: parsed.data.legacyAuth,
+          cloudflare: parsed.data.cloudflare,
+        },
+        {
+          importStars: parsed.data.importStars,
+          importPlaylists: parsed.data.importPlaylists,
+          replacePlaylists: parsed.data.replacePlaylists,
+        },
+      )
+      return { report }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      return reply.code(400).send({ error: msg })
+    }
+  })
+
+  // ── Preferences (theme, player, etc.) — synced across devices via account ──
+  app.get('/api/me/preferences', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    return { preferences: user.preferences || {} }
+  })
+
+  app.put('/api/me/preferences', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    const body = z.object({ preferences: z.record(z.string(), z.unknown()) }).parse(req.body)
+    const stamp = new Date().toISOString()
+    mutate((db) => {
+      const u = db.users.find((x) => x.id === user.id)
+      if (u) {
+        u.preferences = {
+          ...u.preferences,
+          ...body.preferences,
+          lastSyncedAt: stamp,
+        }
+      }
+    })
+    const updated = findUserById(user.id)!
+    return { preferences: updated.preferences, user: publicUser(updated) }
+  })
+
+  /** Update display name / profile fields stored on the account */
+  app.put('/api/me/profile', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    const body = z
+      .object({
+        displayName: z.string().max(64).optional(),
+      })
+      .parse(req.body)
+    mutate((db) => {
+      const u = db.users.find((x) => x.id === user.id)
+      if (!u) return
+      u.preferences = {
+        ...u.preferences,
+        ...(body.displayName !== undefined
+          ? { displayName: body.displayName.trim() }
+          : {}),
+        lastSyncedAt: new Date().toISOString(),
+      }
+    })
+    const updated = findUserById(user.id)!
+    return { user: publicUser(updated) }
+  })
+
+  /** Change password for the Cirrus account (not the music server) */
+  app.post('/api/me/password', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    const body = z
+      .object({
+        currentPassword: z.string().min(1),
+        newPassword: z.string().min(8).max(128),
+      })
+      .parse(req.body)
+
+    if (!(await bcrypt.compare(body.currentPassword, user.passwordHash))) {
+      return reply.code(401).send({ error: 'Current password is incorrect' })
+    }
+    const passwordHash = await bcrypt.hash(body.newPassword, 12)
+    mutate((db) => {
+      const u = db.users.find((x) => x.id === user.id)
+      if (u) u.passwordHash = passwordHash
+    })
+    return { ok: true }
+  })
+
+  /**
+   * Music-server proxy — required for Cloudflare Zero Trust service tokens.
+   * Browsers cannot reliably attach CF-Access-* headers to <audio>/<img>, and
+   * cross-origin SW injection often fails CORS ("TypeError: Load failed").
+   * The API injects tokens server-side; media stays same-origin to Cirrus.
+   *
+   *   Browser → /api/proxy/rest/stream.view?...
+   *          → https://navidrome.../rest/stream.view?...  (+ CF headers)
+   */
+  app.route({
+    method: ['GET', 'HEAD'],
+    url: '/api/proxy/*',
+    handler: async (req, reply) => {
+      // Long media streams must not be killed mid-track
+      req.raw.setTimeout?.(0)
+      reply.raw.setTimeout?.(0)
+
+      const user = authUser(req)
+      if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+      if (!user.serverConfig) {
+        return reply.code(400).send({ error: 'No music server configured' })
+      }
+
+      const cfg = decryptServerConfig(user.serverConfig, JWT_SECRET)
+      const rawUrl = req.raw.url || ''
+      const suffix = rawUrl.replace(/^\/api\/proxy/, '') || '/'
+      const targetUrl = new URL(suffix, cfg.url.replace(/\/+$/, '') + '/')
+      targetUrl.searchParams.delete('access_token')
+
+      // Binary / long media → stream. JSON Subsonic API → buffer fully
+      // (re-streaming JSON with transfer-encoding caused truncated album payloads).
+      const pathLower = targetUrl.pathname.toLowerCase()
+      const isMedia =
+        pathLower.includes('stream') ||
+        pathLower.includes('download') ||
+        pathLower.includes('getcoverart') ||
+        pathLower.includes('hls') ||
+        pathLower.includes('getavatar')
+
+      const upstreamHeaders: Record<string, string> = {
+        ...cloudflareUpstreamHeaders(cfg.cloudflare),
+        Accept: isMedia
+          ? (req.headers.accept as string) || '*/*'
+          : 'application/json, text/javascript, */*',
+        Connection: 'keep-alive',
+      }
+      if (isMedia && req.headers.range) {
+        upstreamHeaders.Range = req.headers.range as string
+      }
+
+      let upstream: Response
+      try {
+        upstream = await fetch(targetUrl.toString(), {
+          method: req.method,
+          headers: upstreamHeaders,
+          redirect: 'manual',
+        })
+      } catch (err) {
+        req.log.error({ err, target: targetUrl.origin }, 'proxy upstream failed')
+        return reply.code(502).send({
+          error:
+            'Could not reach music server (network error). Check the server URL and Cloudflare tunnel.',
+        })
+      }
+
+      if (upstream.status === 302 || upstream.status === 401 || upstream.status === 403) {
+        return reply.code(502).send({
+          error:
+            'Cloudflare Access blocked the request. Check Client ID / Client Secret, and that an Access policy allows this Service Token.',
+        })
+      }
+
+      const ct = upstream.headers.get('content-type') || ''
+      if (ct.includes('text/html') && suffix.includes('/rest/')) {
+        return reply.code(502).send({
+          error:
+            'Got Cloudflare Access login page instead of API data. Service token is missing or invalid.',
+        })
+      }
+
+      reply.header('X-Cirrus-Proxy', '1')
+
+      // ── JSON / API: buffer entire body so clients never see truncated JSON
+      if (!isMedia) {
+        const buf = Buffer.from(await upstream.arrayBuffer())
+        reply.code(upstream.status)
+        reply.header(
+          'Content-Type',
+          ct.includes('json') ? ct : 'application/json; charset=utf-8',
+        )
+        reply.header('Content-Length', buf.length)
+        return reply.send(buf)
+      }
+
+      // ── Media: stream with range support
+      reply.code(upstream.status)
+      for (const h of [
+        'content-type',
+        'content-length',
+        'content-range',
+        'accept-ranges',
+        'cache-control',
+      ]) {
+        const v = upstream.headers.get(h)
+        if (v) reply.header(h, v)
+      }
+      // Covers are static per id+size — long cache so grids don't re-download
+      if (pathLower.includes('getcoverart') && upstream.ok) {
+        reply.header('Cache-Control', 'public, max-age=604800, immutable')
+      }
+      // Do NOT forward transfer-encoding — Node re-encodes the stream
+      reply.header('X-Accel-Buffering', 'no')
+
+      if (req.method === 'HEAD' || !upstream.body) {
+        return reply.send()
+      }
+
+      const nodeStream = Readable.fromWeb(
+        upstream.body as import('stream/web').ReadableStream,
+      )
+      req.raw.on('close', () => {
+        try {
+          nodeStream.destroy()
+        } catch {
+          /* ignore */
+        }
+      })
+      return reply.send(nodeStream)
+    },
+  })
+
+  // Serve SPA in production.
+  // Cache policy matters here: hashed /assets are immutable, but index.html
+  // and sw.js must ALWAYS revalidate — otherwise browsers/CDNs (Cloudflare)
+  // pin users to an old UI build long after the container updates.
+  const webDist = join(__dirname, '../../dist')
+  if (existsSync(webDist)) {
+    await app.register(fastifyStatic, {
+      root: webDist,
+      wildcard: false,
+      cacheControl: false,
+      setHeaders: (res, filePath) => {
+        if (/[\\/]assets[\\/]/.test(filePath)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable')
+        } else if (filePath.endsWith('.html') || filePath.endsWith('sw.js')) {
+          res.setHeader('Cache-Control', 'no-cache')
+        } else {
+          res.setHeader('Cache-Control', 'public, max-age=3600')
+        }
+      },
+    })
+    app.setNotFoundHandler((req, reply) => {
+      if (req.url.startsWith('/api') || req.url.startsWith('/rest')) {
+        return reply.code(404).send({ error: 'Not found' })
+      }
+      return reply.sendFile('index.html')
+    })
+  }
+
+  await app.listen({ port: PORT, host: HOST })
+  const lib = libraryStats()
+  console.log(`
+  ╔══════════════════════════════════════╗
+  ║         C I R R U S  A P I           ║
+  ║   Accounts · local library · proxy   ║
+  ╚══════════════════════════════════════╝
+  → http://localhost:${PORT}
+  UI build: ${readWebBuild(webDist)}  (started ${STARTED_AT})
+  Register: ${ALLOW_REGISTER ? 'enabled' : 'disabled'}
+  Data: ${process.env.CIRRUS_DATA || join(__dirname, '../../data')}
+  Library: ${lib.enabled ? `enabled (${lib.songs} songs)` : 'disabled (mount CIRRUS_MUSIC_PATH)'}
+  Subsonic: /rest/*
+  `)
+}
+
+main().catch((err) => {
+  console.error(err)
+  process.exit(1)
+})

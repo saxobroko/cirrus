@@ -1,0 +1,121 @@
+import { create } from 'zustand'
+import { persist } from 'zustand/middleware'
+import type { ServerConfig, Song } from '../api/types'
+import { getStarred2, star, unstar } from '../api/subsonic'
+
+/**
+ * Newest first (top of list), oldest last (bottom).
+ * List numbers use length - index so oldest is still #1 at the bottom.
+ */
+function sortNewestFirst(songs: Song[]): Song[] {
+  return [...songs].sort((a, b) => {
+    const ta = a.starred ? Date.parse(a.starred) : 0
+    const tb = b.starred ? Date.parse(b.starred) : 0
+    if (ta !== tb) return tb - ta
+    return (a.title || '').localeCompare(b.title || '')
+  })
+}
+
+interface LikedState {
+  /** song id → true */
+  ids: Record<string, true>
+  songs: Song[]
+  loading: boolean
+  hydrated: boolean
+
+  isLiked: (id: string) => boolean
+  hydrate: (config: ServerConfig) => Promise<void>
+  toggle: (config: ServerConfig, song: Song) => Promise<void>
+  setFromSongs: (songs: Song[]) => void
+}
+
+export const useLikedStore = create<LikedState>()(
+  persist(
+    (set, get) => ({
+      ids: {},
+      songs: [],
+      loading: false,
+      hydrated: false,
+
+      isLiked: (id) => Boolean(get().ids[id]),
+
+      setFromSongs: (songs) => {
+        const sorted = sortNewestFirst(songs)
+        const ids: Record<string, true> = {}
+        for (const s of sorted) ids[s.id] = true
+        set({ ids, songs: sorted, hydrated: true })
+      },
+
+      hydrate: async (config) => {
+        set({ loading: true })
+        try {
+          const s = await getStarred2(config)
+          const songs = sortNewestFirst(s.song ?? [])
+          const ids: Record<string, true> = {}
+          for (const song of songs) ids[song.id] = true
+          set({ ids, songs, loading: false, hydrated: true })
+        } catch {
+          set({ loading: false })
+        }
+      },
+
+      toggle: async (config, song) => {
+        const liked = Boolean(get().ids[song.id])
+        if (liked) {
+          set((st) => {
+            const ids = { ...st.ids }
+            delete ids[song.id]
+            return {
+              ids,
+              songs: st.songs.filter((s) => s.id !== song.id),
+            }
+          })
+          try {
+            await unstar(config, song.id)
+          } catch {
+            set((st) => {
+              const likedSong = {
+                ...song,
+                starred: song.starred || new Date().toISOString(),
+              }
+              return {
+                ids: { ...st.ids, [song.id]: true },
+                songs: sortNewestFirst([likedSong, ...st.songs]),
+              }
+            })
+            throw new Error('Could not unlike song')
+          }
+        } else {
+          // Newest like goes to the top
+          const likedSong = { ...song, starred: new Date().toISOString() }
+          set((st) => ({
+            ids: { ...st.ids, [song.id]: true },
+            songs: [likedSong, ...st.songs.filter((s) => s.id !== song.id)],
+          }))
+          try {
+            await star(config, song.id)
+          } catch {
+            set((st) => {
+              const ids = { ...st.ids }
+              delete ids[song.id]
+              return {
+                ids,
+                songs: st.songs.filter((s) => s.id !== song.id),
+              }
+            })
+            throw new Error('Could not like song')
+          }
+        }
+      },
+    }),
+    {
+      name: 'cirrus-liked',
+      partialize: (s) => ({ ids: s.ids, songs: s.songs }),
+      onRehydrateStorage: () => (state) => {
+        if (state?.songs?.length) {
+          state.songs = sortNewestFirst(state.songs)
+        }
+      },
+    },
+  ),
+)

@@ -1,0 +1,112 @@
+/**
+ * HTTP client for the Cirrus API host.
+ *
+ * Why this exists:
+ * - Browser/WKWebView `fetch` cannot put CF-Access-* headers on CORS preflight
+ *   OPTIONS requests. Cloudflare Access then blocks the OPTIONS → "failed to fetch".
+ * - On Capacitor, we enable CapacitorHttp (native stack) so every request — including
+ *   ones with CF-Access-Client-Id/Secret — goes out without a browser preflight.
+ * - Always attach stored Cirrus-host Access headers when configured.
+ */
+
+import { CapacitorHttp, type HttpOptions, type HttpResponse } from '@capacitor/core'
+import { getHostAccessHeaders, isNativeShell } from './api-base'
+
+export type CirrusFetchInit = RequestInit & {
+  /** Skip attaching host CF Access headers (rare) */
+  skipHostAccess?: boolean
+}
+
+function headersToRecord(init?: HeadersInit): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (!init) return out
+  if (init instanceof Headers) {
+    init.forEach((v, k) => {
+      out[k] = v
+    })
+  } else if (Array.isArray(init)) {
+    for (const [k, v] of init) out[k] = v
+  } else {
+    Object.assign(out, init)
+  }
+  return out
+}
+
+function mergeHostHeaders(
+  init?: HeadersInit,
+  skipHostAccess?: boolean,
+): Record<string, string> {
+  const base = headersToRecord(init)
+  if (skipHostAccess) return base
+  return { ...getHostAccessHeaders(), ...base }
+}
+
+/** Build a Response-like object from CapacitorHttp result */
+function capacitorToResponse(res: HttpResponse): Response {
+  const headerObj: Record<string, string> = {}
+  for (const [k, v] of Object.entries(res.headers || {})) {
+    if (v != null) headerObj[k] = String(v)
+  }
+  // Capacitor returns parsed JSON when content-type is json; normalize to text body
+  let body: string
+  if (typeof res.data === 'string') {
+    body = res.data
+  } else if (res.data == null) {
+    body = ''
+  } else {
+    body = JSON.stringify(res.data)
+  }
+  return new Response(body, {
+    status: res.status,
+    statusText: res.status >= 200 && res.status < 300 ? 'OK' : 'Error',
+    headers: headerObj,
+  })
+}
+
+/**
+ * Fetch against the Cirrus host (or any URL), attaching host Access headers.
+ * On native, prefers CapacitorHttp so CF service tokens work past Zero Trust.
+ */
+export async function cirrusFetch(
+  url: string,
+  init: CirrusFetchInit = {},
+): Promise<Response> {
+  const { skipHostAccess, ...rest } = init
+  const headers = mergeHostHeaders(rest.headers, skipHostAccess)
+  const method = (rest.method || 'GET').toUpperCase()
+
+  // Native: use CapacitorHttp — no CORS preflight, headers always sent
+  if (isNativeShell()) {
+    try {
+      const opts: HttpOptions = {
+        url,
+        method,
+        headers,
+        responseType: 'text',
+        connectTimeout: 30_000,
+        readTimeout: 60_000,
+        // Surface CF Access 302 instead of following to login HTML
+        disableRedirects: rest.redirect === 'manual' || rest.redirect == null,
+      }
+      if (rest.body != null && method !== 'GET' && method !== 'HEAD') {
+        opts.data =
+          typeof rest.body === 'string' ? rest.body : String(rest.body)
+      }
+      const res = await CapacitorHttp.request(opts)
+      return capacitorToResponse(res)
+    } catch (err) {
+      // Fall through to window.fetch if plugin unavailable (e.g. web preview)
+      console.warn('[cirrus] CapacitorHttp failed, falling back to fetch', err)
+    }
+  }
+
+  return fetch(url, {
+    ...rest,
+    method,
+    headers,
+    // CF Access + Bearer; cookies not useful cross-origin from capacitor://
+    credentials: rest.credentials ?? 'omit',
+    mode: rest.mode ?? 'cors',
+    redirect: rest.redirect ?? 'manual',
+  })
+}

@@ -1,0 +1,127 @@
+import type { ReactNode } from 'react'
+import type { Album } from '../api/types'
+import { CoverArt } from './CoverArt'
+import { useLibraryStore } from '../stores/library'
+import { useConfigStore } from '../stores/config'
+import { playAlbum, queueAlbum, goToArtist } from '../lib/media-actions'
+import { IconPlay, IconRefresh, IconPlus, IconUsers } from './Icons'
+
+export function AlbumGrid({
+  albums,
+  title,
+  loading,
+  onSync,
+  syncing,
+  headerAction,
+  compact = false,
+}: {
+  albums: Album[]
+  title?: string
+  loading?: boolean
+  /** Optional sync/refresh handler (e.g. Recently added) */
+  onSync?: () => void
+  syncing?: boolean
+  headerAction?: ReactNode
+  /** Denser grid (smaller covers, more columns) */
+  compact?: boolean
+}) {
+  const server = useConfigStore((s) => s.server)
+  const loadAlbum = useLibraryStore((s) => s.loadAlbum)
+
+  const showLoading = Boolean(loading && albums.length === 0)
+
+  return (
+    <section className="content-section">
+      {(title || onSync || headerAction) && (
+        <div className="section-title-row">
+          {title && <h2 className="section-title">{title}</h2>}
+          <div className="section-title-actions">
+            {headerAction}
+            {onSync && (
+              <button
+                type="button"
+                className={`btn btn-ghost btn-sm sync-btn ${syncing ? 'is-syncing' : ''}`}
+                onClick={onSync}
+                disabled={syncing}
+                title="Refresh recently added"
+                aria-label="Sync recently added"
+              >
+                <IconRefresh size={15} />
+                <span>{syncing ? 'Syncing…' : 'Sync'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {showLoading && <div className="loading">Loading…</div>}
+      {!showLoading && albums.length === 0 && (
+        <div className="empty">No albums found</div>
+      )}
+      <div className={`album-grid ${compact ? 'album-grid--compact' : ''}`}>
+        {albums.map((album, i) => (
+          <div
+            key={album.id}
+            className="album-card-wrap"
+            style={{ ['--stagger' as string]: `${Math.min(i, 24) * 28}ms` }}
+          >
+            <button
+              type="button"
+              className="album-card"
+              onClick={() => server && loadAlbum(server, album.id)}
+            >
+              <div className="album-card-art">
+                <CoverArt
+                  album={album}
+                  id={album.coverArt || album.id}
+                  size={compact ? 200 : 280}
+                  alt={album.name}
+                />
+              </div>
+              <div className="album-card-name">{album.name}</div>
+              <div className="album-card-artist">{album.artist}</div>
+            </button>
+            <div
+              className="card-actions"
+              role="group"
+              aria-label={`Actions for ${album.name}`}
+            >
+              <button
+                type="button"
+                className="icon-btn card-action-primary"
+                title="Play"
+                aria-label={`Play ${album.name}`}
+                onClick={() =>
+                  server && void playAlbum(server, album).catch(() => {})
+                }
+              >
+                <IconPlay size={18} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                title="Add to queue"
+                aria-label={`Queue ${album.name}`}
+                onClick={() =>
+                  server && void queueAlbum(server, album.id).catch(() => {})
+                }
+              >
+                <IconPlus size={14} />
+              </button>
+              {album.artistId && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title="Go to artist"
+                  aria-label={`Artist ${album.artist || ''}`}
+                  onClick={() => goToArtist(server, album.artistId)}
+                >
+                  <IconUsers size={14} />
+                </button>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+}

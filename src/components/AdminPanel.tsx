@@ -1,0 +1,318 @@
+import { useCallback, useEffect, useState } from 'react'
+import {
+  adminCreateUser,
+  adminDeleteUser,
+  adminLibraryScan,
+  adminLibraryStatus,
+  adminListUsers,
+  adminUpdateUser,
+  type AdminListUser,
+  type UserRole,
+} from '../api/account'
+import { useAuthStore } from '../stores/auth'
+import { IconShield, IconUsers, IconRefresh, IconCirrusMark } from './Icons'
+
+export function AdminPanel() {
+  const me = useAuthStore((s) => s.user)
+  const [users, setUsers] = useState<AdminListUser[]>([])
+  const [openRegistration, setOpenRegistration] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [msg, setMsg] = useState<string | null>(null)
+
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [role, setRole] = useState<UserRole>('user')
+  const [lib, setLib] = useState<{
+    enabled: boolean
+    ready: boolean
+    songs: number
+    albums: number
+    artists: number
+    lastScanAt: string | null
+    lastScanStatus: string
+    lastScanError: string | null
+    musicPaths: string[]
+    scan?: { status: string; filesSeen: number; filesIndexed: number }
+  } | null>(null)
+
+  const refresh = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const data = await adminListUsers()
+      setUsers(data.users)
+      setOpenRegistration(data.openRegistration)
+      try {
+        const l = await adminLibraryStatus()
+        setLib(l)
+      } catch {
+        setLib(null)
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+
+  const create = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setBusy(true)
+    setError(null)
+    setMsg(null)
+    try {
+      const u = username.trim()
+      if (u.length < 2) throw new Error('Username must be at least 2 characters')
+      if (password.length < 8) throw new Error('Password must be 8+ characters')
+      await adminCreateUser({ username: u, password, role })
+      setUsername('')
+      setPassword('')
+      setRole('user')
+      setMsg(`Created account “${u}”`)
+      await refresh()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const remove = async (user: AdminListUser) => {
+    if (user.id === me?.id) return
+    if (
+      !window.confirm(
+        `Delete account “${user.username}”? Their saved music-server settings will be removed.`,
+      )
+    ) {
+      return
+    }
+    setBusy(true)
+    setError(null)
+    setMsg(null)
+    try {
+      await adminDeleteUser(user.id)
+      setMsg(`Deleted “${user.username}”`)
+      await refresh()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const toggleRole = async (user: AdminListUser) => {
+    if (user.id === me?.id) return
+    const next: UserRole = user.role === 'admin' ? 'user' : 'admin'
+    setBusy(true)
+    setError(null)
+    setMsg(null)
+    try {
+      await adminUpdateUser(user.id, { role: next })
+      setMsg(
+        next === 'admin'
+          ? `“${user.username}” is now an admin`
+          : `“${user.username}” is now a regular user`,
+      )
+      await refresh()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+    <div className="prefs-card admin-panel">
+      <div className="prefs-card-head">
+        <IconCirrusMark size={16} />
+        <h3>Admin · music library</h3>
+      </div>
+      <p className="field-hint admin-lead">
+        Built-in media server — scan folders on this host instead of running
+        Navidrome. Mount music at <code>CIRRUS_MUSIC_PATH</code> (default{' '}
+        <code>/music</code>).
+      </p>
+      {lib ? (
+        <>
+          <ul className="admin-lib-stats">
+            <li>
+              <strong>{lib.songs}</strong> songs
+            </li>
+            <li>
+              <strong>{lib.albums}</strong> albums
+            </li>
+            <li>
+              <strong>{lib.artists}</strong> artists
+            </li>
+          </ul>
+          <p className="field-hint">
+            Status: {lib.scan?.status || lib.lastScanStatus}
+            {lib.lastScanAt
+              ? ` · last ${new Date(lib.lastScanAt).toLocaleString()}`
+              : ''}
+            {lib.scan?.status === 'scanning'
+              ? ` · seen ${lib.scan.filesSeen}, indexed ${lib.scan.filesIndexed}`
+              : ''}
+          </p>
+          {lib.musicPaths?.length > 0 && (
+            <p className="field-hint">
+              Paths: {lib.musicPaths.join(', ')}
+            </p>
+          )}
+          {lib.lastScanError && (
+            <div className="alert alert-error">{lib.lastScanError}</div>
+          )}
+          <div className="prefs-actions">
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={busy || lib.scan?.status === 'scanning'}
+              onClick={async () => {
+                setBusy(true)
+                setError(null)
+                try {
+                  await adminLibraryScan(true)
+                  setMsg('Library scan started')
+                  window.setTimeout(() => void refresh(), 1500)
+                } catch (e) {
+                  setError(e instanceof Error ? e.message : String(e))
+                } finally {
+                  setBusy(false)
+                }
+              }}
+            >
+              <IconRefresh size={14} /> Rescan library
+            </button>
+          </div>
+        </>
+      ) : (
+        <p className="field-hint">
+          Library module unavailable or not enabled on this host.
+        </p>
+      )}
+    </div>
+
+    <div className="prefs-card admin-panel">
+      <div className="prefs-card-head">
+        <IconUsers size={16} />
+        <h3>Admin · accounts</h3>
+      </div>
+      <p className="field-hint admin-lead">
+        Only admins can create accounts. Public signup is{' '}
+        <strong>{openRegistration ? 'open' : 'closed'}</strong>
+        {openRegistration
+          ? ' (CIRRUS_ALLOW_REGISTER=true on the server).'
+          : '. Invite people by creating accounts here.'}
+      </p>
+
+      <form className="admin-create" onSubmit={(e) => void create(e)}>
+        <p className="prefs-mini-title">Create account</p>
+        <label className="field">
+          <span>Username</span>
+          <input
+            type="text"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            autoComplete="off"
+            placeholder="letters, numbers, . _ -"
+          />
+        </label>
+        <label className="field">
+          <span>Temporary password</span>
+          <input
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            autoComplete="new-password"
+            placeholder="min 8 characters"
+          />
+        </label>
+        <label className="field">
+          <span>Role</span>
+          <select
+            className="prefs-select"
+            value={role}
+            onChange={(e) => setRole(e.target.value as UserRole)}
+          >
+            <option value="user">User</option>
+            <option value="admin">Admin</option>
+          </select>
+        </label>
+        <div className="prefs-actions">
+          <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>
+            Create account
+          </button>
+        </div>
+      </form>
+
+      <div className="prefs-divider" />
+      <p className="prefs-mini-title">
+        Members {loading ? '' : `(${users.length})`}
+      </p>
+
+      {loading && <p className="field-hint">Loading users…</p>}
+
+      <ul className="admin-user-list">
+        {users.map((u) => (
+          <li key={u.id} className="admin-user-row">
+            <div className="admin-user-meta">
+              <strong>
+                {u.displayName || u.username}
+                {u.id === me?.id ? ' (you)' : ''}
+              </strong>
+              <span>
+                @{u.username}
+                <span className={`role-pill role-pill--${u.role}`}>
+                  {u.role === 'admin' ? (
+                    <>
+                      <IconShield size={10} /> admin
+                    </>
+                  ) : (
+                    'user'
+                  )}
+                </span>
+                {u.hasServer ? ' · server linked' : ''}
+              </span>
+            </div>
+            <div className="admin-user-actions">
+              {u.id !== me?.id && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={busy}
+                    onClick={() => void toggleRole(u)}
+                  >
+                    {u.role === 'admin' ? 'Demote' : 'Make admin'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm admin-delete"
+                    disabled={busy}
+                    onClick={() => void remove(u)}
+                  >
+                    Delete
+                  </button>
+                </>
+              )}
+            </div>
+          </li>
+        ))}
+      </ul>
+
+      {msg && <div className="alert alert-success">{msg}</div>}
+      {error && <div className="alert alert-error">{error}</div>}
+    </div>
+    </>
+  )
+}
