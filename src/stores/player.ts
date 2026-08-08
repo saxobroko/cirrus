@@ -23,6 +23,11 @@ export interface PlayQueueOpts {
   autoplay?: boolean
   source?: QueueSource
   sourceLabel?: string | null
+  /**
+   * When true and the same song stays current, do not reset currentTime
+   * or bump seekToken (keeps audio playing through queue reshapes).
+   */
+  soft?: boolean
 }
 
 /** How many tracks to keep ahead in autoplay / radio mode */
@@ -67,6 +72,14 @@ interface PlayerState {
   /** Insert songs immediately after the currently playing track */
   playNext: (songs: Song | Song[]) => void
   appendToQueue: (songs: Song | Song[]) => void
+  /**
+   * Replace everything after the current track without restarting playback.
+   * Used by “keep this vibe” / mood radio so the song doesn’t jump to 0:00.
+   */
+  replaceUpcoming: (
+    songs: Song[],
+    opts?: { source?: QueueSource; sourceLabel?: string | null; autoplay?: boolean },
+  ) => void
   togglePlay: () => void
   setPlaying: (playing: boolean) => void
   next: () => void
@@ -152,26 +165,37 @@ export const usePlayerStore = create<PlayerState>()(
 
       playQueue: (songs, startIndex = 0, opts) => {
         if (!songs.length) return
-        const { queue: curQ, queueIndex } = get()
+        const { queue: curQ, queueIndex, currentTime, duration } = get()
         const nextSong = songs[startIndex]
-        const sameTrack = curQ[queueIndex]?.id === nextSong?.id && queueIndex === startIndex
+        const sameTrack =
+          curQ[queueIndex]?.id === nextSong?.id && queueIndex === startIndex
+        // Soft reload: keep position when re-pointing at the same track
+        // (e.g. mood controls rebuild the tail without restarting).
+        const soft = Boolean(opts?.soft) && sameTrack
         const isAuto = Boolean(opts?.autoplay)
         set({
           queue: songs,
           originalQueue: songs,
           queueIndex: startIndex,
           isPlaying: true,
-          currentTime: 0,
-          duration: nextSong?.duration ?? 0,
-          scrobbled: false,
-          shuffle: isAuto ? true : false,
+          currentTime: soft ? currentTime : 0,
+          duration: soft
+            ? duration || nextSong?.duration || 0
+            : (nextSong?.duration ?? 0),
+          scrobbled: soft ? get().scrobbled : false,
+          shuffle: isAuto ? true : soft ? get().shuffle : false,
           autoplay: isAuto,
           queueSource:
             opts?.source ?? (isAuto ? 'autoplay' : 'manual'),
           queueSourceLabel: opts?.sourceLabel ?? null,
-          seekToken: sameTrack ? get().seekToken + 1 : get().seekToken,
+          // Never bump seekToken on soft same-track updates
+          seekToken: soft
+            ? get().seekToken
+            : sameTrack
+              ? get().seekToken + 1
+              : get().seekToken,
         })
-        if (nextSong) useHistoryStore.getState().pushSong(nextSong)
+        if (nextSong && !soft) useHistoryStore.getState().pushSong(nextSong)
       },
 
       playNext: (songs) => {
@@ -192,6 +216,33 @@ export const usePlayerStore = create<PlayerState>()(
           queue: next,
           originalQueue: next,
           isPlaying: true,
+        })
+      },
+
+      replaceUpcoming: (songs, opts) => {
+        const { queue, queueIndex } = get()
+        if (!queue.length || queueIndex < 0) {
+          if (songs.length) get().playQueue(songs, 0, opts)
+          return
+        }
+        const current = queue[queueIndex]
+        const seen = new Set<string>([current.id])
+        const tail = songs.filter((s) => {
+          if (seen.has(s.id)) return false
+          seen.add(s.id)
+          return true
+        })
+        const next = [...queue.slice(0, queueIndex + 1), ...tail]
+        set({
+          queue: next,
+          originalQueue: next,
+          autoplay: opts?.autoplay ?? get().autoplay,
+          queueSource: opts?.source ?? get().queueSource,
+          queueSourceLabel:
+            opts?.sourceLabel !== undefined
+              ? opts.sourceLabel
+              : get().queueSourceLabel,
+          // Do not touch isPlaying / currentTime / seekToken
         })
       },
 
@@ -518,6 +569,7 @@ export function getCurrentSong(): Song | null {
    position ticker, never on every timeupdate. */
 
 const SESSION_KEY = 'cirrus-session-v1'
+const SESSION_POS_KEY = 'cirrus-session-pos-v1'
 const SESSION_MAX = 400
 
 interface SavedSession {
@@ -546,21 +598,31 @@ function readSession(): SavedSession | null {
     if (!Array.isArray(parsed.queue) || typeof parsed.queueIndex !== 'number') {
       return null
     }
+    // Position lives in its own key so the ticker never rewrites the queue
+    let time = typeof parsed.time === 'number' ? parsed.time : 0
+    const pos = Number(localStorage.getItem(SESSION_POS_KEY))
+    if (Number.isFinite(pos) && pos > 0) time = pos
     return {
       queue: parsed.queue,
       queueIndex: parsed.queueIndex,
-      time: typeof parsed.time === 'number' ? parsed.time : 0,
+      time,
     }
   } catch {
     return null
   }
 }
 
-function writeSession(patch?: { time?: number }) {
+/**
+ * Persist the queue. Only call this when the queue or the current track
+ * actually changed — serializing up to 400 song objects is not something to
+ * do on a timer, and this used to run every 5 seconds during playback.
+ */
+function writeSession() {
   const s = usePlayerStore.getState()
   if (s.queueIndex < 0 || !s.queue.length) {
     try {
       localStorage.removeItem(SESSION_KEY)
+      localStorage.removeItem(SESSION_POS_KEY)
     } catch {
       /* ignore */
     }
@@ -572,11 +634,19 @@ function writeSession(patch?: { time?: number }) {
       JSON.stringify({
         queue: s.queue.slice(0, SESSION_MAX),
         queueIndex: Math.min(s.queueIndex, SESSION_MAX - 1),
-        time: patch?.time ?? s.currentTime,
       }),
     )
   } catch {
     /* storage full — drop silently */
+  }
+}
+
+/** Position only — a handful of bytes, safe to write on an interval. */
+function writePosition(time: number) {
+  try {
+    localStorage.setItem(SESSION_POS_KEY, String(Math.round(time)))
+  } catch {
+    /* ignore */
   }
 }
 
@@ -612,6 +682,6 @@ if (typeof window !== 'undefined') {
   window.setInterval(() => {
     const s = usePlayerStore.getState()
     if (!s.isPlaying || s.queueIndex < 0) return
-    writeSession({ time: s.currentTime })
+    writePosition(s.currentTime)
   }, 5000)
 }

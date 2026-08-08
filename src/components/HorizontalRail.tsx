@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from 'react'
 import type { Album, Song } from '../api/types'
 import { CoverArt } from './CoverArt'
+import { ExplicitBadge } from './ExplicitBadge'
+import { isExplicit } from '../lib/explicit'
 import { useLibraryStore } from '../stores/library'
 import { useConfigStore } from '../stores/config'
 import { usePlayerStore } from '../stores/player'
@@ -204,7 +206,12 @@ export function SongRail({
                     alt=""
                   />
                   <div className="rail-song-text">
-                    <div className="rail-song-title">{song.title}</div>
+                    <div className="rail-song-title">
+                      <span className="title-text">{song.title}</span>
+                      {isExplicit(song) && (
+                        <ExplicitBadge className="explicit-badge--sm" />
+                      )}
+                    </div>
                     <div className="rail-song-artist">{song.artist}</div>
                   </div>
                 </button>

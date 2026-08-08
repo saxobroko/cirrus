@@ -8,6 +8,8 @@ import { AlbumGrid } from './AlbumGrid'
 import { AlbumRail, SongRail } from './HorizontalRail'
 import { SongTable } from './SongTable'
 import { CoverArt } from './CoverArt'
+import { ExplicitBadge } from './ExplicitBadge'
+import { isExplicit } from '../lib/explicit'
 import { Setup } from './Setup'
 import { PlaylistEditor } from './PlaylistEditor'
 import { LetterIndex, firstLetter } from './LetterIndex'
@@ -1120,7 +1122,12 @@ export function MainView() {
                       alt=""
                     />
                     <div>
-                      <div className="history-title">{e.song.title}</div>
+                      <div className="history-title">
+                        {e.song.title}
+                        {isExplicit(e.song) && (
+                          <ExplicitBadge className="explicit-badge--sm" />
+                        )}
+                      </div>
                       <div className="history-sub">
                         {e.song.artist}
                         {e.positionSec

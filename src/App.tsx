@@ -47,6 +47,16 @@ function ConnectedShell({
   const nowPlayingOpen = usePlayerStore((s) => s.nowPlayingOpen)
   const setNowPlayingOpen = usePlayerStore((s) => s.setNowPlayingOpen)
 
+  // Now playing covers the viewport edge to edge — take the aurora out of the
+  // compositor entirely while it does, instead of blurring it behind an
+  // opaque panel nobody can see.
+  useEffect(() => {
+    document.documentElement.classList.toggle('overlay-open', nowPlayingOpen)
+    return () => {
+      document.documentElement.classList.remove('overlay-open')
+    }
+  }, [nowPlayingOpen])
+
   // Esc closes overlays in priority order
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -373,13 +383,11 @@ export default function App() {
   return (
     <>
       <div className="aurora" aria-hidden>
-        <i className="aurora-ribbon" />
         <i className="aurora-blob aurora-a" />
         <i className="aurora-blob aurora-b" />
         <i className="aurora-blob aurora-c" />
         <i className="aurora-blob aurora-d" />
-        <i className="aurora-stars aurora-stars--far" />
-        <i className="aurora-stars aurora-stars--near" />
+        <i className="aurora-stars" />
         <i className="aurora-grid" />
       </div>
       {body}
