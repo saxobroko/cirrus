@@ -279,6 +279,13 @@ export default function App() {
         const song = getCurrentSong()
         const cfg = useConfigStore.getState().server
         if (song && cfg) void useLikedStore.getState().toggle(cfg, song).catch(() => {})
+      } else if (key === 'c' && !e.metaKey && !e.ctrlKey) {
+        player.clearQueue()
+      } else if (key === 'v' && !e.metaKey && !e.ctrlKey) {
+        const modes: ('none' | 'bars' | 'wave' | 'aura')[] = ['bars', 'wave', 'aura', 'none']
+        const cur = usePrefsStore.getState().visualizerMode
+        const nextMode = modes[(modes.indexOf(cur) + 1) % modes.length]
+        usePrefsStore.getState().setVisualizerMode(nextMode)
       } else if (e.key === '?') {
         setHelpOpen((v) => !v)
       }

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { Song } from '../api/types'
 import { useConfigStore } from '../stores/config'
 import { usePlayerStore } from '../stores/player'
@@ -11,6 +11,8 @@ import {
   IconPlusCircle,
   IconHeart,
   IconMore,
+  IconSearch,
+  IconX,
 } from './Icons'
 import { PlaylistEditor } from './PlaylistEditor'
 import { SongContextMenu } from './SongContextMenu'
@@ -18,18 +20,15 @@ import { CoverArt } from './CoverArt'
 import { ExplicitBadge } from './ExplicitBadge'
 import { isExplicit } from '../lib/explicit'
 
+type SortColumn = 'num' | 'title' | 'album' | 'duration'
+
 export function SongTable({
   songs,
   showAlbum = true,
   showCover = false,
   allowAddToPlaylist = true,
   allowLike = true,
-  /** When true, # column is list position (not album track numbers) */
   numberByPosition = false,
-  /**
-   * With numberByPosition: oldest (#1) is the last row, newest gets the
-   * largest number at the top. Use for Liked Songs (newest-first display).
-   */
   numberOldestAtBottom = false,
   emptyMessage = 'No songs',
   emptyAction,
@@ -56,12 +55,65 @@ export function SongTable({
   const likedIds = useLikedStore((s) => s.ids)
   const loadArtist = useLibraryStore((s) => s.loadArtist)
   const loadAlbum = useLibraryStore((s) => s.loadAlbum)
+
+  const [filterText, setFilterText] = useState('')
+  const [sortCol, setSortCol] = useState<SortColumn | null>(null)
+  const [sortAsc, setSortAsc] = useState(true)
   const [addSong, setAddSong] = useState<Song | null>(null)
   const [menu, setMenu] = useState<{
     song: Song
     x: number
     y: number
   } | null>(null)
+
+  // Quick in-view filtering
+  const filteredSongs = useMemo(() => {
+    if (!filterText.trim()) return songs
+    const q = filterText.toLowerCase().trim()
+    return songs.filter((s) => {
+      const title = (s.title || '').toLowerCase()
+      const artist = (s.artist || '').toLowerCase()
+      const album = (s.album || '').toLowerCase()
+      return title.includes(q) || artist.includes(q) || album.includes(q)
+    })
+  }, [songs, filterText])
+
+  // Dynamic column sorting
+  const processedSongs = useMemo(() => {
+    if (!sortCol) return filteredSongs
+    return [...filteredSongs].sort((a, b) => {
+      let valA: string | number = 0
+      let valB: string | number = 0
+
+      if (sortCol === 'num') {
+        valA = a.track ?? 0
+        valB = b.track ?? 0
+      } else if (sortCol === 'title') {
+        valA = (a.title || '').toLowerCase()
+        valB = (b.title || '').toLowerCase()
+      } else if (sortCol === 'album') {
+        valA = (a.album || '').toLowerCase()
+        valB = (b.album || '').toLowerCase()
+      } else if (sortCol === 'duration') {
+        valA = a.duration ?? 0
+        valB = b.duration ?? 0
+      }
+
+      if (valA < valB) return sortAsc ? -1 : 1
+      if (valA > valB) return sortAsc ? 1 : -1
+      return 0
+    })
+  }, [filteredSongs, sortCol, sortAsc])
+
+  const handleHeaderClick = (col: SortColumn) => {
+    if (sortCol === col) {
+      if (sortAsc) setSortAsc(false)
+      else setSortCol(null)
+    } else {
+      setSortCol(col)
+      setSortAsc(true)
+    }
+  }
 
   if (!songs.length) {
     return (
@@ -82,172 +134,235 @@ export function SongTable({
 
   return (
     <>
+      {songs.length > 8 && (
+        <div className="song-table-toolbar">
+          <div className="song-table-search-box">
+            <IconSearch size={14} className="search-icon" />
+            <input
+              type="text"
+              className="song-table-search-input"
+              placeholder={`Filter ${songs.length} tracks…`}
+              value={filterText}
+              onChange={(e) => setFilterText(e.target.value)}
+            />
+            {filterText && (
+              <button
+                type="button"
+                className="icon-btn search-clear-btn"
+                onClick={() => setFilterText('')}
+                aria-label="Clear filter"
+              >
+                <IconX size={12} />
+              </button>
+            )}
+          </div>
+          {filterText && (
+            <span className="filter-count-badge">
+              {processedSongs.length} of {songs.length}
+            </span>
+          )}
+        </div>
+      )}
+
       <div className={`song-table ${showCover ? 'song-table--covers' : ''}`}>
         <div
           className={`song-row song-row--head ${showAlbum ? '' : 'no-album'} ${
             hasActions ? 'with-actions' : ''
           } ${showCover ? 'with-cover' : ''}`}
         >
-          <span className="col-num">#</span>
+          <span
+            className={`col-num sortable ${sortCol === 'num' ? 'active' : ''}`}
+            onClick={() => handleHeaderClick('num')}
+            title="Sort by track number"
+          >
+            # {sortCol === 'num' ? (sortAsc ? '▲' : '▼') : ''}
+          </span>
           {showCover && <span className="col-cover" />}
-          <span className="col-title">Title</span>
-          {showAlbum && <span className="col-album">Album</span>}
-          <span className="col-dur">Time</span>
+          <span
+            className={`col-title sortable ${sortCol === 'title' ? 'active' : ''}`}
+            onClick={() => handleHeaderClick('title')}
+            title="Sort by title"
+          >
+            Title {sortCol === 'title' ? (sortAsc ? '▲' : '▼') : ''}
+          </span>
+          {showAlbum && (
+            <span
+              className={`col-album sortable ${sortCol === 'album' ? 'active' : ''}`}
+              onClick={() => handleHeaderClick('album')}
+              title="Sort by album"
+            >
+              Album {sortCol === 'album' ? (sortAsc ? '▲' : '▼') : ''}
+            </span>
+          )}
+          <span
+            className={`col-dur sortable ${sortCol === 'duration' ? 'active' : ''}`}
+            onClick={() => handleHeaderClick('duration')}
+            title="Sort by duration"
+          >
+            Time {sortCol === 'duration' ? (sortAsc ? '▲' : '▼') : ''}
+          </span>
           {hasActions && <span className="col-actions" />}
         </div>
-        {songs.map((song, i) => {
-          const identity = resolveSearchIdentity(song)
-          const liked =
-            Boolean(likedIds[song.id]) || isLiked(song.id) || Boolean(song.starred)
-          return (
-            <div
-              key={`${song.id}-${i}`}
-              className={`song-row-wrap ${currentId === song.id ? 'playing' : ''}`}
-            >
-              <button
-                type="button"
-                className={`song-row ${showAlbum ? '' : 'no-album'} ${
-                  hasActions ? 'with-actions' : ''
-                } ${showCover ? 'with-cover' : ''} ${
-                  currentId === song.id ? 'playing' : ''
-                }`}
-                onClick={() => playQueue(songs, i)}
-                onDoubleClick={() => playQueue(songs, i)}
-                onContextMenu={(e) => openMenu(e, song)}
+
+        {processedSongs.length === 0 ? (
+          <div className="empty empty--soft" style={{ padding: '24px' }}>
+            <p>No tracks match "{filterText}"</p>
+          </div>
+        ) : (
+          processedSongs.map((song, i) => {
+            const identity = resolveSearchIdentity(song)
+            const liked =
+              Boolean(likedIds[song.id]) || isLiked(song.id) || Boolean(song.starred)
+            return (
+              <div
+                key={`${song.id}-${i}`}
+                className={`song-row-wrap ${currentId === song.id ? 'playing' : ''}`}
               >
-                <span className="col-num">
-                  {currentId === song.id && isPlaying ? (
-                    <span className="eq" aria-label="Playing">
-                      <i />
-                      <i />
-                      <i />
+                <button
+                  type="button"
+                  className={`song-row ${showAlbum ? '' : 'no-album'} ${
+                    hasActions ? 'with-actions' : ''
+                  } ${showCover ? 'with-cover' : ''} ${
+                    currentId === song.id ? 'playing' : ''
+                  }`}
+                  onClick={() => playQueue(processedSongs, i)}
+                  onDoubleClick={() => playQueue(processedSongs, i)}
+                  onContextMenu={(e) => openMenu(e, song)}
+                >
+                  <span className="col-num">
+                    {currentId === song.id && isPlaying ? (
+                      <span className="eq" aria-label="Playing">
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                    ) : (
+                      <>
+                        <span className="num">
+                          {numberByPosition
+                            ? numberOldestAtBottom
+                              ? processedSongs.length - i
+                              : i + 1
+                            : song.track || i + 1}
+                        </span>
+                        <span className="play-icon">
+                          <IconPlay size={12} />
+                        </span>
+                      </>
+                    )}
+                  </span>
+                  {showCover && (
+                    <span className="col-cover">
+                      <CoverArt
+                        id={song.coverArt || song.albumId || song.id}
+                        size={80}
+                        className="song-row-cover"
+                        alt=""
+                      />
                     </span>
-                  ) : (
-                    <>
-                      <span className="num">
-                        {numberByPosition
-                          ? numberOldestAtBottom
-                            ? songs.length - i
-                            : i + 1
-                          : song.track || i + 1}
-                      </span>
-                      <span className="play-icon">
-                        <IconPlay size={12} />
-                      </span>
-                    </>
                   )}
-                </span>
-                {showCover && (
-                  <span className="col-cover">
-                    <CoverArt
-                      id={song.coverArt || song.albumId || song.id}
-                      size={80}
-                      className="song-row-cover"
-                      alt=""
-                    />
-                  </span>
-                )}
-                <span className="col-title">
-                  <span className="song-title">
-                    <span className="title-text">
-                      {identity.title || song.title}
+                  <span className="col-title">
+                    <span className="song-title">
+                      <span className="title-text">
+                        {identity.title || song.title}
+                      </span>
+                      {isExplicit(song) && (
+                        <ExplicitBadge className="explicit-badge--sm" />
+                      )}
                     </span>
-                    {isExplicit(song) && (
-                      <ExplicitBadge className="explicit-badge--sm" />
-                    )}
+                    <span className="song-artist">
+                      {song.artistId ? (
+                        <span
+                          className="linkish"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            if (server) void loadArtist(server, song.artistId!)
+                          }}
+                          onKeyDown={() => {}}
+                          role="link"
+                          tabIndex={-1}
+                        >
+                          {identity.artist || song.artist || 'Unknown artist'}
+                        </span>
+                      ) : (
+                        identity.artist || song.artist || 'Unknown artist'
+                      )}
+                    </span>
                   </span>
-                  <span className="song-artist">
-                    {song.artistId ? (
-                      <span
-                        className="linkish"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          if (server) void loadArtist(server, song.artistId!)
-                        }}
-                        onKeyDown={() => {}}
-                        role="link"
-                        tabIndex={-1}
-                      >
-                        {identity.artist || song.artist || 'Unknown artist'}
-                      </span>
-                    ) : (
-                      identity.artist || song.artist || 'Unknown artist'
-                    )}
-                  </span>
-                </span>
-                {showAlbum && (
-                  <span className="col-album">
-                    {song.albumId ? (
-                      <span
-                        className="linkish"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          if (server) void loadAlbum(server, song.albumId!)
-                        }}
-                        role="link"
-                        tabIndex={-1}
-                      >
-                        {identity.album || song.album}
-                      </span>
-                    ) : (
-                      identity.album || song.album
-                    )}
-                  </span>
-                )}
-                <span className="col-dur">{formatDuration(song.duration)}</span>
-                {hasActions && <span className="col-actions" />}
-              </button>
-              <div className="song-row-actions">
-                {allowLike && (
+                  {showAlbum && (
+                    <span className="col-album">
+                      {song.albumId ? (
+                        <span
+                          className="linkish"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            if (server) void loadAlbum(server, song.albumId!)
+                          }}
+                          role="link"
+                          tabIndex={-1}
+                        >
+                          {identity.album || song.album}
+                        </span>
+                      ) : (
+                        identity.album || song.album
+                      )}
+                    </span>
+                  )}
+                  <span className="col-dur">{formatDuration(song.duration)}</span>
+                  {hasActions && <span className="col-actions" />}
+                </button>
+                <div className="song-row-actions">
+                  {allowLike && (
+                    <button
+                      type="button"
+                      className={`icon-btn song-like-btn ${liked ? 'liked' : ''}`}
+                      title={liked ? 'Unlike' : 'Like'}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        if (!server) return
+                        void toggleLike(server, song).catch(() => {})
+                      }}
+                    >
+                      <IconHeart size={16} filled={liked} />
+                    </button>
+                  )}
                   <button
                     type="button"
-                    className={`icon-btn song-like-btn ${liked ? 'liked' : ''}`}
-                    title={liked ? 'Unlike' : 'Like'}
+                    className="icon-btn"
+                    title="Play next"
                     onClick={(e) => {
                       e.stopPropagation()
-                      if (!server) return
-                      void toggleLike(server, song).catch(() => {})
+                      playNext(song)
                     }}
                   >
-                    <IconHeart size={16} filled={liked} />
+                    <IconPlay size={14} />
                   </button>
-                )}
-                <button
-                  type="button"
-                  className="icon-btn"
-                  title="Play next"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    playNext(song)
-                  }}
-                >
-                  <IconPlay size={14} />
-                </button>
-                {allowAddToPlaylist && (
+                  {allowAddToPlaylist && (
+                    <button
+                      type="button"
+                      className="icon-btn song-add-btn-inline"
+                      title="Add to playlist"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setAddSong(song)
+                      }}
+                    >
+                      <IconPlusCircle size={16} />
+                    </button>
+                  )}
                   <button
                     type="button"
-                    className="icon-btn song-add-btn-inline"
-                    title="Add to playlist"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      setAddSong(song)
-                    }}
+                    className="icon-btn"
+                    title="More"
+                    onClick={(e) => openMenu(e, song)}
                   >
-                    <IconPlusCircle size={16} />
+                    <IconMore size={16} />
                   </button>
-                )}
-                <button
-                  type="button"
-                  className="icon-btn"
-                  title="More"
-                  onClick={(e) => openMenu(e, song)}
-                >
-                  <IconMore size={16} />
-                </button>
+                </div>
               </div>
-            </div>
-          )
-        })}
+            )
+          })
+        )}
       </div>
 
       {addSong && (
@@ -262,7 +377,7 @@ export function SongTable({
       {menu && (
         <SongContextMenu
           song={menu.song}
-          songsContext={songs}
+          songsContext={processedSongs}
           x={menu.x}
           y={menu.y}
           onClose={() => setMenu(null)}

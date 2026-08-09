@@ -15,6 +15,8 @@ import { ExplicitBadge } from './ExplicitBadge'
 import { isExplicit } from '../lib/explicit'
 import { formatTime } from '../lib/format'
 import { prefetchLyrics } from '../lib/lyrics'
+import { audioEngine } from '../lib/audio-engine'
+import { EqualizerModal } from './EqualizerModal'
 import {
   getClockTime,
   publishClock,
@@ -40,6 +42,7 @@ import {
   IconMusic,
   IconHeart,
   IconRadio,
+  IconEqualizer,
 } from './Icons'
 import { QueuePanel } from './QueuePanel'
 import { NowPlaying } from './NowPlaying'
@@ -110,8 +113,10 @@ export function PlayerBar() {
   const savedPosRef = useRef(0)
   const mediaHandlersBoundRef = useRef(false)
   const [uiDuration, setUiDuration] = useState(0)
+  const [eqOpen, setEqOpen] = useState(false)
   const streamQuality = usePrefsStore((s) => s.streamQuality)
   const keepAwake = usePrefsStore((s) => s.keepAwake)
+  const eqEnabled = usePrefsStore((s) => s.eqEnabled)
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null)
 
   const queue = usePlayerStore((s) => s.queue)
@@ -905,6 +910,7 @@ export function PlayerBar() {
         ref={audioRef}
         preload="auto"
         playsInline
+        onPlay={(e) => audioEngine.attach(e.currentTarget)}
         onDurationChange={(e) => {
           const d = e.currentTarget.duration
           if (Number.isFinite(d) && d > 0) {
@@ -913,6 +919,7 @@ export function PlayerBar() {
           }
         }}
         onLoadedMetadata={(e) => {
+          audioEngine.attach(e.currentTarget)
           const d = e.currentTarget.duration
           if (Number.isFinite(d) && d > 0) {
             setUiDuration(d)
@@ -926,6 +933,7 @@ export function PlayerBar() {
         }}
       />
 
+      {eqOpen && <EqualizerModal onClose={() => setEqOpen(false)} />}
       {queueOpen && <QueuePanel onClose={() => setQueueOpen(false)} />}
       {nowPlayingOpen && song && (
         <NowPlaying
@@ -1109,6 +1117,15 @@ export function PlayerBar() {
             }}
           >
             <IconRadio size={18} />
+          </button>
+          <button
+            type="button"
+            className={`icon-btn touch-44 ${eqEnabled ? 'active' : ''}`}
+            onClick={() => setEqOpen(true)}
+            title="Audio Equalizer"
+            aria-label="Equalizer"
+          >
+            <IconEqualizer size={18} />
           </button>
           <button
             type="button"

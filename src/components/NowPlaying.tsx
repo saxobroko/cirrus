@@ -40,6 +40,7 @@ import { CoverArt } from './CoverArt'
 import { ExplicitBadge } from './ExplicitBadge'
 import { PlaylistEditor } from './PlaylistEditor'
 import { BottomSheet } from './BottomSheet'
+import { AudioVisualizer } from './AudioVisualizer'
 import { useIsMobile } from '../lib/use-media-query'
 import { formatTime, formatDuration } from '../lib/format'
 import {
@@ -64,6 +65,7 @@ import {
   IconList,
   IconMoon,
   IconMusic,
+  IconVisualizer,
 } from './Icons'
 
 interface NowPlayingProps {
@@ -88,12 +90,12 @@ interface NowPlayingProps {
  */
 
 /** Index of the lyric line that should be lit right now, or -1. */
-function useActiveLyricIndex(lines: LyricLine[], synced: boolean): number {
+function useActiveLyricIndex(lines: LyricLine[], synced: boolean, offset = 0): number {
   const time = usePlaybackTime()
   return useMemo(() => {
     if (!synced) return -1
-    // Small lead-in so a line lights up just as it is sung, not after
-    const t = Math.max(0, time - 0.08)
+    // Small lead-in + manual lyric offset
+    const t = Math.max(0, time - 0.08 + offset)
     let idx = -1
     for (let i = 0; i < lines.length; i++) {
       const start = lines[i].start
@@ -103,7 +105,7 @@ function useActiveLyricIndex(lines: LyricLine[], synced: boolean): number {
       idx = i
     }
     return idx
-  }, [lines, synced, time])
+  }, [lines, synced, time, offset])
 }
 
 
@@ -160,6 +162,7 @@ function formatDate(iso?: string | number): string {
 const LyricsScroller = memo(function LyricsScroller({
   lines,
   synced,
+  offset = 0,
   follow,
   onReleaseFollow,
   onSeekLine,
@@ -167,12 +170,13 @@ const LyricsScroller = memo(function LyricsScroller({
 }: {
   lines: LyricLine[]
   synced: boolean
+  offset?: number
   follow: boolean
   onReleaseFollow: () => void
   onSeekLine: (line: LyricLine) => void
   onCopyLine: (line: LyricLine) => void
 }) {
-  const activeIndex = useActiveLyricIndex(lines, synced)
+  const activeIndex = useActiveLyricIndex(lines, synced, offset)
   const activeRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const lastAutoScrollIndexRef = useRef(-1)
@@ -268,13 +272,15 @@ const LyricsScroller = memo(function LyricsScroller({
 const FocusLyricsList = memo(function FocusLyricsList({
   lines,
   synced,
+  offset = 0,
   onSeekLine,
 }: {
   lines: LyricLine[]
   synced: boolean
+  offset?: number
   onSeekLine: (line: LyricLine) => void
 }) {
-  const activeIndex = useActiveLyricIndex(lines, synced)
+  const activeIndex = useActiveLyricIndex(lines, synced, offset)
   const activeRef = useRef<HTMLDivElement>(null)
   const lastIndexRef = useRef(-1)
 
@@ -458,6 +464,10 @@ export function NowPlaying({
   const setStreamQuality = usePrefsStore((s) => s.setStreamQuality)
   const softCrossfade = usePrefsStore((s) => s.softCrossfade)
   const setSoftCrossfade = usePrefsStore((s) => s.setSoftCrossfade)
+  const lyricOffset = usePrefsStore((s) => s.lyricOffset)
+  const setLyricOffset = usePrefsStore((s) => s.setLyricOffset)
+  const visualizerMode = usePrefsStore((s) => s.visualizerMode)
+  const setVisualizerMode = usePrefsStore((s) => s.setVisualizerMode)
 
   const likedIds = useLikedStore((s) => s.ids)
   const isLiked = useLikedStore((s) => s.isLiked)
@@ -849,6 +859,7 @@ export function NowPlaying({
           className="np-backdrop-img"
           alt=""
         />
+        <AudioVisualizer isPlaying={isPlaying} mode={visualizerMode} className="np-visualizer-canvas" />
         <div className="np-backdrop-veil" />
         {isPlaying && <div className="np-pulse" aria-hidden />}
       </div>
@@ -982,6 +993,19 @@ export function NowPlaying({
                   Art · {coverSource === 'itunes' ? 'Apple Music' : 'Deezer'}
                 </span>
               )}
+              <button
+                type="button"
+                className={`icon-btn touch-44 ${visualizerMode !== 'none' ? 'active' : ''}`}
+                onClick={() => {
+                  const modes: ('none' | 'bars' | 'wave' | 'aura')[] = ['bars', 'wave', 'aura', 'none']
+                  const nextMode = modes[(modes.indexOf(visualizerMode) + 1) % modes.length]
+                  setVisualizerMode(nextMode)
+                }}
+                title={`Visualizer mode: ${visualizerMode}`}
+                aria-label="Visualizer mode"
+              >
+                <IconVisualizer size={18} />
+              </button>
             </div>
             {/* Mobile: tiny quality pill opens More sheet */}
             <button
@@ -1167,13 +1191,34 @@ export function NowPlaying({
                     </h3>
                     <div className="lyrics-head-actions">
                       {synced && lines.length > 0 && (
-                        <button
-                          type="button"
-                          className={`lyrics-follow-chip ${followLyrics ? 'on' : ''}`}
-                          onClick={() => setFollowLyrics((v) => !v)}
-                        >
-                          {followLyrics ? 'Following' : 'Follow'}
-                        </button>
+                        <>
+                          <div className="lyric-offset-stepper" title="Lyric sync timing adjustment">
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-xs"
+                              onClick={() => setLyricOffset(Number((lyricOffset - 0.2).toFixed(1)))}
+                            >
+                              -0.2s
+                            </button>
+                            <span className="lyric-offset-val">
+                              {lyricOffset > 0 ? `+${lyricOffset.toFixed(1)}s` : `${lyricOffset.toFixed(1)}s`}
+                            </span>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-xs"
+                              onClick={() => setLyricOffset(Number((lyricOffset + 0.2).toFixed(1)))}
+                            >
+                              +0.2s
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            className={`lyrics-follow-chip ${followLyrics ? 'on' : ''}`}
+                            onClick={() => setFollowLyrics((v) => !v)}
+                          >
+                            {followLyrics ? 'Following' : 'Follow'}
+                          </button>
+                        </>
                       )}
                       <button
                         type="button"
@@ -1198,6 +1243,7 @@ export function NowPlaying({
                   <LyricsScroller
                     lines={lines}
                     synced={synced}
+                    offset={lyricOffset}
                     follow={followLyrics}
                     onReleaseFollow={releaseFollow}
                     onSeekLine={seekToLine}
@@ -2125,6 +2171,7 @@ export function NowPlaying({
             <FocusLyricsList
               lines={lines}
               synced={synced}
+              offset={lyricOffset}
               onSeekLine={seekToLine}
             />
           </div>
