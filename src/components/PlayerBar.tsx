@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useRef,
@@ -10,8 +11,16 @@ import { consumeRestoredTime, usePlayerStore } from '../stores/player'
 import { useEnrichmentStore } from '../stores/enrichment'
 import { prefetchStream, preloadTrackAudio, streamUrl } from '../api/subsonic'
 import { CoverArt } from './CoverArt'
+import { ExplicitBadge } from './ExplicitBadge'
+import { isExplicit } from '../lib/explicit'
 import { formatTime } from '../lib/format'
 import { prefetchLyrics } from '../lib/lyrics'
+import {
+  getClockTime,
+  publishClock,
+  startClock,
+  usePlaybackTime,
+} from '../lib/playback-clock'
 import {
   bufferedAhead,
   waitForPlaybackReady,
@@ -36,6 +45,52 @@ import { QueuePanel } from './QueuePanel'
 import { NowPlaying } from './NowPlaying'
 
 /**
+ * Progress row. Split out of PlayerBar and subscribed to the clock directly
+ * so a position tick repaints two labels and a slider instead of the whole
+ * player (which owns the now-playing panel and the queue dock).
+ */
+const PlayerSeekBar = memo(function PlayerSeekBar({
+  fallbackDuration,
+  disabled,
+  onScrub,
+  onScrubStart,
+  onScrubEnd,
+}: {
+  fallbackDuration: number
+  disabled: boolean
+  onScrub: (t: number) => void
+  onScrubStart: () => void
+  onScrubEnd: () => void
+}) {
+  const time = usePlaybackTime()
+  const max = fallbackDuration > 0 ? fallbackDuration : Math.max(time, 1)
+  const value = Number.isFinite(time) ? Math.min(time, max) : 0
+  const progress = max > 0 ? (value / max) * 100 : 0
+
+  return (
+    <div className="player-progress">
+      <span className="time">{formatTime(time)}</span>
+      <input
+        type="range"
+        min={0}
+        max={max}
+        step={0.1}
+        value={value}
+        disabled={disabled}
+        onPointerDown={onScrubStart}
+        onPointerUp={onScrubEnd}
+        onPointerCancel={onScrubEnd}
+        onChange={(e) => onScrub(Number(e.target.value))}
+        onInput={(e) => onScrub(Number((e.target as HTMLInputElement).value))}
+        style={{ '--progress': `${progress}%` } as CSSProperties}
+        aria-label="Seek"
+      />
+      <span className="time">{formatTime(fallbackDuration)}</span>
+    </div>
+  )
+})
+
+/**
  * Single <audio> element; src only changes when songId changes.
  * Mid-stream disconnects resume instead of skipping/restarting.
  */
@@ -54,7 +109,6 @@ export function PlayerBar() {
   /** Last known good position — restored if iOS resets currentTime on lock-screen play */
   const savedPosRef = useRef(0)
   const mediaHandlersBoundRef = useRef(false)
-  const [uiTime, setUiTime] = useState(0)
   const [uiDuration, setUiDuration] = useState(0)
   const streamQuality = usePrefsStore((s) => s.streamQuality)
   const keepAwake = usePrefsStore((s) => s.keepAwake)
@@ -100,6 +154,12 @@ export function PlayerBar() {
   const songLiked = song
     ? Boolean(likedIds[song.id]) || Boolean(song.starred)
     : false
+  // Falls back to the enrichment match for libraries with no explicitStatus tag
+  const enrichedCover = useEnrichmentStore((s) =>
+    songId ? s.cache[songId]?.cover : undefined,
+  )
+  const songExplicit =
+    isExplicit(song) || enrichedCover?.explicit === true
 
   const streamOpts = useCallback(() => {
     const maxBitRate = streamMaxBitRate(streamQuality)
@@ -230,31 +290,53 @@ export function PlayerBar() {
     [],
   )
 
-  // UI clock from element — throttled to ~5Hz. The old loop called
-  // setUiTime with a fresh float every animation frame, re-rendering the
-  // whole player bar at 60fps for the lifetime of the app.
-  const lastUiTimeRef = useRef(-1)
+  // Position clock. Runs on a fixed interval rather than requestAnimationFrame:
+  // rAF is tied to the compositor, so under render pressure the clock slowed
+  // down with the frame rate and the lyric highlight fell behind the audio.
+  // Publishing to the external clock store re-renders only the leaves that
+  // display time — see lib/playback-clock.
+  const lastPositionPushRef = useRef(0)
+  const knownDurationRef = useRef(0)
   useEffect(() => {
-    let raf = 0
-    const tick = () => {
+    return startClock(() => {
       const audio = audioRef.current
-      if (audio && !draggingRef.current) {
-        const t = audio.currentTime || 0
-        const d = Number.isFinite(audio.duration) ? audio.duration : 0
-        if (Math.abs(t - lastUiTimeRef.current) >= 0.2) {
-          lastUiTimeRef.current = t
-          setUiTime(t)
-        }
-        if (d > 0) setUiDuration(d)
-        const storeT = usePlayerStore.getState().currentTime
-        if (Math.abs(t - storeT) >= 0.75) {
-          setCurrentTime(t)
+      if (!audio || draggingRef.current) return null
+      const t = audio.currentTime || 0
+      const d = Number.isFinite(audio.duration) ? audio.duration : 0
+
+      if (t > 0.5) savedPosRef.current = t
+      if (d > 0 && d !== knownDurationRef.current) {
+        knownDurationRef.current = d
+        setUiDuration(d)
+      }
+
+      // The zustand store only needs a coarse position (session restore,
+      // A/B checks); keep it off the hot path.
+      const storeT = usePlayerStore.getState().currentTime
+      if (Math.abs(t - storeT) >= 0.75) setCurrentTime(t)
+
+      // Lock-screen scrubber, at most once a second
+      const now = Date.now()
+      if (d > 0 && now - lastPositionPushRef.current > 1000) {
+        lastPositionPushRef.current = now
+        if (
+          'mediaSession' in navigator &&
+          'setPositionState' in navigator.mediaSession
+        ) {
+          try {
+            navigator.mediaSession.setPositionState({
+              duration: d,
+              playbackRate: audio.playbackRate || 1,
+              position: Math.max(0, Math.min(t, d)),
+            })
+          } catch {
+            /* ignore invalid state */
+          }
         }
       }
-      raf = requestAnimationFrame(tick)
-    }
-    raf = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(raf)
+
+      return t
+    })
   }, [setCurrentTime])
 
   // Load track ONLY when song id changes (never on play/pause)
@@ -271,7 +353,9 @@ export function PlayerBar() {
       audio.removeAttribute('src')
       audio.load()
       intentionalPauseRef.current = false
-      setUiTime(0)
+      publishClock(0)
+      knownDurationRef.current = 0
+      setUiDuration(0)
       savedPosRef.current = 0
       return
     }
@@ -310,7 +394,7 @@ export function PlayerBar() {
     const resumeAt = consumeRestoredTime(songId)
     if (resumeAt && resumeAt > 3) {
       savedPosRef.current = resumeAt
-      setUiTime(resumeAt)
+      publishClock(resumeAt)
       setCurrentTime(resumeAt)
       audio.addEventListener(
         'loadedmetadata',
@@ -324,7 +408,7 @@ export function PlayerBar() {
         { once: true },
       )
     } else {
-      setUiTime(0)
+      publishClock(0)
       setCurrentTime(0)
     }
 
@@ -377,7 +461,7 @@ export function PlayerBar() {
     } catch {
       /* ignore */
     }
-    setUiTime(0)
+    publishClock(0)
     setCurrentTime(0)
     if (usePlayerStore.getState().isPlaying) {
       void safePlay(audio, playGenerationRef.current)
@@ -412,11 +496,6 @@ export function PlayerBar() {
     audio.setAttribute('x-webkit-airplay', 'allow')
   }, [volume, muted])
 
-  // Track position continuously for lock-screen restore
-  useEffect(() => {
-    if (uiTime > 0.5) savedPosRef.current = uiTime
-  }, [uiTime])
-
   // Global keyboard bridge: arrow seek + queue toggle come from App shortcuts
   useEffect(() => {
     const onSeekBy = (e: Event) => {
@@ -431,7 +510,7 @@ export function PlayerBar() {
         /* ignore */
       }
       savedPosRef.current = t
-      setUiTime(t)
+      publishClock(t)
       setCurrentTime(t)
     }
     const onToggleQueue = () => toggleQueueOpen()
@@ -448,14 +527,14 @@ export function PlayerBar() {
   useEffect(() => {
     const root = document.documentElement
     if (!songId) {
-      root.style.setProperty('--tint-rot', '0deg')
+      root.style.setProperty('--tint-h', '0')
       return
     }
     let h = 0
     for (let i = 0; i < songId.length; i++) {
       h = (h * 31 + songId.charCodeAt(i)) >>> 0
     }
-    root.style.setProperty('--tint-rot', `${h % 360}deg`)
+    root.style.setProperty('--tint-h', String(h % 360))
   }, [songId])
 
   // Optional Wake Lock while playing
@@ -636,7 +715,7 @@ export function PlayerBar() {
           a.currentTime = details.seekTime
           savedPosRef.current = details.seekTime
           setCurrentTime(details.seekTime)
-          setUiTime(details.seekTime)
+          publishClock(details.seekTime)
         })
       } catch {
         /* older browsers */
@@ -715,7 +794,7 @@ export function PlayerBar() {
     const audio = audioRef.current
     const expected =
       (song?.duration && song.duration > 0 ? song.duration : uiDuration) || 0
-    const pos = audio?.currentTime ?? uiTime
+    const pos = audio?.currentTime ?? getClockTime()
 
     // Early "ended" (proxy drop / network) — resume instead of restarting queue
     if (expected > 20 && pos > 2 && pos < expected * 0.88) {
@@ -730,7 +809,7 @@ export function PlayerBar() {
       } catch {
         /* ignore */
       }
-      setUiTime(0)
+      publishClock(0)
       setCurrentTime(0)
       setPlaying(true)
       void safePlay(audio, playGenerationRef.current)
@@ -756,36 +835,69 @@ export function PlayerBar() {
   }
 
   const displayDuration = uiDuration || song?.duration || 0
-  const progress = displayDuration > 0 ? (uiTime / displayDuration) * 100 : 0
 
-  // Publish playback position for lock-screen scrubber
-  useEffect(() => {
-    if (!('mediaSession' in navigator) || !('setPositionState' in navigator.mediaSession))
-      return
-    if (!displayDuration || !Number.isFinite(displayDuration) || displayDuration <= 0) return
-    try {
-      navigator.mediaSession.setPositionState({
-        duration: displayDuration,
-        playbackRate: 1,
-        position: Math.max(0, Math.min(uiTime, displayDuration)),
-      })
-    } catch {
-      /* ignore invalid state */
-    }
-  }, [uiTime, displayDuration, isPlaying])
+  // NOTE: mediaSession.setPositionState is pushed from the clock tick rather
+  // than an effect keyed on position — as an effect it re-ran on every tick.
 
-  const scrub = (t: number) => {
-    const audio = audioRef.current
-    if (!audio) return
-    const clamped = Math.max(0, Math.min(t, displayDuration || t))
-    try {
-      audio.currentTime = clamped
-    } catch {
-      /* ignore */
-    }
-    setUiTime(clamped)
-    setCurrentTime(clamped)
-  }
+  const scrub = useCallback(
+    (t: number, opts?: { dragging?: boolean }) => {
+      const audio = audioRef.current
+      if (!audio) return
+      // Prefer live element duration; fall back to song metadata
+      const mediaDur = Number.isFinite(audio.duration) && audio.duration > 0
+        ? audio.duration
+        : 0
+      const max =
+        mediaDur ||
+        displayDuration ||
+        (song?.duration && song.duration > 0 ? song.duration : 0) ||
+        t
+      const clamped = Math.max(0, Math.min(Number(t) || 0, max > 0 ? max : Number(t) || 0))
+      if (opts?.dragging) draggingRef.current = true
+      try {
+        // FastSeek when available (snappier on long files)
+        const anyAudio = audio as HTMLMediaElement & {
+          fastSeek?: (time: number) => void
+        }
+        if (typeof anyAudio.fastSeek === 'function') {
+          anyAudio.fastSeek(clamped)
+        } else {
+          audio.currentTime = clamped
+        }
+      } catch {
+        try {
+          audio.currentTime = clamped
+        } catch {
+          /* ignore */
+        }
+      }
+      savedPosRef.current = clamped
+      publishClock(clamped)
+      setCurrentTime(clamped)
+      // If paused mid-buffer after seek, nudge play when user intends playing
+      if (
+        usePlayerStore.getState().isPlaying &&
+        audio.paused &&
+        !audio.ended
+      ) {
+        void audio.play().catch(() => {})
+      }
+    },
+    [displayDuration, song?.duration, setCurrentTime],
+  )
+
+  const startScrub = useCallback(() => {
+    draggingRef.current = true
+  }, [])
+
+  const endScrub = useCallback(() => {
+    draggingRef.current = false
+  }, [])
+
+  const scrubDragging = useCallback(
+    (t: number) => scrub(t, { dragging: true }),
+    [scrub],
+  )
 
   return (
     <>
@@ -819,15 +931,24 @@ export function PlayerBar() {
         <NowPlaying
           song={song}
           isPlaying={isPlaying}
-          currentTime={uiTime}
-          duration={displayDuration}
+          duration={
+            displayDuration > 0
+              ? displayDuration
+              : song.duration && song.duration > 0
+                ? song.duration
+                : 0
+          }
           onClose={() => setNowPlayingOpen(false)}
           onTogglePlay={togglePlay}
-          onSeek={scrub}
+          onSeek={(t) => scrub(t)}
+          onSeekStart={() => {
+            draggingRef.current = true
+          }}
+          onSeekEnd={endScrub}
         />
       )}
 
-      <footer className="player-bar">
+      <footer className={`player-bar ${song ? 'has-track' : ''}`}>
         <div className="player-track">
           {song ? (
             <button
@@ -852,7 +973,12 @@ export function PlayerBar() {
                       <i />
                     </span>
                   )}
-                  <span className="player-title-text">{song.title}</span>
+                  <span className="player-title-text">
+                    {song.title}
+                    {songExplicit && (
+                      <ExplicitBadge className="explicit-badge--sm" />
+                    )}
+                  </span>
                 </div>
                 <div className="player-artist">{song.artist}</div>
               </div>
@@ -868,11 +994,35 @@ export function PlayerBar() {
           )}
         </div>
 
-        <div className="player-controls">
+        {/* Mobile mini-player transport — play/pause + skip only */}
+        <div className="player-mini-transport mobile-only">
+          <button
+            type="button"
+            className="icon-btn touch-44 play-btn"
+            onClick={togglePlay}
+            disabled={!song}
+            title={isPlaying ? 'Pause' : 'Play'}
+            aria-label={isPlaying ? 'Pause' : 'Play'}
+          >
+            {isPlaying ? <IconPause size={22} /> : <IconPlay size={22} />}
+          </button>
+          <button
+            type="button"
+            className="icon-btn touch-44"
+            onClick={next}
+            disabled={!song}
+            title="Next"
+            aria-label="Next track"
+          >
+            <IconSkipForward size={20} />
+          </button>
+        </div>
+
+        <div className="player-controls desktop-only">
           <div className="player-buttons">
             <button
               type="button"
-              className={`icon-btn player-btn-secondary ${shuffle ? 'active' : ''}`}
+              className={`icon-btn player-btn-secondary touch-44 ${shuffle ? 'active' : ''}`}
               onClick={toggleShuffle}
               title="Shuffle"
             >
@@ -880,7 +1030,7 @@ export function PlayerBar() {
             </button>
             <button
               type="button"
-              className="icon-btn player-btn-secondary"
+              className="icon-btn player-btn-secondary touch-44"
               onClick={prev}
               title="Previous"
             >
@@ -888,7 +1038,7 @@ export function PlayerBar() {
             </button>
             <button
               type="button"
-              className="icon-btn play-btn"
+              className="icon-btn play-btn touch-44"
               onClick={togglePlay}
               disabled={!song}
               title={isPlaying ? 'Pause' : 'Play'}
@@ -897,7 +1047,7 @@ export function PlayerBar() {
             </button>
             <button
               type="button"
-              className="icon-btn player-btn-secondary"
+              className="icon-btn player-btn-secondary touch-44"
               onClick={next}
               title="Next"
             >
@@ -905,7 +1055,7 @@ export function PlayerBar() {
             </button>
             <button
               type="button"
-              className={`icon-btn player-btn-secondary ${repeat !== 'off' ? 'active' : ''}`}
+              className={`icon-btn player-btn-secondary touch-44 ${repeat !== 'off' ? 'active' : ''}`}
               onClick={cycleRepeat}
               title={
                 repeat === 'all'
@@ -919,33 +1069,20 @@ export function PlayerBar() {
               {repeat === 'one' && <span className="repeat-one">1</span>}
             </button>
           </div>
-          <div className="player-progress">
-            <span className="time">{formatTime(uiTime)}</span>
-            <input
-              type="range"
-              min={0}
-              max={displayDuration || 0}
-              step={0.1}
-              value={Number.isFinite(uiTime) ? uiTime : 0}
-              disabled={!song}
-              onPointerDown={() => {
-                draggingRef.current = true
-              }}
-              onPointerUp={() => {
-                draggingRef.current = false
-              }}
-              onChange={(e) => scrub(Number(e.target.value))}
-              style={{ '--progress': `${progress}%` } as CSSProperties}
-            />
-            <span className="time">{formatTime(displayDuration)}</span>
-          </div>
+          <PlayerSeekBar
+            fallbackDuration={displayDuration}
+            disabled={!song}
+            onScrub={scrubDragging}
+            onScrubStart={startScrub}
+            onScrubEnd={endScrub}
+          />
         </div>
 
-        <div className="player-extra">
+        <div className="player-extra desktop-only">
           {song && (
             <button
               type="button"
-              className={`icon-btn ${songLiked ? 'liked' : ''}`}
+              className={`icon-btn touch-44 ${songLiked ? 'liked' : ''}`}
               title={songLiked ? 'Unlike' : 'Like'}
               onClick={() => {
                 if (!server) return
@@ -957,7 +1094,7 @@ export function PlayerBar() {
           )}
           <button
             type="button"
-            className={`icon-btn ${autoplay ? 'active' : ''}`}
+            className={`icon-btn touch-44 ${autoplay ? 'active' : ''}`}
             title={
               autoplay
                 ? autoplayFilling
@@ -975,7 +1112,7 @@ export function PlayerBar() {
           </button>
           <button
             type="button"
-            className={`icon-btn ${queueOpen ? 'active' : ''}`}
+            className={`icon-btn touch-44 ${queueOpen ? 'active' : ''}`}
             onClick={() => toggleQueueOpen()}
             title="Queue"
             aria-label={queueOpen ? 'Close queue' : 'Open queue'}
@@ -983,7 +1120,7 @@ export function PlayerBar() {
           >
             <IconQueue size={18} />
           </button>
-          <button type="button" className="icon-btn" onClick={toggleMute} title="Mute">
+          <button type="button" className="icon-btn touch-44" onClick={toggleMute} title="Mute">
             {muted || volume === 0 ? (
               <IconVolumeMute size={18} />
             ) : (

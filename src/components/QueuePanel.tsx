@@ -13,6 +13,8 @@ import {
 import { useToastStore } from '../stores/toast'
 import { useLibraryStore } from '../stores/library'
 import { CoverArt } from './CoverArt'
+import { ExplicitBadge } from './ExplicitBadge'
+import { isExplicit } from '../lib/explicit'
 import { EmptyState } from './EmptyState'
 import { formatDuration } from '../lib/format'
 import {
@@ -103,7 +105,10 @@ function QueueRow({
           className="queue-cover"
         />
         <div className="queue-item-meta">
-          <div className="queue-title">{song.title}</div>
+          <div className="queue-title">
+            <span className="title-text">{song.title}</span>
+            {isExplicit(song) && <ExplicitBadge className="explicit-badge--sm" />}
+          </div>
           <div className="queue-sub">{song.artist}</div>
         </div>
         <span className="queue-dur">{formatDuration(song.duration)}</span>

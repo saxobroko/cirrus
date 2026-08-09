@@ -15,6 +15,8 @@ import {
   goToPlaylist,
 } from '../lib/media-actions'
 import { CoverArt } from './CoverArt'
+import { ExplicitBadge } from './ExplicitBadge'
+import { isExplicit } from '../lib/explicit'
 import { SongTable } from './SongTable'
 import { AlbumGrid } from './AlbumGrid'
 import { SongRail } from './HorizontalRail'
@@ -368,6 +370,9 @@ export function SearchView({
                       <div>
                         <div className="search-hit-title">
                           {highlightMatch(song.title, q)}
+                          {isExplicit(song) && (
+                            <ExplicitBadge className="explicit-badge--sm" />
+                          )}
                         </div>
                         <div className="search-hit-sub">
                           {highlightMatch(

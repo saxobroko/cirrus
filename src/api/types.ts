@@ -64,6 +64,11 @@ export interface Song {
   type?: string
   isDir?: boolean
   isVideo?: boolean
+  /**
+   * OpenSubsonic explicitStatus: "explicit" | "clean" | "unknown"
+   * Not all servers send this — client also heuristics title/path.
+   */
+  explicitStatus?: string
 }
 
 export interface Playlist {

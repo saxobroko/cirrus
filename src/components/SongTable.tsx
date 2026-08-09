@@ -15,6 +15,8 @@ import {
 import { PlaylistEditor } from './PlaylistEditor'
 import { SongContextMenu } from './SongContextMenu'
 import { CoverArt } from './CoverArt'
+import { ExplicitBadge } from './ExplicitBadge'
+import { isExplicit } from '../lib/explicit'
 
 export function SongTable({
   songs,
@@ -146,7 +148,14 @@ export function SongTable({
                   </span>
                 )}
                 <span className="col-title">
-                  <span className="song-title">{identity.title || song.title}</span>
+                  <span className="song-title">
+                    <span className="title-text">
+                      {identity.title || song.title}
+                    </span>
+                    {isExplicit(song) && (
+                      <ExplicitBadge className="explicit-badge--sm" />
+                    )}
+                  </span>
                   <span className="song-artist">
                     {song.artistId ? (
                       <span

@@ -34,6 +34,13 @@ export interface EnrichedCover {
   matchedTitle?: string
   matchedArtist?: string
   matchedAlbum?: string
+  /**
+   * Explicit flag from the matched catalogue entry, when the provider gave
+   * one. Useful because a self-hosted library scanned by an older server
+   * often has no explicitStatus tag of its own — see lib/explicit.
+   * Only trusted because the match already passed the identity gate below.
+   */
+  explicit?: boolean
 }
 
 export interface TrackEnrichment {
@@ -210,6 +217,8 @@ interface ITunesTrack {
   artworkUrl60?: string
   trackTimeMillis?: number
   kind?: string
+  /** "explicit" | "cleaned" | "notExplicit" */
+  trackExplicitness?: string
 }
 
 function itunesHiRes(url: string, size: number): string {
@@ -304,6 +313,7 @@ async function fetchItunesCover(
             matchedTitle: r.trackName,
             matchedArtist: r.artistName,
             matchedAlbum: r.collectionName,
+            explicit: r.trackExplicitness === 'explicit',
           }
         }
       }
@@ -320,6 +330,7 @@ interface DeezerTrack {
   artist?: { name?: string }
   album?: { title?: string; cover_xl?: string; cover_big?: string; cover_medium?: string }
   duration?: number
+  explicit_lyrics?: boolean
 }
 
 async function fetchDeezerCover(
@@ -370,6 +381,7 @@ async function fetchDeezerCover(
           matchedTitle: r.title,
           matchedArtist: r.artist?.name,
           matchedAlbum: r.album?.title,
+          explicit: r.explicit_lyrics === true,
         }
       }
     }
