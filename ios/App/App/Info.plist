@@ -63,5 +63,8 @@
 	</array>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>
+	<!-- Standard HTTPS / OS crypto only — skips repeated export-compliance prompts in App Store Connect -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 </dict>
 </plist>
