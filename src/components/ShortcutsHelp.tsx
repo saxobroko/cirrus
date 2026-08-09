@@ -11,6 +11,8 @@ const GROUPS: { title: string; keys: [string, string][] }[] = [
       ['R', 'Cycle repeat'],
       ['M', 'Mute'],
       ['F', 'Like current track'],
+      ['V', 'Cycle visualizer mode'],
+      ['C', 'Clear queue'],
     ],
   },
   {

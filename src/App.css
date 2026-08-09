@@ -7073,3 +7073,266 @@ html.reduce-motion .intro-splash--exit {
     transform: none;
   }
 }
+
+/* ─── Equalizer Modal & Web Audio Controls ────────────── */
+
+.eq-modal-card {
+  width: min(540px, 92vw);
+  background: var(--glass-strong);
+  backdrop-filter: blur(28px) saturate(190%);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  padding: 1.5rem;
+}
+
+.eq-top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1.5rem;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.toggle-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  cursor: pointer;
+  user-select: none;
+}
+
+.toggle-switch input {
+  display: none;
+}
+
+.toggle-slider {
+  width: 44px;
+  height: 24px;
+  background: var(--bg-hover);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  position: relative;
+  transition: background 0.25s ease, border-color 0.25s ease;
+}
+
+.toggle-slider::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  transition: transform 0.25s var(--ease-spring), background 0.25s ease;
+}
+
+.toggle-switch input:checked + .toggle-slider {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.toggle-switch input:checked + .toggle-slider::after {
+  transform: translateX(20px);
+  background: var(--accent-strong);
+  box-shadow: 0 0 10px var(--accent);
+}
+
+.toggle-label {
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+
+.eq-presets-group {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.eq-presets-label {
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+.eq-preset-select {
+  padding: 0.3rem 0.6rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-hover);
+  border: 1px solid var(--border-strong);
+  font-size: 0.85rem;
+}
+
+.eq-sliders-container {
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 0.5rem;
+  height: 220px;
+  align-items: flex-end;
+  padding: 1rem 0.5rem;
+  background: rgba(0, 0, 0, 0.25);
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  transition: opacity 0.3s ease;
+}
+
+.eq-sliders-container.disabled {
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+.eq-slider-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  height: 100%;
+  gap: 0.5rem;
+}
+
+.eq-gain-val {
+  font-size: 0.72rem;
+  font-family: var(--mono);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.eq-slider-track-wrap {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  width: 100%;
+}
+
+.eq-vertical-slider {
+  writing-mode: bt-lr;
+  -webkit-appearance: slider-vertical;
+  width: 18px;
+  height: 100%;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.eq-freq-label {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+/* ─── Audio Spectrum Visualizer ───────────────────────── */
+
+.audio-visualizer-canvas {
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.np-visualizer-canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  opacity: 0.85;
+}
+
+/* ─── Song Table Search Toolbar & Column Sorting ───────── */
+
+.song-table-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.85rem;
+  padding: 0 0.25rem;
+}
+
+.song-table-search-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  max-width: 320px;
+  flex: 1;
+}
+
+.song-table-search-box .search-icon {
+  position: absolute;
+  left: 0.75rem;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.song-table-search-input {
+  width: 100%;
+  padding: 0.45rem 2.2rem 0.45rem 2.2rem;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  border: 1px solid var(--border-strong);
+  font-size: 0.85rem;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.song-table-search-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 12px var(--accent-soft);
+}
+
+.search-clear-btn {
+  position: absolute;
+  right: 0.5rem;
+  padding: 0.2rem;
+}
+
+.filter-count-badge {
+  font-size: 0.8rem;
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  padding: 0.2rem 0.65rem;
+  border-radius: 999px;
+  font-weight: 600;
+}
+
+.col-num.sortable,
+.col-title.sortable,
+.col-album.sortable,
+.col-dur.sortable {
+  cursor: pointer;
+  user-select: none;
+  transition: color 0.15s ease;
+}
+
+.col-num.sortable:hover,
+.col-title.sortable:hover,
+.col-album.sortable:hover,
+.col-dur.sortable:hover {
+  color: var(--text);
+}
+
+.sortable.active {
+  color: var(--accent-strong) !important;
+  font-weight: 700;
+}
+
+/* ─── Lyric Offset Stepper Controls ────────────────────── */
+
+.lyric-offset-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  background: var(--bg-hover);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  padding: 0.15rem 0.5rem;
+}
+
+.lyric-offset-val {
+  font-size: 0.75rem;
+  font-family: var(--mono);
+  color: var(--accent-strong);
+  font-weight: 600;
+  min-width: 38px;
+  text-align: center;
+}
+

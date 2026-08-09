@@ -79,6 +79,14 @@ export interface PrefsState {
   lyricsFollow: LyricsFollow
   /** Gapless-style crossfade hint (client soft fade on track change) */
   softCrossfade: boolean
+  /** 10-band EQ state */
+  eqEnabled: boolean
+  eqPreset: string
+  eqGains: number[]
+  /** Lyric timing sync offset in seconds */
+  lyricOffset: number
+  /** Visualizer mode in Now Playing overlay */
+  visualizerMode: 'none' | 'bars' | 'wave' | 'aura'
   /** Display name shown on You tab (also synced to account) */
   displayName: string
   /** Record listening history locally */
@@ -107,6 +115,11 @@ export interface PrefsState {
   setShowQueueHint: (v: boolean) => void
   setLyricsFollow: (v: LyricsFollow) => void
   setSoftCrossfade: (v: boolean) => void
+  setEqEnabled: (v: boolean) => void
+  setEqPreset: (v: string) => void
+  setEqGains: (gains: number[]) => void
+  setLyricOffset: (v: number) => void
+  setVisualizerMode: (v: 'none' | 'bars' | 'wave' | 'aura') => void
   setDisplayName: (v: string) => void
   setHistoryEnabled: (v: boolean) => void
   setHistoryInfluencesDiscover: (v: boolean) => void
@@ -277,6 +290,11 @@ export const usePrefsStore = create<PrefsState>()(
       showQueueHint: true,
       lyricsFollow: 'auto',
       softCrossfade: false,
+      eqEnabled: true,
+      eqPreset: 'Flat',
+      eqGains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      lyricOffset: 0,
+      visualizerMode: 'bars',
       displayName: '',
       historyEnabled: true,
       historyInfluencesDiscover: true,
@@ -334,6 +352,11 @@ export const usePrefsStore = create<PrefsState>()(
         set({ softCrossfade })
         schedulePush()
       },
+      setEqEnabled: (eqEnabled) => set({ eqEnabled }),
+      setEqPreset: (eqPreset) => set({ eqPreset }),
+      setEqGains: (eqGains) => set({ eqGains }),
+      setLyricOffset: (lyricOffset) => set({ lyricOffset }),
+      setVisualizerMode: (visualizerMode) => set({ visualizerMode }),
       setDisplayName: (displayName) => {
         set({ displayName })
         schedulePush()
