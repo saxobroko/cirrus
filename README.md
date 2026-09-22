@@ -66,20 +66,6 @@ Open the project in Xcode, set your signing team, Run on a device.
 
 Web UI changes are **not** live in the iOS shell until you rebuild and sync (`cap:sync` / `cap:ios`). The `ios/App/App/public/` folder is generated and gitignored.
 
-#### TestFlight / App Store Connect
-
-Full step-by-step guide (sync → version bump → Archive → upload → TestFlight → App Store):
-
-**[docs/ios-app-store.md](docs/ios-app-store.md)**
-
-Short path for a new TestFlight build:
-
-1. `npm run build:web && npx cap sync ios`
-2. Bump **Build** (`CURRENT_PROJECT_VERSION`) in Xcode (or `project.pbxproj`) — required every upload
-3. Xcode → destination **Any iOS Device** → **Product → Archive**
-4. **Distribute App** → **App Store Connect** → **Upload**
-5. App Store Connect → **TestFlight** → wait for processing → assign to testers
-
 ### Install as a mobile app (PWA)
 
 Cirrus is also a PWA. You do **not** need the App Store for basic use.
