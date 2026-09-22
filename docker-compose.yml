@@ -24,5 +24,6 @@ services:
       - cirrus-data:/app/data
       # Your music folder (read-only). Example: ./music:/music:ro
       - ${CIRRUS_MUSIC_HOST_PATH:-./music}:/music:ro
+
 volumes:
   cirrus-data:
