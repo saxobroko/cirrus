@@ -3,6 +3,7 @@
  */
 import type { Album, ServerConfig, Song } from '../api/types'
 import { getAlbum, getRandomSongs, getSimilarSongs2 } from '../api/subsonic'
+import { audioEngine } from './audio-engine'
 import { useLibraryStore } from '../stores/library'
 import { useLikedStore } from '../stores/liked'
 import { usePlayerStore, type QueueSource } from '../stores/player'
@@ -18,6 +19,8 @@ export function playSongs(
   source?: { source: QueueSource; label?: string },
 ) {
   if (!songs.length) return
+  // Same user gesture that started playback — unlock iOS AudioContext early
+  audioEngine.unlockFromGesture()
   usePlayerStore.getState().playQueue(songs, startIndex, {
     source: source?.source,
     sourceLabel: source?.label,

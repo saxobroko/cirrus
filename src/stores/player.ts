@@ -3,6 +3,7 @@ import { persist } from 'zustand/middleware'
 import type { Song } from '../api/types'
 import type { ServerConfig } from '../api/types'
 import { getRandomSongs, scrobble } from '../api/subsonic'
+import { audioEngine } from '../lib/audio-engine'
 import { useHistoryStore } from './history'
 import { usePrefsStore } from './prefs'
 
@@ -101,6 +102,8 @@ interface PlayerState {
   toggleQueueOpen: () => void
   setQueueSource: (source: QueueSource, label?: string | null) => void
   setAutoplay: (on: boolean) => void
+  /** Patch fields on a song already in the queue (e.g. userRating) */
+  patchSongInQueue: (id: string, patch: Partial<Song>) => void
   /** Start unlimited random radio from the server */
   startAutoplay: (config: ServerConfig) => Promise<void>
   /** Pull more random tracks if the buffer is low */
@@ -165,6 +168,7 @@ export const usePlayerStore = create<PlayerState>()(
 
       playQueue: (songs, startIndex = 0, opts) => {
         if (!songs.length) return
+        audioEngine.unlockFromGesture()
         const { queue: curQ, queueIndex, currentTime, duration } = get()
         const nextSong = songs[startIndex]
         const sameTrack =
@@ -467,6 +471,16 @@ export const usePlayerStore = create<PlayerState>()(
       toggleQueueOpen: () => set((s) => ({ queueOpen: !s.queueOpen })),
       setQueueSource: (queueSource, queueSourceLabel = null) =>
         set({ queueSource, queueSourceLabel: queueSourceLabel ?? null }),
+
+      patchSongInQueue: (id, patch) => {
+        const { queue, originalQueue } = get()
+        const apply = (songs: Song[]) =>
+          songs.map((s) => (s.id === id ? { ...s, ...patch } : s))
+        set({
+          queue: apply(queue),
+          originalQueue: originalQueue.length ? apply(originalQueue) : originalQueue,
+        })
+      },
 
       setAutoplay: (on) => set({ autoplay: on }),
 
