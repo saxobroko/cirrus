@@ -9,13 +9,22 @@ import {
 import { useConfigStore } from '../stores/config'
 import { consumeRestoredTime, usePlayerStore } from '../stores/player'
 import { useEnrichmentStore } from '../stores/enrichment'
-import { prefetchStream, preloadTrackAudio, streamUrl } from '../api/subsonic'
+import { prefetchStream, preloadTrackAudio, streamUrl, coverArtUrl } from '../api/subsonic'
+import { buildCloudflareHeaders, shouldUseServerProxy } from '../lib/cloudflare'
+import { isLocalLibrary } from '../api/types'
 import { CoverArt } from './CoverArt'
 import { ExplicitBadge } from './ExplicitBadge'
 import { isExplicit } from '../lib/explicit'
 import { formatTime } from '../lib/format'
 import { prefetchLyrics } from '../lib/lyrics'
 import { audioEngine } from '../lib/audio-engine'
+import {
+  applyCoverPalette,
+  coverBlobToDataUrl,
+  extractCoverPalette,
+  fetchCoverBlob,
+} from '../lib/cover-theme'
+import { isNativeShell } from '../lib/api-base'
 import { EqualizerModal } from './EqualizerModal'
 import {
   getClockTime,
@@ -28,7 +37,8 @@ import {
   waitForPlaybackReady,
 } from '../lib/audio-buffer'
 import { useLikedStore } from '../stores/liked'
-import { streamMaxBitRate, usePrefsStore } from '../stores/prefs'
+import { applyAccent, usePrefsStore } from '../stores/prefs'
+import { resolveStreamOpts } from '../lib/stream-playback'
 import {
   IconPlay,
   IconPause,
@@ -117,6 +127,8 @@ export function PlayerBar() {
   const streamQuality = usePrefsStore((s) => s.streamQuality)
   const keepAwake = usePrefsStore((s) => s.keepAwake)
   const eqEnabled = usePrefsStore((s) => s.eqEnabled)
+  const dynamicTheme = usePrefsStore((s) => s.dynamicTheme)
+  const accent = usePrefsStore((s) => s.accent)
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null)
 
   const queue = usePlayerStore((s) => s.queue)
@@ -132,7 +144,12 @@ export function PlayerBar() {
   const setQueueOpen = usePlayerStore((s) => s.setQueueOpen)
   const toggleQueueOpen = usePlayerStore((s) => s.toggleQueueOpen)
 
-  const togglePlay = usePlayerStore((s) => s.togglePlay)
+  const storeTogglePlay = usePlayerStore((s) => s.togglePlay)
+  const togglePlay = useCallback(() => {
+    // Unlock AudioContext / media on the same user gesture as the tap
+    audioEngine.unlockFromGesture()
+    storeTogglePlay()
+  }, [storeTogglePlay])
   const next = usePlayerStore((s) => s.next)
   const prev = usePlayerStore((s) => s.prev)
   const setCurrentTime = usePlayerStore((s) => s.setCurrentTime)
@@ -166,13 +183,7 @@ export function PlayerBar() {
   const songExplicit =
     isExplicit(song) || enrichedCover?.explicit === true
 
-  const streamOpts = useCallback(() => {
-    const maxBitRate = streamMaxBitRate(streamQuality)
-    return {
-      maxBitRate,
-      format: (maxBitRate ? 'mp3' : 'raw') as 'mp3' | 'raw',
-    }
-  }, [streamQuality])
+  const streamOpts = useCallback(() => resolveStreamOpts(streamQuality), [streamQuality])
 
   // Keep a stable ref to the current song so effects key off songId only —
   // the song OBJECT identity changes on every queue mutation (append/refill),
@@ -527,20 +538,59 @@ export function PlayerBar() {
     }
   }, [setCurrentTime, toggleQueueOpen])
 
-  // Per-track ambient tint — deterministic hue from the song id drives the
-  // aurora background (CSS transitions the hue-rotate smoothly).
+  // Per-track ambient tint — either cover-derived (dynamic theme) or a
+  // deterministic hue from the song id for the aurora wash.
   useEffect(() => {
     const root = document.documentElement
     if (!songId) {
       root.style.setProperty('--tint-h', '0')
+      if (dynamicTheme) {
+        applyCoverPalette(null)
+        applyAccent(accent)
+      }
       return
     }
-    let h = 0
-    for (let i = 0; i < songId.length; i++) {
-      h = (h * 31 + songId.charCodeAt(i)) >>> 0
+
+    if (!dynamicTheme) {
+      applyCoverPalette(null)
+      applyAccent(accent)
+      let h = 0
+      for (let i = 0; i < songId.length; i++) {
+        h = (h * 31 + songId.charCodeAt(i)) >>> 0
+      }
+      root.style.setProperty('--tint-h', String(h % 360))
+      return
     }
-    root.style.setProperty('--tint-h', String(h % 360))
-  }, [songId])
+
+    const cfg = useConfigStore.getState().server
+    const coverId = song?.coverArt || song?.albumId
+    if (!cfg || !coverId) {
+      applyCoverPalette(null)
+      applyAccent(accent)
+      return
+    }
+
+    let cancelled = false
+    const url = coverArtUrl(cfg, coverId, 200)
+    if (!url) {
+      applyCoverPalette(null)
+      applyAccent(accent)
+      return
+    }
+    void extractCoverPalette(url).then((palette) => {
+      if (cancelled) return
+      if (palette) {
+        applyCoverPalette(palette)
+      } else {
+        applyCoverPalette(null)
+        applyAccent(accent)
+      }
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [songId, song?.coverArt, song?.albumId, dynamicTheme, accent])
 
   // Optional Wake Lock while playing
   useEffect(() => {
@@ -754,16 +804,68 @@ export function PlayerBar() {
     }
   }, [setPlaying, setCurrentTime])
 
-  // Metadata + playbackState only (no handler rebind)
+  // Media Session metadata (artwork) — only refetch when the track changes.
+  // Artwork must be a data URL on iOS: lock screen can't auth-fetch Subsonic/CF covers.
   useEffect(() => {
     if (!('mediaSession' in navigator) || !song) return
-    navigator.mediaSession.metadata = new MediaMetadata({
-      title: song.title,
-      artist: song.artist || 'Unknown artist',
-      album: song.album || '',
-    })
+    let cancelled = false
+
+    const setMeta = (artwork?: MediaMetadataInit['artwork']) => {
+      if (cancelled) return
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: song.title,
+        artist: song.artist || 'Unknown artist',
+        album: song.album || '',
+        artwork,
+      })
+    }
+
+    setMeta()
+
+    const cfg = useConfigStore.getState().server
+    const coverId = song.coverArt || song.albumId
+    const enriched = useEnrichmentStore.getState().cache[song.id]?.cover?.url
+    const remote =
+      (cfg && coverId ? coverArtUrl(cfg, coverId, 600) : null) || enriched || null
+    if (!remote) return
+
+    const cfHeaders =
+      cfg && !isLocalLibrary(cfg) && !shouldUseServerProxy(cfg.cloudflare)
+        ? buildCloudflareHeaders(cfg.cloudflare)
+        : undefined
+
+    void (async () => {
+      try {
+        if (isNativeShell()) {
+          const blob = await fetchCoverBlob(remote, cfHeaders)
+          const src = await coverBlobToDataUrl(blob)
+          if (cancelled) return
+          const type = blob.type || 'image/jpeg'
+          setMeta([
+            { src, sizes: '512x512', type },
+            { src, sizes: '256x256', type },
+          ])
+        } else {
+          setMeta([
+            { src: remote, sizes: '96x96', type: 'image/jpeg' },
+            { src: remote, sizes: '256x256', type: 'image/jpeg' },
+            { src: remote, sizes: '512x512', type: 'image/jpeg' },
+          ])
+        }
+      } catch {
+        /* keep title/artist without art */
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [song])
+
+  useEffect(() => {
+    if (!('mediaSession' in navigator)) return
     navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused'
-  }, [song, isPlaying])
+  }, [isPlaying])
 
   const recoverStream = useCallback(() => {
     const audio = audioRef.current

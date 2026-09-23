@@ -62,7 +62,7 @@ export function AlbumGrid({
           <div
             key={album.id}
             className="album-card-wrap"
-            style={{ ['--stagger' as string]: `${Math.min(i, 24) * 28}ms` }}
+            style={{ ['--stagger' as string]: `${Math.min(i, 12) * 18}ms` }}
           >
             <button
               type="button"
@@ -76,49 +76,54 @@ export function AlbumGrid({
                   size={compact ? 200 : 280}
                   alt={album.name}
                 />
+                <div
+                  className="card-actions"
+                  role="group"
+                  aria-label={`Actions for ${album.name}`}
+                >
+                  <button
+                    type="button"
+                    className="icon-btn card-action-primary"
+                    title="Play"
+                    aria-label={`Play ${album.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      if (server) void playAlbum(server, album).catch(() => {})
+                    }}
+                  >
+                    <IconPlay size={18} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="Add to queue"
+                    aria-label={`Queue ${album.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      if (server) void queueAlbum(server, album.id).catch(() => {})
+                    }}
+                  >
+                    <IconPlus size={14} />
+                  </button>
+                  {album.artistId && (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="Go to artist"
+                      aria-label={`Artist ${album.artist || ''}`}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        goToArtist(server, album.artistId)
+                      }}
+                    >
+                      <IconUsers size={14} />
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="album-card-name">{album.name}</div>
               <div className="album-card-artist">{album.artist}</div>
             </button>
-            <div
-              className="card-actions"
-              role="group"
-              aria-label={`Actions for ${album.name}`}
-            >
-              <button
-                type="button"
-                className="icon-btn card-action-primary"
-                title="Play"
-                aria-label={`Play ${album.name}`}
-                onClick={() =>
-                  server && void playAlbum(server, album).catch(() => {})
-                }
-              >
-                <IconPlay size={18} />
-              </button>
-              <button
-                type="button"
-                className="icon-btn"
-                title="Add to queue"
-                aria-label={`Queue ${album.name}`}
-                onClick={() =>
-                  server && void queueAlbum(server, album.id).catch(() => {})
-                }
-              >
-                <IconPlus size={14} />
-              </button>
-              {album.artistId && (
-                <button
-                  type="button"
-                  className="icon-btn"
-                  title="Go to artist"
-                  aria-label={`Artist ${album.artist || ''}`}
-                  onClick={() => goToArtist(server, album.artistId)}
-                >
-                  <IconUsers size={14} />
-                </button>
-              )}
-            </div>
           </div>
         ))}
       </div>

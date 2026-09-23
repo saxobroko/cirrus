@@ -1,29 +1,40 @@
 import { useLibraryStore, type ViewId } from '../stores/library'
 import { usePlayerStore } from '../stores/player'
 import {
+  DEFAULT_MOBILE_NAV,
+  usePrefsStore,
+  type MobileNavSlotId,
+} from '../stores/prefs'
+import {
   IconHome,
   IconSearch,
   IconDisc,
   IconQueue,
   IconSettings,
+  IconHeart,
+  IconUsers,
+  IconList,
+  IconClock,
+  IconGrid,
 } from './Icons'
 
-type TabId = 'home' | 'search' | 'library' | 'queue' | 'you'
+const SLOT_META: Record<
+  MobileNavSlotId,
+  { label: string; icon: typeof IconHome; view?: ViewId }
+> = {
+  home: { label: 'Home', icon: IconHome, view: 'home' },
+  search: { label: 'Search', icon: IconSearch, view: 'search' },
+  albums: { label: 'Albums', icon: IconDisc, view: 'albums' },
+  artists: { label: 'Artists', icon: IconUsers, view: 'artists' },
+  playlists: { label: 'Playlists', icon: IconList, view: 'playlists' },
+  stars: { label: 'Liked', icon: IconHeart, view: 'stars' },
+  genres: { label: 'Genres', icon: IconGrid, view: 'genres' },
+  history: { label: 'History', icon: IconClock, view: 'history' },
+  queue: { label: 'Queue', icon: IconQueue },
+  settings: { label: 'You', icon: IconSettings, view: 'settings' },
+}
 
-const tabs: {
-  id: TabId
-  label: string
-  icon: typeof IconHome
-  view?: ViewId
-}[] = [
-  { id: 'home', label: 'Home', icon: IconHome, view: 'home' },
-  { id: 'search', label: 'Search', icon: IconSearch, view: 'search' },
-  { id: 'library', label: 'Library', icon: IconDisc, view: 'albums' },
-  { id: 'queue', label: 'Queue', icon: IconQueue },
-  { id: 'you', label: 'You', icon: IconSettings, view: 'settings' },
-]
-
-function isLibraryView(view: ViewId): boolean {
+function isLibrarySubtree(view: ViewId): boolean {
   return (
     view === 'albums' ||
     view === 'artists' ||
@@ -39,14 +50,35 @@ function isLibraryView(view: ViewId): boolean {
   )
 }
 
-function isTabActive(view: ViewId, tab: TabId, queueOpen: boolean): boolean {
-  if (tab === 'queue') return queueOpen
+function isSlotActive(
+  slot: MobileNavSlotId,
+  view: ViewId,
+  queueOpen: boolean,
+): boolean {
+  if (slot === 'queue') return queueOpen
   if (queueOpen) return false
-  if (tab === 'library') return isLibraryView(view)
-  if (tab === 'home') return view === 'home'
-  if (tab === 'search') return view === 'search'
-  if (tab === 'you') return view === 'settings'
-  return false
+  const meta = SLOT_META[slot]
+  if (!meta.view) return false
+  if (slot === 'albums') {
+    return view === 'albums' || view === 'album'
+  }
+  if (slot === 'artists') {
+    return view === 'artists' || view === 'artist'
+  }
+  if (slot === 'playlists') {
+    return view === 'playlists' || view === 'playlist'
+  }
+  if (slot === 'genres') {
+    return view === 'genres' || view === 'genre'
+  }
+  if (slot === 'stars') return view === 'stars'
+  if (slot === 'history') return view === 'history'
+  if (slot === 'home') return view === 'home'
+  if (slot === 'search') return view === 'search'
+  if (slot === 'settings') return view === 'settings'
+  // Fallback: treat library-ish slots as active for their subtree
+  if (meta.view && isLibrarySubtree(view) && view === meta.view) return true
+  return view === meta.view
 }
 
 /** App-style bottom tab bar (mobile only via CSS). */
@@ -56,29 +88,32 @@ export function MobileNav() {
   const queueOpen = usePlayerStore((s) => s.queueOpen)
   const setQueueOpen = usePlayerStore((s) => s.setQueueOpen)
   const toggleQueueOpen = usePlayerStore((s) => s.toggleQueueOpen)
+  const slots = usePrefsStore((s) => s.mobileNavSlots)
+
+  const tabs = (slots?.length ? slots : DEFAULT_MOBILE_NAV).slice(0, 5)
 
   return (
     <nav className="mobile-nav" aria-label="Main">
-      {tabs.map((tab) => {
-        const Icon = tab.icon
-        const active = isTabActive(view, tab.id, queueOpen)
+      {tabs.map((slot, index) => {
+        const meta = SLOT_META[slot] ?? SLOT_META.home
+        const Icon = meta.icon
+        const active = isSlotActive(slot, view, queueOpen)
         return (
           <button
-            key={tab.id}
+            key={`${slot}-${index}`}
             type="button"
             className={`mobile-nav-item ${active ? 'active' : ''}`}
             onClick={() => {
-              if (tab.id === 'queue') {
+              if (slot === 'queue') {
                 toggleQueueOpen()
                 return
               }
-              // Leaving queue when navigating elsewhere
               if (queueOpen) setQueueOpen(false)
-              if (tab.view) navigate(tab.view)
+              if (meta.view) navigate(meta.view)
             }}
           >
             <Icon size={22} />
-            <span>{tab.label}</span>
+            <span>{meta.label}</span>
           </button>
         )
       })}

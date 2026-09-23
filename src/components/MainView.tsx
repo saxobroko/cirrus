@@ -37,18 +37,22 @@ import {
 } from '../api/subsonic'
 import {
   ACCENT_PRESETS,
+  MOBILE_NAV_OPTIONS,
   type AccentId,
   type LyricsFollow,
+  type MobileNavSlotId,
   type StartTab,
   type StreamQuality,
   usePrefsStore,
 } from '../stores/prefs'
 import { useEnrichmentStore } from '../stores/enrichment'
+import { setConnectionMode, useConnectionStore } from '../lib/connection-mode'
 import {
   changePassword,
   updateProfile,
 } from '../api/account'
 import { clearLyricsSessionCache } from '../lib/lyrics'
+import { clearTranslationCache } from '../api/translate-lyrics'
 import { AdminPanel } from './AdminPanel'
 import { ImportNavidrome } from './ImportNavidrome'
 import {
@@ -173,6 +177,8 @@ export function MainView() {
   const setEnrichmentEnabled = useEnrichmentStore((s) => s.setEnabled)
   const clearEnrichmentCache = useEnrichmentStore((s) => s.clearCache)
   const resetLocal = useConfigStore((s) => s.resetLocal)
+  const clearServer = useConfigStore((s) => s.clearServer)
+  const direct = useConnectionStore((s) => s.mode === 'direct')
   const greeting = useMemo(
     () => greetingForHour(new Date().getHours()),
     // recompute when home is focused is fine with view
@@ -283,7 +289,7 @@ export function MainView() {
     else if (listViews.has(prev) && detailViews.has(view)) dir = 'forward'
     else if (prev === 'settings' || view === 'settings') dir = 'forward'
     setPageAnim(dir)
-    const t = window.setTimeout(() => setPageAnim('none'), 320)
+    const t = window.setTimeout(() => setPageAnim('none'), 240)
     return () => window.clearTimeout(t)
   }, [view])
 
@@ -343,7 +349,8 @@ export function MainView() {
       <input
         value={query}
         onChange={(e) => setQuery(e.target.value)}
-        placeholder="What do you want to listen to?"
+        placeholder="Search music"
+        aria-label="Search music"
       />
       <kbd className="search-kbd" aria-hidden>⌘K</kbd>
     </form>
@@ -630,9 +637,9 @@ export function MainView() {
                         <strong>{libraryStats.playlists || playlists.length || '—'}</strong>
                         <span>Playlists</span>
                       </button>
-                      <button type="button" className="home-stat" onClick={() => navigate('libraryHealth')}>
+                      <button type="button" className="home-stat" onClick={() => navigate('genres')}>
                         <strong>{libraryStats.genres || genres.length || '—'}</strong>
-                        <span>Health</span>
+                        <span>Genres</span>
                       </button>
                     </div>
                   </section>
@@ -1525,23 +1532,33 @@ export function MainView() {
             </div>
             <div>
               <h2 className="you-name">
-                {prefs.displayName?.trim() || user?.displayName || user?.username || 'You'}
+                {prefs.displayName?.trim() ||
+                  user?.displayName ||
+                  user?.username ||
+                  (direct ? 'Direct' : 'You')}
               </h2>
               <p className="you-sub">
-                @{user?.username}
-                {user?.isAdmin ? (
-                  <span className="role-pill role-pill--admin"> admin</span>
-                ) : null}
-                {user?.createdAt
-                  ? ` · member since ${new Date(user.createdAt).toLocaleDateString()}`
-                  : ''}
+                {direct ? (
+                  'Navidrome on this device — no Cirrus account'
+                ) : (
+                  <>
+                    @{user?.username}
+                    {user?.isAdmin ? (
+                      <span className="role-pill role-pill--admin"> admin</span>
+                    ) : null}
+                    {user?.createdAt
+                      ? ` · member since ${new Date(user.createdAt).toLocaleDateString()}`
+                      : ''}
+                  </>
+                )}
               </p>
             </div>
           </div>
 
-          {user?.isAdmin && <AdminPanel />}
+          {!direct && user?.isAdmin && <AdminPanel />}
 
           {/* Why the Cirrus account exists */}
+          {!direct && (
           <div className="prefs-card account-purpose">
             <div className="prefs-card-head">
               <IconShield size={16} />
@@ -1601,6 +1618,7 @@ export function MainView() {
               </button>
             </div>
           </div>
+          )}
 
           <div className="prefs-card">
             <div className="prefs-card-head">
@@ -1627,10 +1645,14 @@ export function MainView() {
                   setAccountMsg(null)
                   try {
                     prefs.setDisplayName(displayNameDraft.trim())
-                    const { user: u } = await updateProfile(displayNameDraft.trim())
-                    setUser(u)
-                    await prefs.pushToCloud()
-                    setAccountMsg('Profile saved to your account')
+                    if (direct) {
+                      setAccountMsg('Display name saved on this device')
+                    } else {
+                      const { user: u } = await updateProfile(displayNameDraft.trim())
+                      setUser(u)
+                      await prefs.pushToCloud()
+                      setAccountMsg('Profile saved to your account')
+                    }
                   } catch (e) {
                     setAccountErr(e instanceof Error ? e.message : String(e))
                   } finally {
@@ -1642,6 +1664,8 @@ export function MainView() {
               </button>
             </div>
 
+            {!direct && (
+            <>
             <div className="prefs-divider" />
             <p className="prefs-mini-title">Change password</p>
             <label className="field">
@@ -1698,6 +1722,8 @@ export function MainView() {
                 Update password
               </button>
             </div>
+            </>
+            )}
             {accountMsg && <div className="alert alert-success">{accountMsg}</div>}
             {accountErr && <div className="alert alert-error">{accountErr}</div>}
           </div>
@@ -1723,10 +1749,26 @@ export function MainView() {
                     title={ACCENT_PRESETS[id].label}
                     aria-label={ACCENT_PRESETS[id].label}
                     onClick={() => prefs.setAccent(id)}
+                    disabled={prefs.dynamicTheme}
                   />
                 ))}
               </div>
             </div>
+
+            <label className="prefs-toggle">
+              <div className="prefs-label">
+                <strong>Dynamic cover theme</strong>
+                <span>
+                  Tint the app background and accents from the now-playing
+                  cover art
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.dynamicTheme}
+                onChange={(e) => prefs.setDynamicTheme(e.target.checked)}
+              />
+            </label>
 
             <div className="prefs-row">
               <div className="prefs-label">
@@ -1742,6 +1784,69 @@ export function MainView() {
                 <option value="albums">Albums</option>
                 <option value="stars">Liked</option>
               </select>
+            </div>
+
+            <div className="prefs-row prefs-row--stack">
+              <div className="prefs-label">
+                <strong>Bottom navigation</strong>
+                <span>
+                  Choose which pages appear on the mobile tab bar (3–5 slots)
+                </span>
+              </div>
+              <div className="prefs-nav-slots">
+                {prefs.mobileNavSlots.map((slot, index) => (
+                  <label key={`nav-slot-${index}`} className="prefs-nav-slot">
+                    <span className="muted">Slot {index + 1}</span>
+                    <select
+                      className="prefs-select"
+                      value={slot}
+                      onChange={(e) => {
+                        const next = [...prefs.mobileNavSlots] as MobileNavSlotId[]
+                        next[index] = e.target.value as MobileNavSlotId
+                        prefs.setMobileNavSlots(next)
+                      }}
+                    >
+                      {MOBILE_NAV_OPTIONS.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ))}
+              </div>
+              <div className="prefs-nav-actions">
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={prefs.mobileNavSlots.length >= 5}
+                  onClick={() =>
+                    prefs.setMobileNavSlots([
+                      ...prefs.mobileNavSlots,
+                      'home',
+                    ] as MobileNavSlotId[])
+                  }
+                >
+                  Add slot
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={prefs.mobileNavSlots.length <= 3}
+                  onClick={() =>
+                    prefs.setMobileNavSlots(prefs.mobileNavSlots.slice(0, -1))
+                  }
+                >
+                  Remove last
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => prefs.resetMobileNavSlots()}
+                >
+                  Reset
+                </button>
+              </div>
             </div>
 
             <label className="prefs-toggle">
@@ -1827,6 +1932,24 @@ export function MainView() {
 
             <label className="prefs-toggle">
               <div className="prefs-label">
+                <strong>Translate lyrics</strong>
+                <span>
+                  Show a translation under each line in your device language.
+                  Works offline from the app (no Cirrus server). Also available
+                  as Translate in Now Playing.
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.lyricsShowTranslation}
+                onChange={(e) =>
+                  prefs.setLyricsShowTranslation(e.target.checked)
+                }
+              />
+            </label>
+
+            <label className="prefs-toggle">
+              <div className="prefs-label">
                 <strong>Online covers & lyrics</strong>
                 <span>Fill in art/lyrics only when the server has none</span>
               </div>
@@ -1839,6 +1962,32 @@ export function MainView() {
                 }}
               />
             </label>
+
+            <div className="prefs-row">
+              <div className="prefs-label">
+                <strong>LRCLIB server</strong>
+                <span>
+                  Optional self-hosted URL — tried first, then public lrclib.net
+                </span>
+              </div>
+              <input
+                className="prefs-select"
+                type="url"
+                inputMode="url"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="https://lyrics.example.com"
+                value={prefs.lrclibBaseUrl}
+                disabled={!prefs.enrichmentEnabled}
+                onChange={(e) => prefs.setLrclibBaseUrl(e.target.value)}
+                onBlur={(e) => {
+                  prefs.setLrclibBaseUrl(e.target.value)
+                  clearLyricsSessionCache()
+                  clearTranslationCache()
+                  clearEnrichmentCache()
+                }}
+              />
+            </div>
 
             <h3 className="subhead" style={{ marginTop: '1.25rem' }}>
               Listening privacy
@@ -1953,8 +2102,9 @@ export function MainView() {
               <h3>Data on this device</h3>
             </div>
             <p className="account-purpose-lead">
-              Clears local caches only — your account, server config, and cloud
-              prefs stay on the Cirrus server.
+              {direct
+                ? 'Clears local caches on this device. Your Navidrome connection stays until you disconnect.'
+                : 'Clears local caches only — your account, server config, and cloud prefs stay on the Cirrus server.'}
             </p>
             <div className="prefs-actions wrap">
               <button
@@ -1963,6 +2113,7 @@ export function MainView() {
                 onClick={() => {
                   clearEnrichmentCache()
                   clearLyricsSessionCache()
+                  clearTranslationCache()
                   setAccountMsg('Cleared cover & lyrics cache')
                   setAccountErr(null)
                 }}
@@ -1984,16 +2135,24 @@ export function MainView() {
                 type="button"
                 className="btn btn-ghost btn-sm"
                 onClick={() => {
+                  if (direct) {
+                    void clearServer()
+                    setConnectionMode('cirrus')
+                    logout()
+                    resetLocal()
+                    void useAuthStore.getState().bootstrap()
+                    return
+                  }
                   logout()
                   resetLocal()
                 }}
               >
-                <IconLogout size={14} /> Sign out
+                <IconLogout size={14} /> {direct ? 'Disconnect' : 'Sign out'}
               </button>
             </div>
           </div>
 
-          <ImportNavidrome />
+          {!direct && <ImportNavidrome />}
 
           <div className="prefs-card">
             <div className="prefs-card-head">
