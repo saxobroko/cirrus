@@ -33,6 +33,7 @@ import { getLibraryDb, libraryEnabled, libraryStats } from './library/db.js'
 import { importFromNavidrome } from './library/import-navidrome.js'
 import { getScanProgress, startLibraryScan } from './library/scanner.js'
 import { registerSubsonicRoutes } from './library/subsonic.js'
+import { translateLyricLines } from './library/translate.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const PORT = Number(process.env.PORT || 9180)
@@ -741,6 +742,34 @@ async function main() {
     const user = authUser(req)
     if (!user) return reply.code(401).send({ error: 'Unauthorized' })
     return { preferences: user.preferences || {} }
+  })
+
+  /**
+   * Translate lyric lines into the listener’s language for under-line display.
+   * Auth required to limit abuse of the upstream free translators.
+   */
+  app.post('/api/lyrics/translate', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    const parsed = z
+      .object({
+        lines: z.array(z.string().max(800)).max(400),
+        targetLang: z.string().min(2).max(16).optional(),
+      })
+      .safeParse(req.body)
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Invalid lyrics payload' })
+    }
+    try {
+      const result = await translateLyricLines(
+        parsed.data.lines,
+        parsed.data.targetLang,
+      )
+      return result
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      return reply.code(502).send({ error: msg || 'Translation failed' })
+    }
   })
 
   app.put('/api/me/preferences', async (req, reply) => {

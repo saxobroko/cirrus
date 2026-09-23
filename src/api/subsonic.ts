@@ -63,13 +63,14 @@ function authParams(config: ServerConfig): Record<string, string> {
 const mediaAuthCache = new Map<string, { salt: string; token: string; password: string }>()
 
 function mediaAuthParams(config: ServerConfig): Record<string, string> {
+  // Do NOT include f=json — stream/cover endpoints return binary; some servers
+  // mis-handle f=json on media URLs.
   if (config.legacyAuth) {
     return {
       u: config.username,
       p: config.password,
       v: API_VERSION,
       c: CLIENT_NAME,
-      f: 'json',
     }
   }
   const key = `${config.url}|${config.username}`
@@ -81,7 +82,6 @@ function mediaAuthParams(config: ServerConfig): Record<string, string> {
       s: cached.salt,
       v: API_VERSION,
       c: CLIENT_NAME,
-      f: 'json',
     }
   }
   const salt = randomSalt(16)
@@ -93,7 +93,6 @@ function mediaAuthParams(config: ServerConfig): Record<string, string> {
     s: salt,
     v: API_VERSION,
     c: CLIENT_NAME,
-    f: 'json',
   }
 }
 
@@ -454,6 +453,7 @@ export async function getLyricsBySongId(config: ServerConfig, id: string) {
       lyricsList?: {
         structuredLyrics?: {
           lang?: string
+          kind?: string
           synced?: boolean
           displayArtist?: string
           displayTitle?: string
@@ -461,7 +461,8 @@ export async function getLyricsBySongId(config: ServerConfig, id: string) {
           line?: { start?: number; value: string }[]
         }[]
       }
-    }>(config, 'getLyricsBySongId.view', { id })
+      // enhanced=true asks songLyrics v2 servers for translation / pronunciation tracks
+    }>(config, 'getLyricsBySongId.view', { id, enhanced: true })
     return body.lyricsList?.structuredLyrics ?? []
   } catch {
     return []
@@ -536,6 +537,12 @@ export async function star(config: ServerConfig, id: string) {
 
 export async function unstar(config: ServerConfig, id: string) {
   await subsonicFetch(config, 'unstar.view', { id })
+}
+
+/** Rate a song/album/artist 1–5, or 0 to clear. */
+export async function setRating(config: ServerConfig, id: string, rating: number) {
+  const r = Math.max(0, Math.min(5, Math.round(rating)))
+  await subsonicFetch(config, 'setRating.view', { id, rating: r })
 }
 
 /** Build a stream URL. Stable query params — never regenerate mid-play. */
