@@ -2,7 +2,7 @@
  * Lyrics helpers for the local library:
  * - parse embedded tags from music-metadata
  * - OpenSubsonic structured / plain responses
- * - LRCLIB fallback (server-side, no browser CORS)
+ * - LRCLIB fallback (self-hosted via CIRRUS_LRCLIB_URL, then public)
  */
 import type { ILyricsTag } from 'music-metadata'
 
@@ -17,6 +17,8 @@ export type StructuredLine = { start?: number; value: string }
 
 export type StructuredLyrics = {
   lang: string
+  /** OpenSubsonic songLyrics v2 layer role */
+  kind?: 'main' | 'translation' | 'pronunciation'
   synced: boolean
   displayArtist?: string
   displayTitle?: string
@@ -25,6 +27,33 @@ export type StructuredLyrics = {
 }
 
 const LRCLIB_CLIENT = 'Cirrus-Server/1.0 (https://github.com/err-no-response/cirrus)'
+const PUBLIC_LRCLIB_BASE = 'https://lrclib.net'
+
+/** Normalize CIRRUS_LRCLIB_URL / user URL to origin (+ path), no trailing /api. */
+export function normalizeLrclibBase(
+  raw: string | null | undefined,
+): string | null {
+  const t = (raw || '').trim()
+  if (!t) return null
+  try {
+    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(t) ? t : `https://${t}`
+    const u = new URL(withScheme)
+    let path = u.pathname.replace(/\/+$/, '')
+    if (path.endsWith('/api')) path = path.slice(0, -4).replace(/\/+$/, '')
+    const base = `${u.origin}${path === '/' ? '' : path}`.replace(/\/+$/, '')
+    return base || null
+  } catch {
+    return null
+  }
+}
+
+function lrclibBases(): string[] {
+  const custom = normalizeLrclibBase(process.env.CIRRUS_LRCLIB_URL)
+  if (custom && custom !== PUBLIC_LRCLIB_BASE) {
+    return [custom, PUBLIC_LRCLIB_BASE]
+  }
+  return [PUBLIC_LRCLIB_BASE]
+}
 
 /** Extract best lyrics from music-metadata common.lyrics tags. */
 export function extractEmbeddedLyrics(
@@ -110,9 +139,70 @@ export function parseStoredToStructured(
 
   return {
     lang: 'xxx',
+    kind: 'main',
     synced: Boolean(syncedHint || anyTimed),
     line: lines,
   }
+}
+
+/**
+ * Parse stored LRC/plain into one or more structured tracks.
+ * Same-timestamp consecutive lines (or "a||b") become a translation layer.
+ */
+export function parseStoredToStructuredList(
+  text: string,
+  syncedHint: boolean,
+): StructuredLyrics[] {
+  const base = parseStoredToStructured(text, syncedHint)
+  const main: StructuredLine[] = []
+  const translation: StructuredLine[] = []
+
+  const lines = base.line
+  for (let i = 0; i < lines.length; i++) {
+    const cur = lines[i]
+    const raw = cur.value || ''
+    if (raw.includes('||')) {
+      const idx = raw.indexOf('||')
+      const a = raw.slice(0, idx).trim()
+      const b = raw.slice(idx + 2).trim()
+      if (a && b) {
+        main.push({ ...cur, value: a })
+        translation.push({ start: cur.start, value: b })
+        continue
+      }
+    }
+    const next = lines[i + 1]
+    if (
+      next &&
+      cur.start != null &&
+      next.start != null &&
+      cur.start === next.start &&
+      cur.value.trim() &&
+      next.value.trim() &&
+      cur.value.trim() !== next.value.trim() &&
+      !next.value.includes('||')
+    ) {
+      main.push(cur)
+      translation.push({ start: next.start, value: next.value })
+      i += 1
+      continue
+    }
+    main.push(cur)
+  }
+
+  if (!translation.length) {
+    return [{ ...base, line: main }]
+  }
+
+  return [
+    { ...base, kind: 'main', line: main },
+    {
+      ...base,
+      lang: 'xxx',
+      kind: 'translation',
+      line: translation,
+    },
+  ]
 }
 
 /** Flatten stored / LRC text to plain for classic getLyrics. */
@@ -177,7 +267,7 @@ function scoreHit(
   return t * 0.5 + a * 0.3 + d * 0.2 + hasText
 }
 
-/** Fetch lyrics from LRCLIB (get → search). Returns stored form or null. */
+/** Fetch lyrics from LRCLIB (self-hosted first, then public; get → search). */
 export async function fetchLrclibLyrics(
   title: string,
   artist: string,
@@ -185,6 +275,31 @@ export async function fetchLrclibLyrics(
   duration: number,
 ): Promise<StoredLyrics | null> {
   if (!title?.trim()) return null
+
+  for (const base of lrclibBases()) {
+    const hit = await fetchLrclibFromBase(base, title, artist, album, duration)
+    if (!hit) continue
+    if (hit.instrumental) {
+      return { text: '♪ Instrumental', synced: false, source: 'lrclib' }
+    }
+    if (hit.syncedLyrics?.trim()) {
+      return { text: hit.syncedLyrics.trim(), synced: true, source: 'lrclib' }
+    }
+    if (hit.plainLyrics?.trim()) {
+      return { text: hit.plainLyrics.trim(), synced: false, source: 'lrclib' }
+    }
+  }
+  return null
+}
+
+async function fetchLrclibFromBase(
+  base: string,
+  title: string,
+  artist: string,
+  album: string,
+  duration: number,
+): Promise<LrcLibHit | null> {
+  const root = base.replace(/\/+$/, '')
 
   const tryGet = async (): Promise<LrcLibHit | null> => {
     const params = new URLSearchParams({
@@ -194,7 +309,7 @@ export async function fetchLrclibLyrics(
     })
     if (duration > 0) params.set('duration', String(Math.round(duration)))
     try {
-      const res = await fetch(`https://lrclib.net/api/get?${params}`, {
+      const res = await fetch(`${root}/api/get?${params}`, {
         headers: { 'Lrclib-Client': LRCLIB_CLIENT },
       })
       if (res.status === 404 || !res.ok) return null
@@ -215,7 +330,7 @@ export async function fetchLrclibLyrics(
       params.set('q', q)
     }
     try {
-      const res = await fetch(`https://lrclib.net/api/search?${params}`, {
+      const res = await fetch(`${root}/api/search?${params}`, {
         headers: { 'Lrclib-Client': LRCLIB_CLIENT },
       })
       if (!res.ok) return null
@@ -240,16 +355,5 @@ export async function fetchLrclibLyrics(
   if (!hit || (!hit.syncedLyrics && !hit.plainLyrics)) {
     hit = await trySearch()
   }
-  if (!hit) return null
-
-  if (hit.instrumental) {
-    return { text: '♪ Instrumental', synced: false, source: 'lrclib' }
-  }
-  if (hit.syncedLyrics?.trim()) {
-    return { text: hit.syncedLyrics.trim(), synced: true, source: 'lrclib' }
-  }
-  if (hit.plainLyrics?.trim()) {
-    return { text: hit.plainLyrics.trim(), synced: false, source: 'lrclib' }
-  }
-  return null
+  return hit
 }

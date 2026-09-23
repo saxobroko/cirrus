@@ -7,6 +7,53 @@ export type StreamQuality = 'raw' | 'high' | 'medium'
 export type StartTab = 'home' | 'albums' | 'stars'
 export type LyricsFollow = 'auto' | 'tap'
 
+/** Destinations available for each mobile bottom-nav slot */
+export type MobileNavSlotId =
+  | 'home'
+  | 'search'
+  | 'albums'
+  | 'artists'
+  | 'playlists'
+  | 'stars'
+  | 'genres'
+  | 'history'
+  | 'queue'
+  | 'settings'
+
+export const DEFAULT_MOBILE_NAV: MobileNavSlotId[] = [
+  'home',
+  'search',
+  'albums',
+  'queue',
+  'settings',
+]
+
+export const MOBILE_NAV_OPTIONS: {
+  id: MobileNavSlotId
+  label: string
+}[] = [
+  { id: 'home', label: 'Home' },
+  { id: 'search', label: 'Search' },
+  { id: 'albums', label: 'Albums' },
+  { id: 'artists', label: 'Artists' },
+  { id: 'playlists', label: 'Playlists' },
+  { id: 'stars', label: 'Liked' },
+  { id: 'genres', label: 'Genres' },
+  { id: 'history', label: 'History' },
+  { id: 'queue', label: 'Queue' },
+  { id: 'settings', label: 'You / Settings' },
+]
+
+export function normalizeMobileNav(slots: unknown): MobileNavSlotId[] {
+  const allowed = new Set(MOBILE_NAV_OPTIONS.map((o) => o.id))
+  if (!Array.isArray(slots)) return [...DEFAULT_MOBILE_NAV]
+  const cleaned = slots.filter(
+    (s): s is MobileNavSlotId => typeof s === 'string' && allowed.has(s as MobileNavSlotId),
+  )
+  if (cleaned.length < 3) return [...DEFAULT_MOBILE_NAV]
+  return cleaned.slice(0, 5)
+}
+
 export type HomeSectionId =
   | 'hero'
   | 'jumpBackIn'
@@ -57,10 +104,20 @@ export const HOME_SECTION_LABELS: Record<HomeSectionId, string> = {
 export interface PrefsState {
   /** Brand accent colour */
   accent: AccentId
+  /**
+   * When on, pull accent + ambient background from the now-playing cover.
+   * Falls back to the chosen accent when off or extraction fails.
+   */
+  dynamicTheme: boolean
   /** Softer motion / fewer transitions */
   reduceMotion: boolean
   /** Online cover + lyrics enrichment */
   enrichmentEnabled: boolean
+  /**
+   * Optional self-hosted LRCLIB base URL (e.g. https://lyrics.lan).
+   * Tried before public lrclib.net when enrichment is on. Empty = public only.
+   */
+  lrclibBaseUrl: string
   /** Stream format preference — lower bitrates start faster on cellular */
   streamQuality: StreamQuality
   /** Default tab after launch */
@@ -77,6 +134,8 @@ export interface PrefsState {
   showQueueHint: boolean
   /** Lyrics: auto-follow active line, or only after tapping Follow */
   lyricsFollow: LyricsFollow
+  /** Show translation / secondary text under lyric lines when available */
+  lyricsShowTranslation: boolean
   /** Gapless-style crossfade hint (client soft fade on track change) */
   softCrossfade: boolean
   /** 10-band EQ state */
@@ -97,6 +156,8 @@ export interface PrefsState {
   scrobbleEnabled: boolean
   /** Modular home dashboard */
   homeSections: HomeSectionConfig[]
+  /** Mobile bottom tab bar destinations (3–5 slots) */
+  mobileNavSlots: MobileNavSlotId[]
   /** Last successful cloud sync ISO timestamp */
   lastCloudSync: string | null
   /** Cloud sync in flight / error */
@@ -104,8 +165,10 @@ export interface PrefsState {
   syncError: string | null
 
   setAccent: (accent: AccentId) => void
+  setDynamicTheme: (v: boolean) => void
   setReduceMotion: (v: boolean) => void
   setEnrichmentEnabled: (v: boolean) => void
+  setLrclibBaseUrl: (v: string) => void
   setStreamQuality: (q: StreamQuality) => void
   setStartTab: (t: StartTab) => void
   setOpenNowPlayingOnPlay: (v: boolean) => void
@@ -114,6 +177,7 @@ export interface PrefsState {
   setKeepAwake: (v: boolean) => void
   setShowQueueHint: (v: boolean) => void
   setLyricsFollow: (v: LyricsFollow) => void
+  setLyricsShowTranslation: (v: boolean) => void
   setSoftCrossfade: (v: boolean) => void
   setEqEnabled: (v: boolean) => void
   setEqPreset: (v: string) => void
@@ -126,6 +190,8 @@ export interface PrefsState {
   setScrobbleEnabled: (v: boolean) => void
   setHomeSections: (sections: HomeSectionConfig[]) => void
   resetHomeSections: () => void
+  setMobileNavSlots: (slots: MobileNavSlotId[]) => void
+  resetMobileNavSlots: () => void
   /** Pull prefs from Cirrus account (after login) */
   pullFromCloud: () => Promise<void>
   /** Push current prefs to Cirrus account */
@@ -172,8 +238,10 @@ export const ACCENT_PRESETS: Record<
 
 const CLOUD_KEYS = [
   'accent',
+  'dynamicTheme',
   'reduceMotion',
   'enrichmentEnabled',
+  'lrclibBaseUrl',
   'streamQuality',
   'startTab',
   'openNowPlayingOnPlay',
@@ -182,12 +250,14 @@ const CLOUD_KEYS = [
   'keepAwake',
   'showQueueHint',
   'lyricsFollow',
+  'lyricsShowTranslation',
   'softCrossfade',
   'displayName',
   'historyEnabled',
   'historyInfluencesDiscover',
   'scrobbleEnabled',
   'homeSections',
+  'mobileNavSlots',
 ] as const
 
 type CloudKey = (typeof CLOUD_KEYS)[number]
@@ -195,6 +265,11 @@ type CloudKey = (typeof CLOUD_KEYS)[number]
 let pushTimer: number | null = null
 
 function schedulePush() {
+  try {
+    if (localStorage.getItem('cirrus-connection-mode') === 'direct') return
+  } catch {
+    /* ignore */
+  }
   if (pushTimer != null) window.clearTimeout(pushTimer)
   pushTimer = window.setTimeout(() => {
     pushTimer = null
@@ -207,9 +282,12 @@ function applyCloudPrefs(prefs: Record<string, unknown>) {
   if (typeof prefs.accent === 'string' && prefs.accent in ACCENT_PRESETS) {
     patch.accent = prefs.accent as AccentId
   }
+  if (typeof prefs.dynamicTheme === 'boolean') patch.dynamicTheme = prefs.dynamicTheme
   if (typeof prefs.reduceMotion === 'boolean') patch.reduceMotion = prefs.reduceMotion
   if (typeof prefs.enrichmentEnabled === 'boolean')
     patch.enrichmentEnabled = prefs.enrichmentEnabled
+  if (typeof prefs.lrclibBaseUrl === 'string')
+    patch.lrclibBaseUrl = prefs.lrclibBaseUrl.trim()
   if (
     prefs.streamQuality === 'raw' ||
     prefs.streamQuality === 'high' ||
@@ -234,6 +312,8 @@ function applyCloudPrefs(prefs: Record<string, unknown>) {
   if (prefs.lyricsFollow === 'auto' || prefs.lyricsFollow === 'tap') {
     patch.lyricsFollow = prefs.lyricsFollow
   }
+  if (typeof prefs.lyricsShowTranslation === 'boolean')
+    patch.lyricsShowTranslation = prefs.lyricsShowTranslation
   if (typeof prefs.softCrossfade === 'boolean')
     patch.softCrossfade = prefs.softCrossfade
   if (typeof prefs.displayName === 'string') patch.displayName = prefs.displayName
@@ -247,6 +327,9 @@ function applyCloudPrefs(prefs: Record<string, unknown>) {
     patch.homeSections = mergeHomeSections(
       prefs.homeSections as HomeSectionConfig[],
     )
+  }
+  if (Array.isArray(prefs.mobileNavSlots)) {
+    patch.mobileNavSlots = normalizeMobileNav(prefs.mobileNavSlots)
   }
   if (typeof prefs.lastSyncedAt === 'string')
     patch.lastCloudSync = prefs.lastSyncedAt
@@ -278,8 +361,10 @@ export const usePrefsStore = create<PrefsState>()(
   persist(
     (set, get) => ({
       accent: 'blue',
+      dynamicTheme: false,
       reduceMotion: false,
       enrichmentEnabled: true,
+      lrclibBaseUrl: '',
       // high (320) default — raw FLAC often stutters on mobile cold start
       streamQuality: 'high',
       startTab: 'home',
@@ -289,6 +374,7 @@ export const usePrefsStore = create<PrefsState>()(
       keepAwake: false,
       showQueueHint: true,
       lyricsFollow: 'auto',
+      lyricsShowTranslation: true,
       softCrossfade: false,
       eqEnabled: true,
       eqPreset: 'Flat',
@@ -300,6 +386,7 @@ export const usePrefsStore = create<PrefsState>()(
       historyInfluencesDiscover: true,
       scrobbleEnabled: true,
       homeSections: DEFAULT_HOME_SECTIONS.map((s) => ({ ...s })),
+      mobileNavSlots: [...DEFAULT_MOBILE_NAV],
       lastCloudSync: null,
       syncStatus: 'idle',
       syncError: null,
@@ -308,12 +395,20 @@ export const usePrefsStore = create<PrefsState>()(
         set({ accent })
         schedulePush()
       },
+      setDynamicTheme: (dynamicTheme) => {
+        set({ dynamicTheme })
+        schedulePush()
+      },
       setReduceMotion: (reduceMotion) => {
         set({ reduceMotion })
         schedulePush()
       },
       setEnrichmentEnabled: (enrichmentEnabled) => {
         set({ enrichmentEnabled })
+        schedulePush()
+      },
+      setLrclibBaseUrl: (lrclibBaseUrl) => {
+        set({ lrclibBaseUrl: lrclibBaseUrl.trim() })
         schedulePush()
       },
       setStreamQuality: (streamQuality) => {
@@ -346,6 +441,10 @@ export const usePrefsStore = create<PrefsState>()(
       },
       setLyricsFollow: (lyricsFollow) => {
         set({ lyricsFollow })
+        schedulePush()
+      },
+      setLyricsShowTranslation: (lyricsShowTranslation) => {
+        set({ lyricsShowTranslation })
         schedulePush()
       },
       setSoftCrossfade: (softCrossfade) => {
@@ -381,6 +480,14 @@ export const usePrefsStore = create<PrefsState>()(
         set({ homeSections: DEFAULT_HOME_SECTIONS.map((s) => ({ ...s })) })
         schedulePush()
       },
+      setMobileNavSlots: (slots) => {
+        set({ mobileNavSlots: normalizeMobileNav(slots) })
+        schedulePush()
+      },
+      resetMobileNavSlots: () => {
+        set({ mobileNavSlots: [...DEFAULT_MOBILE_NAV] })
+        schedulePush()
+      },
 
       cloudPayload: () => {
         const s = get()
@@ -392,6 +499,14 @@ export const usePrefsStore = create<PrefsState>()(
       },
 
       pullFromCloud: async () => {
+        try {
+          if (localStorage.getItem('cirrus-connection-mode') === 'direct') {
+            set({ syncStatus: 'idle', syncError: null })
+            return
+          }
+        } catch {
+          /* ignore */
+        }
         set({ syncStatus: 'syncing', syncError: null })
         try {
           const { preferences } = await fetchPreferences()
@@ -413,6 +528,14 @@ export const usePrefsStore = create<PrefsState>()(
       },
 
       pushToCloud: async () => {
+        try {
+          if (localStorage.getItem('cirrus-connection-mode') === 'direct') {
+            set({ syncStatus: 'idle', syncError: null })
+            return
+          }
+        } catch {
+          /* ignore */
+        }
         set({ syncStatus: 'syncing', syncError: null })
         try {
           const { preferences } = await savePreferences(get().cloudPayload())
@@ -435,8 +558,10 @@ export const usePrefsStore = create<PrefsState>()(
       name: 'cirrus-prefs',
       partialize: (s) => ({
         accent: s.accent,
+        dynamicTheme: s.dynamicTheme,
         reduceMotion: s.reduceMotion,
         enrichmentEnabled: s.enrichmentEnabled,
+        lrclibBaseUrl: s.lrclibBaseUrl,
         streamQuality: s.streamQuality,
         startTab: s.startTab,
         openNowPlayingOnPlay: s.openNowPlayingOnPlay,
@@ -445,12 +570,14 @@ export const usePrefsStore = create<PrefsState>()(
         keepAwake: s.keepAwake,
         showQueueHint: s.showQueueHint,
         lyricsFollow: s.lyricsFollow,
+        lyricsShowTranslation: s.lyricsShowTranslation,
         softCrossfade: s.softCrossfade,
         displayName: s.displayName,
         historyEnabled: s.historyEnabled,
         historyInfluencesDiscover: s.historyInfluencesDiscover,
         scrobbleEnabled: s.scrobbleEnabled,
         homeSections: s.homeSections,
+        mobileNavSlots: s.mobileNavSlots,
         lastCloudSync: s.lastCloudSync,
       }),
     },

@@ -10,6 +10,11 @@ import {
   type EnrichedLyrics,
   type TrackEnrichment,
 } from '../api/enrichment'
+import { usePrefsStore } from './prefs'
+
+function lyricsOpts() {
+  return { lrclibBaseUrl: usePrefsStore.getState().lrclibBaseUrl }
+}
 
 interface EnrichmentState {
   /** songId → enrichment result (or null if looked up and nothing found) */
@@ -78,7 +83,7 @@ export const useEnrichmentStore = create<EnrichmentState>()(
 
         set((s) => ({ loading: { ...s.loading, [song.id]: true } }))
         try {
-          const result = await enrichTrack(song)
+          const result = await enrichTrack(song, lyricsOpts())
           set((s) => ({
             cache: trimTrackCache({ ...s.cache, [song.id]: result }),
             loading: { ...s.loading, [song.id]: false },
@@ -189,7 +194,7 @@ export const useEnrichmentStore = create<EnrichmentState>()(
 
         set((s) => ({ loading: { ...s.loading, [loadKey]: true } }))
         try {
-          const lyrics = await enrichLyrics(song)
+          const lyrics = await enrichLyrics(song, lyricsOpts())
           set((s) => {
             const prev = s.cache[song.id]
             const next: TrackEnrichment =

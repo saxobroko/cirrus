@@ -16,6 +16,8 @@ services:
       - CIRRUS_ALLOW_REGISTER=${CIRRUS_ALLOW_REGISTER:-false}
       # Built-in media server (Navidrome alternative) — path inside the container
       - CIRRUS_MUSIC_PATH=/music
+      # Optional self-hosted LRCLIB (tried before public https://lrclib.net)
+      # - CIRRUS_LRCLIB_URL=https://lyrics.example.com
       # Optional headless first admin (only used when data volume has no users):
       # - CIRRUS_ADMIN_USER=admin
       # - CIRRUS_ADMIN_PASSWORD=change-me-now

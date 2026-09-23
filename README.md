@@ -28,7 +28,7 @@ Feishin and most Subsonic clients break when your music server sits behind [Clou
 - **Server-side persistence** — music server + Zero Trust settings sync across devices when signed in
 - **OpenSubsonic / Subsonic / Navidrome** compatible REST API
 - **Cloudflare Zero Trust** modes (service token, JWT, custom headers)
-- Liked songs, playlists, unlimited autoplay, lyrics enrichment
+- Liked songs, playlists, unlimited autoplay, lyrics enrichment (self-hosted LRCLIB + public fallback)
 - Docker image with volume for user data
 - **Progressive Web App (PWA)** — install to iPhone/Android home screen for an app-like experience
 
@@ -245,7 +245,6 @@ Any server implementing Subsonic / OpenSubsonic APIs, including:
 ## Roadmap ideas
 
 - Offline cache / downloads
-- Lyrics (synced + plain)
 - Jellyfin backend
 - Desktop shell (Tauri/Electron) reusing the same Zero Trust path
 - Multi-server profiles
