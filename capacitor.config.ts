@@ -21,13 +21,17 @@ const config: CapacitorConfig = {
       launchShowDuration: 0,
     },
     StatusBar: {
-      style: 'Dark',
-      backgroundColor: '#111111',
+      style: 'DARK',
+      // Draw under the status bar; CSS env(safe-area-inset-*) handles padding
+      overlaysWebView: true,
+      backgroundColor: '#05070d',
     },
   },
   ios: {
-    // Prefer content inset behaviour that respects safe areas
-    contentInset: 'automatic',
+    // 'never' = WebView fills the full screen (under notch / home indicator).
+    // Safe areas are applied in CSS via env(safe-area-inset-*), not by WKWebView.
+    // 'automatic' double-pads with our CSS and leaves unused bands at the edges.
+    contentInset: 'never',
     allowsLinkPreview: false,
   },
   android: {

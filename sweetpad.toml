@@ -1,0 +1,4 @@
+# Sweetpad — build / run / test from Cursor
+project = "ios/App/App.xcodeproj"
+scheme = "App"
+configuration = "Debug"
