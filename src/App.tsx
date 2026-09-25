@@ -15,6 +15,7 @@ import {
   syncHostAccessToServiceWorker,
   syncServiceWorkerAuth,
 } from './lib/sw-bridge'
+import { setConnectionMode, useConnectionStore } from './lib/connection-mode'
 import { Login } from './components/Login'
 import { Setup } from './components/Setup'
 import { Sidebar } from './components/Sidebar'
@@ -26,6 +27,7 @@ import { IntroSplash } from './components/IntroSplash'
 import { Toast } from './components/Toast'
 import { CommandPalette } from './components/CommandPalette'
 import { ShortcutsHelp } from './components/ShortcutsHelp'
+import { DynamicCoverBg } from './components/DynamicCoverBg'
 import { getCurrentSong, usePlayerStore } from './stores/player'
 import './App.css'
 
@@ -113,6 +115,8 @@ export default function App() {
   const authBooting = useAuthStore((s) => s.booting)
   const user = useAuthStore((s) => s.user)
   const bootstrapAuth = useAuthStore((s) => s.bootstrap)
+  const connectionMode = useConnectionStore((s) => s.mode)
+  const direct = connectionMode === 'direct'
 
   const server = useConfigStore((s) => s.server)
   const connected = useConfigStore((s) => s.connected)
@@ -129,6 +133,7 @@ export default function App() {
   const closePalette = useCallback(() => setPaletteOpen(false), [])
   const closeHelp = useCallback(() => setHelpOpen(false), [])
   const accent = usePrefsStore((s) => s.accent)
+  const dynamicTheme = usePrefsStore((s) => s.dynamicTheme)
   const reduceMotion = usePrefsStore((s) => s.reduceMotion)
   const livelyUi = usePrefsStore((s) => s.livelyUi)
   const denseLists = usePrefsStore((s) => s.denseLists)
@@ -139,6 +144,16 @@ export default function App() {
   useEffect(() => {
     if (Capacitor.isNativePlatform()) {
       document.documentElement.classList.add('cirrus-native')
+      // Edge-to-edge under status bar — CSS safe-area insets pad chrome
+      void import('@capacitor/status-bar')
+        .then(({ StatusBar, Style }) =>
+          Promise.all([
+            StatusBar.setOverlaysWebView({ overlay: true }),
+            StatusBar.setStyle({ style: Style.Dark }),
+            StatusBar.setBackgroundColor({ color: '#05070d' }),
+          ]),
+        )
+        .catch(() => {})
     }
     void registerServiceWorker()
     void bootstrapAuth()
@@ -146,8 +161,12 @@ export default function App() {
 
   // Apply personalization classes / CSS vars
   useEffect(() => {
+    // Cover-driven theme owns accent vars while enabled + a track is loaded
+    if (dynamicTheme && document.documentElement.classList.contains('dynamic-theme')) {
+      return
+    }
     applyAccent(accent)
-  }, [accent])
+  }, [accent, dynamicTheme])
 
   useEffect(() => {
     const root = document.documentElement
@@ -160,10 +179,11 @@ export default function App() {
     useEnrichmentStore.getState().setEnabled(enrichmentEnabled)
   }, [enrichmentEnabled])
 
-  // After login: load this account's music server from Cirrus backend
+  // After auth boot: load music server (Cirrus account or local direct config)
   useEffect(() => {
     if (authBooting) return
-    if (!user) {
+
+    if (!direct && !user) {
       resetLocal()
       setBooting(false)
       return
@@ -202,7 +222,7 @@ export default function App() {
     return () => {
       cancelled = true
     }
-  }, [user, authBooting, loadFromAccount, resetLocal, setConnected])
+  }, [user, authBooting, direct, loadFromAccount, resetLocal, setConnected])
 
   useEffect(() => {
     void syncServiceWorkerAuth(server)
@@ -224,10 +244,12 @@ export default function App() {
   }, [server, connected, warmLibrary])
 
   const appReady = !authBooting && !booting
+  const sessionReady = (direct || Boolean(user)) && Boolean(server && connected)
+  const needsMusicSetup = (direct || Boolean(user)) && (!server || !connected)
 
   // Global keyboard shortcuts — full desktop control surface
   useEffect(() => {
-    if (!user || !server || !connected) return
+    if (!sessionReady) return
     const onKey = (e: KeyboardEvent) => {
       // ⌘K works even while typing (standard palette behavior)
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -292,12 +314,12 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [user, server, connected])
+  }, [sessionReady])
 
   // Browser history: back/forward buttons traverse views like a real web app
   const popNavRef = useRef(false)
   useEffect(() => {
-    if (!user || !server || !connected) return
+    if (!sessionReady) return
     const lib = useLibraryStore.getState()
     window.history.replaceState({ view: lib.view, param: lib.viewParam }, '')
 
@@ -330,7 +352,7 @@ export default function App() {
       unsub()
       window.removeEventListener('popstate', onPop)
     }
-  }, [user, server, connected])
+  }, [sessionReady])
 
   let body: ReactNode
 
@@ -341,30 +363,48 @@ export default function App() {
         <p>Starting Cirrus…</p>
       </div>
     )
-  } else if (!user) {
-    // 1) Account gate
+  } else if (!direct && !user) {
+    // 1) Account gate (Cirrus mode) — or choose direct from Login
     body = (
       <div className={`app-shell app-shell--setup ${showIntro ? 'app-shell--behind-intro' : 'app-enter'}`}>
         <Login />
       </div>
     )
-  } else if (!server || !connected) {
-    // 2) Per-user music server setup (required; never shared)
+  } else if (needsMusicSetup) {
+    // 2) Music server setup
     body = (
       <div className={`app-shell app-shell--setup ${showIntro ? 'app-shell--behind-intro' : 'app-enter'}`}>
-        <div className="auth-user-bar">
-          Signed in as <strong>{user.username}</strong>
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            onClick={() => {
-              useAuthStore.getState().logout()
-              resetLocal()
-            }}
-          >
-            Sign out
-          </button>
-        </div>
+        {user && (
+          <div className="auth-user-bar">
+            Signed in as <strong>{user.username}</strong>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => {
+                useAuthStore.getState().logout()
+                resetLocal()
+              }}
+            >
+              Sign out
+            </button>
+          </div>
+        )}
+        {direct && (
+          <div className="auth-user-bar">
+            Connecting directly to Navidrome
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => {
+                setConnectionMode('cirrus')
+                void useConfigStore.getState().clearServer()
+                useAuthStore.getState().bootstrap()
+              }}
+            >
+              Use Cirrus instead
+            </button>
+          </div>
+        )}
         {bootError && server && (
           <div className="alert alert-error setup-boot-error">
             Could not reconnect to your music server: {bootError}. Update details
@@ -374,8 +414,8 @@ export default function App() {
         <Setup initial={server} />
       </div>
     )
-  } else {
-    // 3) Player shell — desktop: sidebar | main | queue dock; mobile: main | mini-player | tabs
+  } else if (sessionReady) {
+    // 3) Player shell
     body = (
       <ConnectedShell
         showIntro={showIntro}
@@ -384,6 +424,12 @@ export default function App() {
         helpOpen={helpOpen}
         closeHelp={closeHelp}
       />
+    )
+  } else {
+    body = (
+      <div className={`app-shell app-shell--setup ${showIntro ? 'app-shell--behind-intro' : 'app-enter'}`}>
+        <Login />
+      </div>
     )
   }
 
@@ -397,6 +443,7 @@ export default function App() {
         <i className="aurora-stars" />
         <i className="aurora-grid" />
       </div>
+      <DynamicCoverBg />
       {body}
       <Toast />
       {showIntro && <IntroSplash ready={appReady} onDone={dismissIntro} />}

@@ -16,10 +16,15 @@ import type { Song, ServerConfig } from '../api/types'
 import { getLyrics, getLyricsBySongId } from '../api/subsonic'
 import { resolveSearchIdentity } from './metadata'
 import type { EnrichedLyrics } from '../api/enrichment'
+import { attachWordTimings, type LyricWord } from './lyric-words'
 
 export interface LyricLine {
   start?: number
   text: string
+  /** Secondary text shown under the primary line (translation / romanization) */
+  translation?: string
+  /** Karaoke word timings (Enhanced LRC or estimated from line gaps) */
+  words?: LyricWord[]
 }
 
 export interface LyricsResult {
@@ -29,6 +34,168 @@ export interface LyricsResult {
   matchHint: string | null
   /** true when we exhausted attempts/timeout without lyrics */
   unavailable: boolean
+}
+
+type StructuredEntry = {
+  lang?: string
+  kind?: string
+  synced?: boolean
+  line?: { start?: number; value: string }[]
+}
+
+/** Split inline dual-language forms: "원문||translation" */
+function splitInlineTranslation(
+  text: string,
+): { text: string; translation: string } | null {
+  if (!text.includes('||')) return null
+  const idx = text.indexOf('||')
+  const primary = text.slice(0, idx).trim()
+  const secondary = text.slice(idx + 2).trim()
+  if (!primary || !secondary) return null
+  return { text: primary, translation: secondary }
+}
+
+/**
+ * Fold bilingual LRC pairs into text + translation:
+ * consecutive lines with the same (or nearly same) timestamp, or "a||b" inline.
+ */
+export function mergePairedTranslations(lines: LyricLine[]): LyricLine[] {
+  if (!lines.length) return lines
+  const out: LyricLine[] = []
+  for (let i = 0; i < lines.length; i++) {
+    const cur = lines[i]
+    const inline = !cur.translation ? splitInlineTranslation(cur.text) : null
+    const base: LyricLine = inline
+      ? { ...cur, text: inline.text, translation: inline.translation }
+      : cur
+
+    const next = lines[i + 1]
+    if (
+      next &&
+      !base.translation &&
+      !next.translation &&
+      !splitInlineTranslation(next.text) &&
+      base.start != null &&
+      next.start != null &&
+      Math.abs(base.start - next.start) <= 0.08 &&
+      base.text.trim() &&
+      next.text.trim() &&
+      base.text.trim() !== next.text.trim()
+    ) {
+      out.push({ ...base, translation: next.text })
+      i += 1
+      continue
+    }
+    out.push(base)
+  }
+  return out
+}
+
+/** Attach a secondary lyric track as per-line translations. */
+export function attachTranslationTrack(
+  primary: LyricLine[],
+  secondary: LyricLine[],
+): LyricLine[] {
+  if (!primary.length || !secondary.length) return primary
+
+  if (primary.length === secondary.length) {
+    return primary.map((line, i) => {
+      if (line.translation) return line
+      const t = secondary[i]?.text?.trim()
+      return t && t !== line.text.trim() ? { ...line, translation: t } : line
+    })
+  }
+
+  const timedSec = secondary.filter(
+    (l): l is LyricLine & { start: number } =>
+      typeof l.start === 'number' && Number.isFinite(l.start),
+  )
+  if (timedSec.length && primary.some((l) => l.start != null)) {
+    return primary.map((line) => {
+      if (line.translation || line.start == null) return line
+      let best: (LyricLine & { start: number }) | null = null
+      let bestDist = Infinity
+      for (const s of timedSec) {
+        const d = Math.abs(s.start - line.start!)
+        if (d < bestDist) {
+          bestDist = d
+          best = s
+        }
+      }
+      if (!best || bestDist > 0.75) return line
+      const t = best.text.trim()
+      return t && t !== line.text.trim() ? { ...line, translation: t } : line
+    })
+  }
+
+  const n = Math.min(primary.length, secondary.length)
+  return primary.map((line, i) => {
+    if (i >= n || line.translation) return line
+    const t = secondary[i]?.text?.trim()
+    return t && t !== line.text.trim() ? { ...line, translation: t } : line
+  })
+}
+
+function scoreStructuredEntry(entry: StructuredEntry): number {
+  const lines = entry.line ?? []
+  if (!lines.length) return -1
+  let score = lines.length
+  if (entry.synced && lines.some((l) => l.start != null)) score += 1000
+  else if (lines.some((l) => l.start != null)) score += 500
+  const kind = (entry.kind || 'main').toLowerCase()
+  if (kind === 'main' || !entry.kind) score += 50
+  if (kind === 'translation' || kind === 'pronunciation') score -= 200
+  return score
+}
+
+function pickPrimaryEntry(entries: StructuredEntry[]): StructuredEntry | null {
+  const withLines = entries.filter((s) => s.line?.length)
+  if (!withLines.length) return null
+  let best = withLines[0]
+  let bestScore = scoreStructuredEntry(best)
+  for (let i = 1; i < withLines.length; i++) {
+    const s = scoreStructuredEntry(withLines[i])
+    if (s > bestScore) {
+      best = withLines[i]
+      bestScore = s
+    }
+  }
+  return best
+}
+
+function pickTranslationEntry(
+  entries: StructuredEntry[],
+  primary: StructuredEntry,
+): StructuredEntry | null {
+  const others = entries.filter((s) => s !== primary && s.line?.length)
+  if (!others.length) return null
+
+  const byKind = (kind: string) =>
+    others.find((s) => (s.kind || '').toLowerCase() === kind)
+
+  const translation = byKind('translation')
+  if (translation) return translation
+
+  const pronunciation = byKind('pronunciation')
+  if (pronunciation) return pronunciation
+
+  const primaryLang = (primary.lang || '').toLowerCase()
+  const otherLang = others.find((s) => {
+    const lang = (s.lang || '').toLowerCase()
+    if (!lang || lang === 'xxx' || lang === 'und') return false
+    if (!primaryLang || primaryLang === 'xxx' || primaryLang === 'und') {
+      return true
+    }
+    return lang !== primaryLang
+  })
+  return otherLang ?? null
+}
+
+function mapStructuredLines(entry: StructuredEntry): LyricLine[] {
+  return (entry.line ?? []).map((l) => ({
+    start: l.start != null ? Number(l.start) : undefined,
+    text: l.value,
+  }))
 }
 
 export const LYRICS_UNAVAILABLE_MSG =
@@ -79,6 +246,10 @@ function yieldToMain(): Promise<void> {
   })
 }
 
+function finalizeLines(lines: LyricLine[]): LyricLine[] {
+  return attachWordTimings(lines)
+}
+
 async function tryServerStructured(
   server: ServerConfig,
   song: Song,
@@ -86,18 +257,28 @@ async function tryServerStructured(
   try {
     const structured = await getLyricsBySongId(server, song.id)
     if (!structured.length) return null
-    const best =
-      structured.find((s) => s.synced && s.line?.length) ||
-      structured.find((s) => s.line?.length) ||
-      structured[0]
-    const lines: LyricLine[] = (best.line ?? []).map((l) => ({
-      start: l.start != null ? l.start / 1000 : undefined,
-      text: l.value,
-    }))
+    const best = pickPrimaryEntry(structured)
+    if (!best) return null
+
+    // OpenSubsonic: start is milliseconds. Some servers send seconds —
+    // normalizeLineStarts() corrects that using track duration.
+    let lines = mergePairedTranslations(
+      normalizeLineStarts(mapStructuredLines(best), song.duration),
+    )
+
+    const secondary = pickTranslationEntry(structured, best)
+    if (secondary) {
+      const secondaryLines = mergePairedTranslations(
+        normalizeLineStarts(mapStructuredLines(secondary), song.duration),
+      )
+      lines = attachTranslationTrack(lines, secondaryLines)
+    }
+
     if (!lines.length) return null
+    const timed = lines.some((l) => l.start != null)
     return {
-      lines,
-      synced: Boolean(best.synced && lines.some((l) => l.start != null)),
+      lines: timed ? finalizeLines(lines) : lines,
+      synced: timed,
       source: 'Your server',
       matchHint: null,
       unavailable: false,
@@ -105,6 +286,38 @@ async function tryServerStructured(
   } catch {
     return null
   }
+}
+
+/**
+ * Convert OpenSubsonic line starts to seconds.
+ * Spec says milliseconds; a few servers hand back seconds already.
+ */
+function normalizeLineStarts(
+  lines: LyricLine[],
+  durationSec?: number,
+): LyricLine[] {
+  const starts = lines
+    .map((l) => l.start)
+    .filter((s): s is number => typeof s === 'number' && Number.isFinite(s))
+  if (!starts.length) return lines
+  const max = Math.max(...starts)
+  const dur = durationSec && durationSec > 0 ? durationSec : 0
+  // Already seconds (e.g. 12.34, 185.0) — leave alone
+  const looksLikeSeconds =
+    max <= 600 && (dur <= 0 || max <= dur * 1.35)
+  if (looksLikeSeconds && max < 1000) {
+    // Ambiguous mid-range: if values are integers >> duration, treat as ms
+    if (dur > 0 && max > dur * 2) {
+      return lines.map((l) =>
+        l.start != null ? { ...l, start: l.start / 1000 } : l,
+      )
+    }
+    return lines
+  }
+  // Milliseconds (15000, 182340, …)
+  return lines.map((l) =>
+    l.start != null ? { ...l, start: l.start / 1000 } : l,
+  )
 }
 
 async function tryServerPlain(
@@ -121,7 +334,9 @@ async function tryServerPlain(
     const text = plain?.value?.trim()
     if (!text) return null
     return {
-      lines: text.split(/\r?\n/).map((t) => ({ text: t || ' ' })),
+      lines: mergePairedTranslations(
+        text.split(/\r?\n/).map((t) => ({ text: t || ' ' })),
+      ),
       synced: false,
       source: 'Your server',
       matchHint: null,
@@ -171,28 +386,40 @@ export async function fetchLyricsBackground(
   const work = (async (): Promise<LyricsResult> => {
     const deadline = Date.now() + timeoutMs
     let attempts = 0
+    let bestUnsynced: LyricsResult | null = null
 
     const remaining = () => Math.max(0, deadline - Date.now())
     const aborted = () => signal?.aborted === true
 
-    // Attempt pipeline: each discrete source counts toward maxAttempts
+    // Prefer timed lyrics. Plain server stubs used to short-circuit before
+    // LRCLIB could return a synced LRC — keep searching until we get sync
+    // or exhaust sources.
     const steps: Array<() => Promise<LyricsResult | null>> = []
 
     if (server) {
       steps.push(() => tryServerStructured(server, song))
-      steps.push(() => tryServerPlain(server, song))
     }
     if (fetchExternal) {
       steps.push(async () => {
         const external = await fetchExternal(song)
         if (!external?.lines?.length) return null
+        const lines = mergePairedTranslations(
+          external.lines.map((l) => ({
+            start: l.start,
+            text: l.text,
+            translation: l.translation,
+          })),
+        )
+        const synced = external.synced || lines.some((l) => l.start != null)
         return {
-          lines: external.lines,
-          synced: external.synced,
+          lines: synced ? finalizeLines(lines) : lines,
+          synced,
           source:
-            external.source === 'lrclib'
-              ? 'LRCLIB (online)'
-              : external.source,
+            external.source === 'lrclib-self'
+              ? 'LRCLIB (your server)'
+              : external.source === 'lrclib'
+                ? 'LRCLIB (online)'
+                : external.source,
           matchHint:
             external.matchedArtist || external.matchedTitle
               ? `Matched “${external.matchedTitle ?? ''}” — ${external.matchedArtist ?? ''}`
@@ -201,29 +428,35 @@ export async function fetchLyricsBackground(
         }
       })
     }
+    if (server) {
+      steps.push(() => tryServerPlain(server, song))
+    }
 
     for (const step of steps) {
-      if (aborted()) return emptyResult(true)
+      if (aborted()) return bestUnsynced ?? emptyResult(true)
       if (attempts >= maxAttempts) break
       if (remaining() <= 0) break
 
       attempts += 1
       await yieldToMain()
-      if (aborted()) return emptyResult(true)
+      if (aborted()) return bestUnsynced ?? emptyResult(true)
 
       const result = await withTimeout(step(), remaining())
       if (result === 'timeout') {
-        return emptyResult(true)
+        return bestUnsynced ?? emptyResult(true)
       }
       if (result && result.lines.length) {
-        sessionCache.set(song.id, result)
-        return result
+        if (result.synced) {
+          sessionCache.set(song.id, result)
+          return result
+        }
+        if (!bestUnsynced) bestUnsynced = result
       }
     }
 
-    const failed = emptyResult(true)
-    sessionCache.set(song.id, failed)
-    return failed
+    const final = bestUnsynced ?? emptyResult(true)
+    sessionCache.set(song.id, final)
+    return final
   })()
 
   inflight.set(song.id, work)
@@ -249,6 +482,16 @@ export function prefetchLyrics(opts: FetchLyricsOptions): void {
 
 export function getCachedLyrics(songId: string): LyricsResult | undefined {
   return sessionCache.get(songId)
+}
+
+/** Patch cached lyric lines (e.g. after attaching translations). */
+export function updateCachedLyricsLines(
+  songId: string,
+  lines: LyricLine[],
+): void {
+  const cached = sessionCache.get(songId)
+  if (!cached) return
+  sessionCache.set(songId, { ...cached, lines })
 }
 
 export function clearLyricsSessionCache(): void {

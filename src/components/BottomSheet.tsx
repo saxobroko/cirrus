@@ -1,8 +1,9 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { IconX } from './Icons'
 
 /**
  * Mobile bottom sheet — half or full snap, drag-down handle to dismiss.
+ * Keeps mounted briefly on close so the exit animation can finish.
  */
 export function BottomSheet({
   open,
@@ -22,15 +23,32 @@ export function BottomSheet({
 }) {
   const startY = useRef<number | null>(null)
   const sheetRef = useRef<HTMLDivElement>(null)
+  const [rendered, setRendered] = useState(open)
+  const [closing, setClosing] = useState(false)
 
   useEffect(() => {
-    if (!open) return
+    if (open) {
+      setRendered(true)
+      setClosing(false)
+      return
+    }
+    if (!rendered) return
+    setClosing(true)
+    const t = window.setTimeout(() => {
+      setRendered(false)
+      setClosing(false)
+    }, 240)
+    return () => window.clearTimeout(t)
+  }, [open, rendered])
+
+  useEffect(() => {
+    if (!rendered) return
     const prev = document.body.style.overflow
     document.body.style.overflow = 'hidden'
     return () => {
       document.body.style.overflow = prev
     }
-  }, [open])
+  }, [rendered])
 
   useEffect(() => {
     if (!open) return
@@ -41,10 +59,13 @@ export function BottomSheet({
     return () => window.removeEventListener('keydown', onKey)
   }, [open, onClose])
 
-  if (!open) return null
+  if (!rendered) return null
 
   return (
-    <div className="bottom-sheet-root" role="presentation">
+    <div
+      className={`bottom-sheet-root ${closing ? 'bottom-sheet-root--closing' : 'bottom-sheet-root--open'}`}
+      role="presentation"
+    >
       <button
         type="button"
         className="bottom-sheet-backdrop"
@@ -63,7 +84,7 @@ export function BottomSheet({
         onTouchEnd={(e) => {
           const start = startY.current
           startY.current = null
-          if (start == null) return
+          if (start == null || closing) return
           const end = e.changedTouches[0]?.clientY ?? start
           const dy = end - start
           // Pull down on handle area to close
@@ -79,19 +100,17 @@ export function BottomSheet({
             onClick={() => onToggleExpand?.()}
           />
         </div>
-        {(title || true) && (
-          <div className="bottom-sheet-head">
-            <h3 className="bottom-sheet-title">{title}</h3>
-            <button
-              type="button"
-              className="icon-btn touch-44"
-              onClick={onClose}
-              aria-label="Close"
-            >
-              <IconX size={20} />
-            </button>
-          </div>
-        )}
+        <div className="bottom-sheet-head">
+          <h3 className="bottom-sheet-title">{title}</h3>
+          <button
+            type="button"
+            className="icon-btn touch-44"
+            onClick={onClose}
+            aria-label="Close"
+          >
+            <IconX size={20} />
+          </button>
+        </div>
         <div className="bottom-sheet-body">{children}</div>
       </div>
     </div>

@@ -6,9 +6,12 @@ import {
   localLibraryConfig,
 } from '../api/types'
 import { health, testServerConfig } from '../api/account'
+import { ping } from '../api/subsonic'
 import { useConfigStore } from '../stores/config'
 import { useAuthStore } from '../stores/auth'
 import { useEnrichmentStore } from '../stores/enrichment'
+import { usePrefsStore } from '../stores/prefs'
+import { useConnectionStore } from '../lib/connection-mode'
 import { syncServiceWorkerAuth } from '../lib/sw-bridge'
 import { IconCloud, IconShield, IconCirrusMark, IconMusic, IconDisc } from './Icons'
 
@@ -24,7 +27,10 @@ export function Setup({ initial, onDone, asPage = true }: SetupProps) {
   const enrichmentEnabled = useEnrichmentStore((s) => s.enabled)
   const setEnrichmentEnabled = useEnrichmentStore((s) => s.setEnabled)
   const clearEnrichmentCache = useEnrichmentStore((s) => s.clearCache)
+  const lrclibBaseUrl = usePrefsStore((s) => s.lrclibBaseUrl)
+  const setLrclibBaseUrl = usePrefsStore((s) => s.setLrclibBaseUrl)
   const user = useAuthStore((s) => s.user)
+  const direct = useConnectionStore((s) => s.mode === 'direct')
 
   const [libraryInfo, setLibraryInfo] = useState<{
     libraryEnabled?: boolean
@@ -34,6 +40,7 @@ export function Setup({ initial, onDone, asPage = true }: SetupProps) {
 
   const initialLocal = isLocalLibrary(initial)
   const [mode, setMode] = useState<'choose' | 'local' | 'external'>(() => {
+    if (direct) return 'external'
     if (initialLocal) return 'local'
     if (initial?.url) return 'external'
     return 'choose'
@@ -52,16 +59,30 @@ export function Setup({ initial, onDone, asPage = true }: SetupProps) {
   })
 
   useEffect(() => {
+    if (direct) {
+      setLibraryInfo(null)
+      return
+    }
     void health()
       .then((h) => {
         setLibraryInfo(h)
-        // Auto-prefer local library when available and no prior config
-        if (!initial?.url && h.libraryEnabled && mode === 'choose') {
-          // stay on choose so user sees the card, but highlight library
-        }
       })
       .catch(() => setLibraryInfo(null))
-  }, [initial?.url, mode])
+  }, [initial?.url, mode, direct])
+
+  /** Ping music server — client-side in direct mode, via Cirrus when available */
+  const verifyServer = async (config: ServerConfig) => {
+    if (direct) {
+      const info = await ping(config)
+      return {
+        type: info.type,
+        version: info.version,
+        serverVersion: info.serverVersion,
+        openSubsonic: info.openSubsonic,
+      }
+    }
+    return testServerConfig(config)
+  }
 
   const update = <K extends keyof ServerConfig>(key: K, value: ServerConfig[K]) => {
     setForm((f) => ({ ...f, [key]: value }))
@@ -105,7 +126,7 @@ export function Setup({ initial, onDone, asPage = true }: SetupProps) {
       const config = localLibraryConfig(user?.username || 'user')
       await setServer(config)
       await syncServiceWorkerAuth(config)
-      const info = await testServerConfig(config)
+      const info = await verifyServer(config)
       setConnected(true, {
         type: info.type || 'cirrus',
         version: info.version,
@@ -132,7 +153,7 @@ export function Setup({ initial, onDone, asPage = true }: SetupProps) {
     setSuccess(null)
     const config = buildConfig()
     try {
-      const info = await testServerConfig(config)
+      const info = await verifyServer(config)
       setSuccess(
         `Connected to ${info.type || 'Subsonic'} ${info.serverVersion || info.version}${
           info.openSubsonic ? ' (OpenSubsonic)' : ''
@@ -153,7 +174,7 @@ export function Setup({ initial, onDone, asPage = true }: SetupProps) {
       await setServer(config)
       await syncServiceWorkerAuth(config)
       try {
-        const info = await testServerConfig(config)
+        const info = await verifyServer(config)
         setConnected(true, {
           type: info.type,
           version: info.version,
@@ -179,8 +200,9 @@ export function Setup({ initial, onDone, asPage = true }: SetupProps) {
           </div>
           <h1>Cirrus</h1>
           <p className="setup-tagline">
-            Use Cirrus as your music server (scan folders on disk) or connect an
-            existing Navidrome / Subsonic host — including Cloudflare Zero Trust.
+            {direct
+              ? 'Connect to your Navidrome or OpenSubsonic server. Credentials stay on this device.'
+              : 'Use Cirrus as your music server (scan folders on disk) or connect an existing Navidrome / Subsonic host — including Cloudflare Zero Trust.'}
           </p>
         </div>
       )}
@@ -188,7 +210,7 @@ export function Setup({ initial, onDone, asPage = true }: SetupProps) {
       <div className="setup-card">
         {!asPage && <h2>Server settings</h2>}
 
-        {(mode === 'choose' || (asPage && !initial?.url)) && (
+        {(mode === 'choose' || (asPage && !initial?.url && !direct)) && (
           <section className="form-section">
             <h3>
               <IconMusic size={16} /> Where is your music?
@@ -438,6 +460,22 @@ export function Setup({ initial, onDone, asPage = true }: SetupProps) {
                   checked={enrichmentEnabled}
                   onChange={(e) => setEnrichmentEnabled(e.target.checked)}
                 />
+              </label>
+              <label className="field">
+                <span>LRCLIB server (optional)</span>
+                <input
+                  type="url"
+                  inputMode="url"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="https://lyrics.example.com"
+                  value={lrclibBaseUrl}
+                  disabled={!enrichmentEnabled}
+                  onChange={(e) => setLrclibBaseUrl(e.target.value)}
+                />
+                <span className="field-hint">
+                  Self-hosted first, then public lrclib.net
+                </span>
               </label>
               <button
                 type="button"

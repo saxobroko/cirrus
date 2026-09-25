@@ -16,6 +16,7 @@ import {
 } from './Icons'
 import { cloudflareModeLabel } from '../lib/sw-bridge'
 import { isCloudflareEnabled } from '../lib/cloudflare'
+import { setConnectionMode, useConnectionStore } from '../lib/connection-mode'
 import { usePlayerStore } from '../stores/player'
 
 const nav: { id: ViewId; label: string; icon: typeof IconHome }[] = [
@@ -41,6 +42,7 @@ export function Sidebar() {
   const resetLocal = useConfigStore((s) => s.resetLocal)
   const user = useAuthStore((s) => s.user)
   const logout = useAuthStore((s) => s.logout)
+  const direct = useConnectionStore((s) => s.mode === 'direct')
   const autoplay = usePlayerStore((s) => s.autoplay)
   const startAutoplay = usePlayerStore((s) => s.startAutoplay)
   const setAutoplay = usePlayerStore((s) => s.setAutoplay)
@@ -102,6 +104,12 @@ export function Sidebar() {
             <div className="server-chip-meta">Cirrus account</div>
           </div>
         )}
+        {!user && direct && (
+          <div className="server-chip">
+            <div className="server-chip-name">Direct</div>
+            <div className="server-chip-meta">Navidrome on this device</div>
+          </div>
+        )}
         {server && (
           <div className="server-chip">
             <div className="server-chip-name">{server.name}</div>
@@ -131,12 +139,20 @@ export function Sidebar() {
           type="button"
           className="nav-item"
           onClick={() => {
+            if (direct) {
+              void clearServer()
+              setConnectionMode('cirrus')
+              logout()
+              resetLocal()
+              void useAuthStore.getState().bootstrap()
+              return
+            }
             logout()
             resetLocal()
           }}
         >
           <IconLogout size={18} />
-          <span>Sign out</span>
+          <span>{direct ? 'Disconnect' : 'Sign out'}</span>
         </button>
       </div>
     </aside>

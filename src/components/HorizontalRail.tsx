@@ -80,53 +80,53 @@ export function AlbumRail({
                     size={240}
                     alt={album.name}
                   />
+                  <div className="card-actions" role="group" aria-label={`Actions for ${album.name}`}>
+                    <button
+                      type="button"
+                      className="icon-btn card-action-primary"
+                      title="Play"
+                      aria-label={`Play ${album.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        if (server) {
+                          pushAlbum(album)
+                          void playAlbum(server, album).catch(() => {})
+                        }
+                      }}
+                    >
+                      <IconPlay size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="Add to queue"
+                      aria-label={`Queue ${album.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        if (server) void queueAlbum(server, album.id).catch(() => {})
+                      }}
+                    >
+                      <IconPlus size={14} />
+                    </button>
+                    {album.artistId && (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="Go to artist"
+                        aria-label={`Artist ${album.artist || ''}`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          goToArtist(server, album.artistId)
+                        }}
+                      >
+                        <IconUsers size={14} />
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div className="rail-card-name">{album.name}</div>
                 <div className="rail-card-meta">{album.artist}</div>
               </button>
-              <div className="card-actions" role="group" aria-label={`Actions for ${album.name}`}>
-                <button
-                  type="button"
-                  className="icon-btn card-action-primary"
-                  title="Play"
-                  aria-label={`Play ${album.name}`}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    if (server) {
-                      pushAlbum(album)
-                      void playAlbum(server, album).catch(() => {})
-                    }
-                  }}
-                >
-                  <IconPlay size={16} />
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  title="Add to queue"
-                  aria-label={`Queue ${album.name}`}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    if (server) void queueAlbum(server, album.id).catch(() => {})
-                  }}
-                >
-                  <IconPlus size={14} />
-                </button>
-                {album.artistId && (
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    title="Go to artist"
-                    aria-label={`Artist ${album.artist || ''}`}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      goToArtist(server, album.artistId)
-                    }}
-                  >
-                    <IconUsers size={14} />
-                  </button>
-                )}
-              </div>
             </div>
           ))}
         </div>

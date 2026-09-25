@@ -33,9 +33,18 @@
   --radius-sm: 10px;
   --radius-lg: 22px;
 
-  /* Motion */
-  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  /* Motion — UIKit-ish: snappy out, decisive in (not bouncy springs) */
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --ease-in: cubic-bezier(0.3, 0, 1, 1);
+  --ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+  /* Keep --ease-spring as alias so legacy rules stay calm */
+  --ease-spring: var(--ease-out);
+  --dur-tap: 100ms;
+  --dur-fast: 160ms;
+  --dur-page: 220ms;
+  --dur-sheet: 320ms;
+  --dur-sheet-out: 240ms;
+  --dur-theme: 320ms;
 
   --sidebar-w: 248px;
   --player-h: 92px;
@@ -71,6 +80,7 @@
 
 html {
   height: 100%;
+  height: 100dvh;
   width: 100%;
   overflow: hidden;
   /* Lock document — only inner panes scroll */
@@ -80,6 +90,7 @@ html {
 
 body {
   height: 100%;
+  height: 100dvh;
   width: 100%;
   margin: 0;
   min-width: 320px;
@@ -101,7 +112,19 @@ body {
   position: relative;
   z-index: 1;
   height: 100%;
+  height: 100dvh;
   width: 100%;
+  overflow: hidden;
+}
+
+/* Native Capacitor: fill the physical screen; safe areas come from CSS vars */
+html.cirrus-native,
+html.cirrus-native body,
+html.cirrus-native #root {
+  height: 100%;
+  height: 100dvh;
+  width: 100%;
+  max-width: 100%;
   overflow: hidden;
 }
 
@@ -126,15 +149,20 @@ body {
 }
 
 /* Fully covered by a fullscreen overlay: stop compositing it entirely */
-html.overlay-open .aurora {
-  display: none;
+html.overlay-open .aurora,
+html.overlay-open .app-dynamic-cover,
+body:has(.now-playing) .aurora,
+body:has(.now-playing) .app-dynamic-cover {
+  display: none !important;
+  visibility: hidden !important;
+  opacity: 0 !important;
 }
 
 .aurora-blob {
   position: absolute;
   border-radius: 50%;
   opacity: 0.95;
-  transition: background 2.4s ease;
+  transition: background var(--dur-theme) var(--ease-out);
 }
 
 .aurora-a {
@@ -213,7 +241,7 @@ html.overlay-open .aurora {
       hsl(calc(var(--tint-h) + 270) 100% 70% / 0.14),
       transparent 60%
     );
-  transition: background 2.4s ease;
+  transition: background var(--dur-theme) var(--ease-out);
 }
 
 /* Starfield — one static parallax layer. It used to be two animated

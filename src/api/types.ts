@@ -114,6 +114,8 @@ export interface StructuredLyricLine {
 
 export interface StructuredLyrics {
   lang?: string
+  /** OpenSubsonic songLyrics v2: main | translation | pronunciation */
+  kind?: string
   synced?: boolean
   displayArtist?: string
   displayTitle?: string

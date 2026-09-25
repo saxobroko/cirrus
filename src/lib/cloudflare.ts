@@ -43,8 +43,14 @@ export function buildCloudflareHeaders(cf: CloudflareConfig): Record<string, str
 /**
  * When Zero Trust is enabled, route Subsonic traffic through the Cirrus API
  * proxy so CF service tokens are applied server-side (reliable for audio/cover).
+ * Direct Navidrome mode has no Cirrus proxy — attach headers client-side instead.
  */
 export function shouldUseServerProxy(cf: CloudflareConfig): boolean {
+  try {
+    if (localStorage.getItem('cirrus-connection-mode') === 'direct') return false
+  } catch {
+    /* ignore */
+  }
   return isCloudflareEnabled(cf)
 }
 

@@ -129,6 +129,12 @@ export function getApiBase(): string {
 /** Whether the native app still needs the user to enter a Cirrus server URL */
 export function needsApiBaseSetup(): boolean {
   if (!isNativeShell()) return false
+  // Direct Navidrome mode never needs a Cirrus host
+  try {
+    if (localStorage.getItem('cirrus-connection-mode') === 'direct') return false
+  } catch {
+    /* ignore */
+  }
   return !getApiBase()
 }
 

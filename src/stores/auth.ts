@@ -9,6 +9,7 @@ import {
   register as apiRegister,
 } from '../api/account'
 import { needsApiBaseSetup } from '../lib/api-base'
+import { isDirectMode } from '../lib/connection-mode'
 import { usePrefsStore } from './prefs'
 
 interface AuthState {
@@ -37,6 +38,18 @@ export const useAuthStore = create<AuthState>((set) => ({
 
   bootstrap: async () => {
     try {
+      // Direct Navidrome — no Cirrus account session
+      if (isDirectMode()) {
+        set({
+          user: null,
+          token: null,
+          booting: false,
+          allowRegister: false,
+          bootstrapMode: false,
+        })
+        return
+      }
+
       // Native app with no Cirrus host yet — skip health, show login with URL field
       if (needsApiBaseSetup()) {
         set({

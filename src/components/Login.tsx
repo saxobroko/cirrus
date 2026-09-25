@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useAuthStore } from '../stores/auth'
 import { testCirrusConnection } from '../api/account'
-import { IconCirrusMark, IconShield } from './Icons'
+import { IconCirrusMark, IconDisc, IconShield } from './Icons'
 import {
   getApiBase,
   getHostCloudflare,
@@ -13,6 +13,7 @@ import {
   validateApiBaseUrl,
   type CirrusHostCf,
 } from '../lib/api-base'
+import { setConnectionMode } from '../lib/connection-mode'
 
 /** Strip iOS autofill / paste junk */
 function cleanUsername(raw: string): string {
@@ -28,10 +29,12 @@ export function Login() {
   const login = useAuthStore((s) => s.login)
   const register = useAuthStore((s) => s.register)
   const bootstrapAuth = useAuthStore((s) => s.bootstrap)
+  const logout = useAuthStore((s) => s.logout)
 
   const native = useMemo(() => isNativeShell(), [])
   const savedCf = useMemo(() => getHostCloudflare(), [])
 
+  const [path, setPath] = useState<'choose' | 'cirrus'>('choose')
   const [mode, setMode] = useState<'login' | 'register'>('login')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
@@ -51,6 +54,18 @@ export function Login() {
   const [busy, setBusy] = useState(false)
 
   const showServerField = native || Boolean(getStoredApiBase()) || true
+
+  const chooseDirect = () => {
+    logout()
+    setConnectionMode('direct')
+    void bootstrapAuth()
+  }
+
+  const chooseCirrus = () => {
+    setConnectionMode('cirrus')
+    setPath('cirrus')
+    void bootstrapAuth()
+  }
 
   const persistHostConfig = () => {
     if (native || cirrusUrl.trim() || showServerField) {
@@ -115,6 +130,7 @@ export function Login() {
     setInfo(null)
     setBusy(true)
     try {
+      setConnectionMode('cirrus')
       persistHostConfig()
 
       const u = cleanUsername(username)
@@ -167,12 +183,53 @@ export function Login() {
         </div>
         <h1>Cirrus</h1>
         <p className="setup-tagline">
-          Cirrus holds your Navidrome credentials and Cloudflare tokens so the app
-          can play music that lives behind Zero Trust.
+          {path === 'choose'
+            ? 'Play your Navidrome library directly, or use a Cirrus host for accounts and Zero Trust.'
+            : 'Cirrus holds your Navidrome credentials and Cloudflare tokens so the app can play music that lives behind Zero Trust.'}
         </p>
       </div>
 
       <div className="setup-card">
+        {path === 'choose' ? (
+          <section className="form-section">
+            <h3>How do you want to connect?</h3>
+            <div className="setup-mode-grid">
+              <button
+                type="button"
+                className="setup-mode-card"
+                onClick={chooseDirect}
+              >
+                <IconDisc size={28} />
+                <strong>Navidrome directly</strong>
+                <span>
+                  Enter your music server URL — no Cirrus host required. Settings
+                  stay on this device.
+                </span>
+              </button>
+              <button
+                type="button"
+                className="setup-mode-card"
+                onClick={chooseCirrus}
+              >
+                <IconCirrusMark size={28} />
+                <strong>Cirrus account</strong>
+                <span>
+                  Multi-device sync, optional Cirrus library, Cloudflare Zero Trust
+                  proxy
+                </span>
+              </button>
+            </div>
+          </section>
+        ) : (
+          <>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          style={{ marginBottom: '0.75rem' }}
+          onClick={() => setPath('choose')}
+        >
+          ← Back
+        </button>
         <div className="auth-tabs">
           <button
             type="button"
@@ -357,6 +414,8 @@ export function Login() {
           above), the iOS app uses native HTTP + a Service Token so login works.
           Audio still works best when Cirrus is reachable without a browser login.
         </p>
+          </>
+        )}
       </div>
     </div>
   )

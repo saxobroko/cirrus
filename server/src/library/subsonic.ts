@@ -27,7 +27,7 @@ import {
 import { isPathUnderMusicRoots, recordPlay } from './scanner.js'
 import {
   fetchLrclibLyrics,
-  parseStoredToStructured,
+  parseStoredToStructuredList,
   toPlainLyrics,
   type StoredLyrics,
 } from './lyrics.js'
@@ -816,17 +816,23 @@ export function registerSubsonicRoutes(
           if (!stored?.text?.trim()) {
             return reply.send(ok({ lyricsList: { structuredLyrics: [] } }))
           }
-          const structured = parseStoredToStructured(
+          const enhanced =
+            params.enhanced === 'true' || params.enhanced === '1'
+          const list = parseStoredToStructuredList(
             stored.text,
             stored.synced,
-          )
-          structured.displayArtist = song.artist_name || undefined
-          structured.displayTitle = song.title || undefined
+          ).map((structured) => ({
+            ...structured,
+            displayArtist: song.artist_name || undefined,
+            displayTitle: song.title || undefined,
+          }))
+          // songLyrics v1: only main track. v2 (enhanced): include translation layers.
+          const structuredLyrics = enhanced
+            ? list
+            : list.filter((s) => !s.kind || s.kind === 'main')
           return reply.send(
             ok({
-              lyricsList: {
-                structuredLyrics: [structured],
-              },
+              lyricsList: { structuredLyrics },
             }),
           )
         }

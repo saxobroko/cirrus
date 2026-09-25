@@ -342,6 +342,30 @@ export function IconMic(p: IconProps) {
   )
 }
 
+/** Lyrics — quote bubble (matches common player chrome) */
+export function IconLyrics(p: IconProps) {
+  return (
+    <svg {...base(p)}>
+      <path d="M6 7h7a3 3 0 0 1 3 3v4a3 3 0 0 1-3 3H9l-4 3v-3H6a3 3 0 0 1-3-3v-4a3 3 0 0 1 3-3z" />
+      <path d="M9 11h.01M12.5 11h.01" strokeWidth={2.25} />
+    </svg>
+  )
+}
+
+/** Translate — latin A + character strokes (toggle bilingual lyrics) */
+export function IconTranslate(p: IconProps) {
+  return (
+    <svg {...base(p)}>
+      <path d="M4.5 7h7" />
+      <path d="M8 7v11" />
+      <path d="M6 18h4" />
+      <path d="M13.5 11.5h7" />
+      <path d="M15 7l5.5 12" />
+      <path d="M20.5 7l-3.2 7" />
+    </svg>
+  )
+}
+
 export function IconPlusCircle(p: IconProps) {
   return (
     <svg {...base(p)}>

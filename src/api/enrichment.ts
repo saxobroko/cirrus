@@ -3,7 +3,7 @@
  *
  * Sources (no API keys, browser-friendly):
  * - Cover art: Apple iTunes Search API (rewrite artwork size for hi-res)
- * - Lyrics: LRCLIB (synced + plain crowdsourced lyrics)
+ * - Lyrics: LRCLIB — optional self-hosted instance first, then public lrclib.net
  *
  * Genius.com is not used directly — official API needs a key, and HTML
  * scraping is blocked by CORS / ToS from a pure browser client. LRCLIB
@@ -20,12 +20,49 @@ import {
   stringSimilarity,
 } from '../lib/metadata'
 
+/** Public crowdsourced LRCLIB (always used as final fallback). */
+export const PUBLIC_LRCLIB_BASE = 'https://lrclib.net'
+
+export type LrclibSource = 'lrclib' | 'lrclib-self'
+
 export interface EnrichedLyrics {
-  lines: { start?: number; text: string }[]
+  lines: { start?: number; text: string; translation?: string }[]
   synced: boolean
-  source: 'navidrome' | 'lrclib'
+  source: 'navidrome' | LrclibSource
   matchedTitle?: string
   matchedArtist?: string
+}
+
+export interface EnrichLyricsOptions {
+  /** Self-hosted LRCLIB origin (e.g. https://lyrics.home). Tried before public. */
+  lrclibBaseUrl?: string | null
+}
+
+/** Normalize a user/env LRCLIB base to origin (+ optional path), no trailing slash /api. */
+export function normalizeLrclibBase(
+  raw: string | null | undefined,
+): string | null {
+  const t = (raw || '').trim()
+  if (!t) return null
+  try {
+    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(t) ? t : `https://${t}`
+    const u = new URL(withScheme)
+    let path = u.pathname.replace(/\/+$/, '')
+    if (path.endsWith('/api')) path = path.slice(0, -4).replace(/\/+$/, '')
+    const base = `${u.origin}${path === '/' ? '' : path}`.replace(/\/+$/, '')
+    return base || null
+  } catch {
+    return null
+  }
+}
+
+/** Ordered bases to try: self-hosted (if set and distinct), then public. */
+export function lrclibBases(preferred?: string | null): string[] {
+  const custom = normalizeLrclibBase(preferred)
+  if (custom && custom !== PUBLIC_LRCLIB_BASE) {
+    return [custom, PUBLIC_LRCLIB_BASE]
+  }
+  return [PUBLIC_LRCLIB_BASE]
 }
 
 export interface EnrichedCover {
@@ -112,12 +149,56 @@ function scoreLyricsHit(
   return t * 0.5 + a * 0.3 + d * 0.2 + hasText
 }
 
-async function fetchLrclib(
+const LRCLIB_CLIENT =
+  'Cirrus/1.0 (https://github.com/err-no-response/cirrus)'
+
+function hitToEnriched(
+  hit: LrcLibHit,
+  source: LrclibSource,
+): EnrichedLyrics | null {
+  if (hit.instrumental) {
+    return {
+      lines: [{ text: '♪ Instrumental' }],
+      synced: false,
+      source,
+      matchedTitle: hit.trackName,
+      matchedArtist: hit.artistName,
+    }
+  }
+  if (hit.syncedLyrics?.trim()) {
+    const lines = parseLrc(hit.syncedLyrics)
+    if (lines.length) {
+      return {
+        lines,
+        synced: lines.some((l) => l.start != null),
+        source,
+        matchedTitle: hit.trackName,
+        matchedArtist: hit.artistName,
+      }
+    }
+  }
+  if (hit.plainLyrics?.trim()) {
+    return {
+      lines: plainToLines(hit.plainLyrics),
+      synced: false,
+      source,
+      matchedTitle: hit.trackName,
+      matchedArtist: hit.artistName,
+    }
+  }
+  return null
+}
+
+async function fetchLrclibFromBase(
+  base: string,
   title: string,
   artist: string,
   album: string,
   duration: number,
-): Promise<EnrichedLyrics | null> {
+): Promise<LrcLibHit | null> {
+  const root = base.replace(/\/+$/, '')
+  const headers = { 'Lrclib-Client': LRCLIB_CLIENT }
+
   const tryGet = async (): Promise<LrcLibHit | null> => {
     if (!title) return null
     const params = new URLSearchParams({
@@ -127,9 +208,7 @@ async function fetchLrclib(
     })
     if (duration > 0) params.set('duration', String(Math.round(duration)))
     try {
-      const res = await fetch(`https://lrclib.net/api/get?${params}`, {
-        headers: { 'Lrclib-Client': 'Cirrus/1.0 (https://github.com/cirrus-player)' },
-      })
+      const res = await fetch(`${root}/api/get?${params}`, { headers })
       if (res.status === 404) return null
       if (!res.ok) return null
       return (await res.json()) as LrcLibHit
@@ -147,9 +226,7 @@ async function fetchLrclib(
     if (album) params.set('album_name', album)
     if (!title) params.set('q', q)
     try {
-      const res = await fetch(`https://lrclib.net/api/search?${params}`, {
-        headers: { 'Lrclib-Client': 'Cirrus/1.0 (https://github.com/cirrus-player)' },
-      })
+      const res = await fetch(`${root}/api/search?${params}`, { headers })
       if (!res.ok) return null
       const hits = (await res.json()) as LrcLibHit[]
       if (!Array.isArray(hits) || !hits.length) return null
@@ -172,37 +249,23 @@ async function fetchLrclib(
   if (!hit || (!hit.syncedLyrics && !hit.plainLyrics)) {
     hit = await trySearch()
   }
-  if (!hit) return null
-  if (hit.instrumental) {
-    return {
-      lines: [{ text: '♪ Instrumental' }],
-      synced: false,
-      source: 'lrclib',
-      matchedTitle: hit.trackName,
-      matchedArtist: hit.artistName,
-    }
-  }
+  return hit
+}
 
-  if (hit.syncedLyrics?.trim()) {
-    const lines = parseLrc(hit.syncedLyrics)
-    if (lines.length) {
-      return {
-        lines,
-        synced: lines.some((l) => l.start != null),
-        source: 'lrclib',
-        matchedTitle: hit.trackName,
-        matchedArtist: hit.artistName,
-      }
-    }
-  }
-  if (hit.plainLyrics?.trim()) {
-    return {
-      lines: plainToLines(hit.plainLyrics),
-      synced: false,
-      source: 'lrclib',
-      matchedTitle: hit.trackName,
-      matchedArtist: hit.artistName,
-    }
+async function fetchLrclib(
+  title: string,
+  artist: string,
+  album: string,
+  duration: number,
+  preferredBase?: string | null,
+): Promise<EnrichedLyrics | null> {
+  for (const base of lrclibBases(preferredBase)) {
+    const hit = await fetchLrclibFromBase(base, title, artist, album, duration)
+    if (!hit) continue
+    const source: LrclibSource =
+      base === PUBLIC_LRCLIB_BASE ? 'lrclib' : 'lrclib-self'
+    const enriched = hitToEnriched(hit, source)
+    if (enriched) return enriched
   }
   return null
 }
@@ -549,17 +612,29 @@ export async function enrichAlbumCover(
   return cover
 }
 
-export async function enrichLyrics(song: Song): Promise<EnrichedLyrics | null> {
+export async function enrichLyrics(
+  song: Song,
+  opts?: EnrichLyricsOptions,
+): Promise<EnrichedLyrics | null> {
   const id = resolveSearchIdentity(song)
-  return fetchLrclib(id.title, id.artist, id.album, id.duration)
+  return fetchLrclib(
+    id.title,
+    id.artist,
+    id.album,
+    id.duration,
+    opts?.lrclibBaseUrl,
+  )
 }
 
 /** Full enrichment package for a track. */
-export async function enrichTrack(song: Song): Promise<TrackEnrichment> {
+export async function enrichTrack(
+  song: Song,
+  opts?: EnrichLyricsOptions,
+): Promise<TrackEnrichment> {
   const identity = resolveSearchIdentity(song)
   const [cover, lyrics] = await Promise.all([
     enrichCover(song),
-    enrichLyrics(song),
+    enrichLyrics(song, opts),
   ])
   return {
     songId: song.id,

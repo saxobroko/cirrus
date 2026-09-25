@@ -7,14 +7,17 @@ import {
   useState,
   type CSSProperties,
 } from 'react'
+import { createPortal } from 'react-dom'
 import type { Album, Song } from '../api/types'
-import { getAlbum, getSimilarSongs2, getRandomSongs } from '../api/subsonic'
+import { getAlbum, getSimilarSongs2, getRandomSongs, coverArtUrl, setRating } from '../api/subsonic'
+import { extractCoverPalette } from '../lib/cover-theme'
 import { useConfigStore } from '../stores/config'
 import { useEnrichmentStore } from '../stores/enrichment'
 import { useHistoryStore } from '../stores/history'
 import { useLikedStore } from '../stores/liked'
 import { usePlayerStore } from '../stores/player'
 import { usePrefsStore, type StreamQuality } from '../stores/prefs'
+import { playbackQuality } from '../lib/stream-playback'
 import { useSleepStore, type SleepMinutes } from '../stores/sleep'
 import { useToastStore } from '../stores/toast'
 import { useTrackNotesStore } from '../stores/trackNotes'
@@ -26,8 +29,15 @@ import {
   fetchLyricsBackground,
   getCachedLyrics,
   LYRICS_UNAVAILABLE_MSG,
+  updateCachedLyricsLines,
   type LyricLine,
 } from '../lib/lyrics'
+import { attachWordTimings } from '../lib/lyric-words'
+import {
+  applyTranslations,
+  preferredLyricsLang,
+  translateLyricTexts,
+} from '../api/translate-lyrics'
 import {
   playNext,
   addToQueue,
@@ -41,14 +51,15 @@ import { ExplicitBadge } from './ExplicitBadge'
 import { PlaylistEditor } from './PlaylistEditor'
 import { BottomSheet } from './BottomSheet'
 import { AudioVisualizer } from './AudioVisualizer'
+import { SyncedLyricText } from './SyncedLyricText'
 import { useIsMobile } from '../lib/use-media-query'
 import { formatTime, formatDuration } from '../lib/format'
 import {
   IconX,
   IconPlay,
   IconPause,
-  IconMic,
-  IconExpand,
+  IconLyrics,
+  IconTranslate,
   IconSkipBack,
   IconSkipForward,
   IconChevronLeft,
@@ -66,6 +77,8 @@ import {
   IconMoon,
   IconMusic,
   IconVisualizer,
+  IconVolume,
+  IconVolumeMute,
 } from './Icons'
 
 interface NowPlayingProps {
@@ -107,6 +120,58 @@ function useActiveLyricIndex(lines: LyricLine[], synced: boolean, offset = 0): n
     return idx
   }, [lines, synced, time, offset])
 }
+
+/** One-line karaoke peek under the cover (Symfonium-style).
+ * Always mounts a fixed-height slot so ratings don't jump when lyrics
+ * appear, clear, or gain a translation. */
+const LyricPeek = memo(function LyricPeek({
+  lines,
+  synced,
+  offset = 0,
+  showTranslation = true,
+}: {
+  lines: LyricLine[]
+  synced: boolean
+  offset?: number
+  showTranslation?: boolean
+}) {
+  const activeIndex = useActiveLyricIndex(lines, synced, offset)
+  const line = synced && activeIndex >= 0 ? lines[activeIndex] : null
+  const text = line?.text?.trim() || ''
+  const translation =
+    showTranslation && text && line?.translation?.trim()
+      ? line.translation.trim()
+      : ''
+
+  return (
+    <p
+      className={`np-lyric-peek ${text ? '' : 'is-empty'}`}
+      aria-hidden={!text}
+    >
+      <span className="np-lyric-peek-note" aria-hidden>
+        ♪
+      </span>
+      <span className="np-lyric-peek-stack">
+        <span className="np-lyric-peek-main">
+          {line && text ? (
+            <SyncedLyricText
+              line={line}
+              active
+              offset={offset}
+              mode="peek"
+            />
+          ) : (
+            '\u00a0'
+          )}
+        </span>
+        <span className="np-lyric-peek-tr">{translation || '\u00a0'}</span>
+      </span>
+      <span className="np-lyric-peek-note" aria-hidden>
+        ♪
+      </span>
+    </p>
+  )
+})
 
 
 type NpTab = 'lyrics' | 'upnext' | 'album' | 'more'
@@ -164,6 +229,7 @@ const LyricsScroller = memo(function LyricsScroller({
   synced,
   offset = 0,
   follow,
+  showTranslation = true,
   onReleaseFollow,
   onSeekLine,
   onCopyLine,
@@ -172,6 +238,7 @@ const LyricsScroller = memo(function LyricsScroller({
   synced: boolean
   offset?: number
   follow: boolean
+  showTranslation?: boolean
   onReleaseFollow: () => void
   onSeekLine: (line: LyricLine) => void
   onCopyLine: (line: LyricLine) => void
@@ -238,32 +305,55 @@ const LyricsScroller = memo(function LyricsScroller({
         if (touchActiveRef.current) release()
       }}
     >
-      {lines.map((line, i) => (
-        <div
-          key={i}
-          ref={i === activeIndex ? activeRef : undefined}
-          className={`lyrics-line ${i === activeIndex ? 'active' : ''} ${
-            synced && i < activeIndex ? 'passed' : ''
-          }`}
-        >
-          <button
-            type="button"
-            className="lyrics-line-main"
-            onClick={() => onSeekLine(line)}
+      {lines.map((line, i) => {
+        const translation =
+          showTranslation && line.translation?.trim()
+            ? line.translation.trim()
+            : null
+        const isActive = i === activeIndex
+        const isPassed = synced && i < activeIndex
+        return (
+          <div
+            key={i}
+            ref={isActive ? activeRef : undefined}
+            className={`lyrics-line ${isActive ? 'active' : ''} ${
+              isPassed ? 'passed' : ''
+            } ${translation ? 'has-tr' : ''}`}
           >
-            {line.text}
-          </button>
-          <button
-            type="button"
-            className="lyrics-line-copy"
-            title="Copy line"
-            aria-label="Copy lyric line"
-            onClick={() => onCopyLine(line)}
-          >
-            <IconPlus size={12} />
-          </button>
-        </div>
-      ))}
+            <button
+              type="button"
+              className="lyrics-line-main"
+              onClick={() => onSeekLine(line)}
+            >
+              <span className="lyrics-line-text">
+                {synced ? (
+                  <SyncedLyricText
+                    line={line}
+                    active={isActive}
+                    passed={isPassed}
+                    offset={offset}
+                    mode="list"
+                  />
+                ) : (
+                  line.text
+                )}
+              </span>
+              {translation ? (
+                <span className="lyrics-line-tr">{translation}</span>
+              ) : null}
+            </button>
+            <button
+              type="button"
+              className="lyrics-line-copy"
+              title="Copy line"
+              aria-label="Copy lyric line"
+              onClick={() => onCopyLine(line)}
+            >
+              <IconPlus size={12} />
+            </button>
+          </div>
+        )
+      })}
     </div>
   )
 })
@@ -273,38 +363,108 @@ const FocusLyricsList = memo(function FocusLyricsList({
   lines,
   synced,
   offset = 0,
+  follow,
+  showTranslation = true,
+  onReleaseFollow,
   onSeekLine,
 }: {
   lines: LyricLine[]
   synced: boolean
   offset?: number
+  follow: boolean
+  showTranslation?: boolean
+  onReleaseFollow: () => void
   onSeekLine: (line: LyricLine) => void
 }) {
   const activeIndex = useActiveLyricIndex(lines, synced, offset)
-  const activeRef = useRef<HTMLDivElement>(null)
+  const activeRef = useRef<HTMLButtonElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
   const lastIndexRef = useRef(-1)
+  const programScrollRef = useRef(false)
 
   useEffect(() => {
+    lastIndexRef.current = -1
+  }, [lines])
+
+  useEffect(() => {
+    if (!follow || !synced) return
     if (activeIndex < 0 || activeIndex === lastIndexRef.current) return
+    if (!activeRef.current || !scrollRef.current) return
     lastIndexRef.current = activeIndex
-    activeRef.current?.scrollIntoView({ block: 'center', behavior: 'auto' })
-  }, [activeIndex])
+    const parent = scrollRef.current
+    const el = activeRef.current
+    const parentRect = parent.getBoundingClientRect()
+    const elRect = el.getBoundingClientRect()
+    const elMid =
+      parent.scrollTop + (elRect.top - parentRect.top) + elRect.height / 2
+    // Keep the active line in the upper-middle third (karaoke feel)
+    const top = Math.max(0, elMid - parent.clientHeight * 0.32)
+    programScrollRef.current = true
+    parent.scrollTo({ top, behavior: 'auto' })
+    window.setTimeout(() => {
+      programScrollRef.current = false
+    }, 80)
+  }, [activeIndex, follow, synced])
 
   return (
-    <>
-      {lines.map((line, i) => (
-        <div
-          key={i}
-          ref={i === activeIndex ? activeRef : undefined}
-          className={`lyrics-line ${i === activeIndex ? 'active' : ''} ${
-            synced && i < activeIndex ? 'passed' : ''
-          }`}
-          onClick={() => onSeekLine(line)}
-        >
-          {line.text}
-        </div>
-      ))}
-    </>
+    <div
+      ref={scrollRef}
+      className={`np-lyrics-rail ${synced ? 'is-synced' : 'is-plain'} ${
+        follow ? 'is-following' : 'is-free'
+      }`}
+      onTouchStart={() => {
+        if (!programScrollRef.current) onReleaseFollow()
+      }}
+      onWheel={() => {
+        if (!programScrollRef.current) onReleaseFollow()
+      }}
+    >
+      <div className="np-lyrics-rail-pad" aria-hidden />
+      {lines.map((line, i) => {
+        const state =
+          !synced || activeIndex < 0
+            ? 'idle'
+            : i === activeIndex
+              ? 'active'
+              : i < activeIndex
+                ? 'passed'
+                : 'upcoming'
+        const dist = activeIndex >= 0 ? Math.abs(i - activeIndex) : 0
+        const translation =
+          showTranslation && line.translation?.trim()
+            ? line.translation.trim()
+            : null
+        return (
+          <button
+            key={i}
+            type="button"
+            ref={i === activeIndex ? activeRef : undefined}
+            className={`np-lyric ${state} ${translation ? 'has-tr' : ''}`}
+            data-dist={Math.min(dist, 4)}
+            onClick={() => onSeekLine(line)}
+            disabled={!synced || line.start == null}
+          >
+            <span className="np-lyric-text">
+              {synced ? (
+                <SyncedLyricText
+                  line={line}
+                  active={state === 'active'}
+                  passed={state === 'passed'}
+                  offset={offset}
+                  mode="focus"
+                />
+              ) : (
+                line.text
+              )}
+            </span>
+            {translation ? (
+              <span className="np-lyric-tr">{translation}</span>
+            ) : null}
+          </button>
+        )
+      })}
+      <div className="np-lyrics-rail-pad np-lyrics-rail-pad--end" aria-hidden />
+    </div>
   )
 })
 
@@ -319,6 +479,8 @@ const NpProgress = memo(function NpProgress({
   onSeek,
   onSeekStart,
   onSeekEnd,
+  remaining = false,
+  hideSeekBtns = false,
 }: {
   duration: number
   fallbackDuration: number
@@ -329,6 +491,9 @@ const NpProgress = memo(function NpProgress({
   onSeek: (t: number) => void
   onSeekStart?: () => void
   onSeekEnd?: () => void
+  /** Show -m:ss remaining on the right instead of total duration */
+  remaining?: boolean
+  hideSeekBtns?: boolean
 }) {
   const time = usePlaybackTime()
   const [seekPreview, setSeekPreview] = useState<number | null>(null)
@@ -337,6 +502,7 @@ const NpProgress = memo(function NpProgress({
   const seekMax =
     duration > 0 ? duration : Math.max(shownTime + 30, fallbackDuration, 1)
   const progress = seekMax > 0 ? (shownTime / seekMax) * 100 : 0
+  const left = Math.max(0, seekMax - shownTime)
 
   // A/B loop — only jump when we actually cross B, and never while the user
   // has hold of the slider.
@@ -411,21 +577,23 @@ const NpProgress = memo(function NpProgress({
       />
       <div className="now-playing-times">
         <span>{formatTime(shownTime)}</span>
-        <span>{formatTime(duration > 0 ? duration : seekMax)}</span>
+        <span>{remaining ? `-${formatTime(left)}` : formatTime(seekMax)}</span>
       </div>
-      <div className="np-seek-btns desktop-only">
-        {([-10, -30, 30, 10] as const).map((d) => (
-          <button
-            key={d}
-            type="button"
-            className="btn btn-ghost btn-sm touch-44"
-            onClick={() => seekBy(d)}
-            title={d < 0 ? `Back ${-d}s` : `Forward ${d}s`}
-          >
-            {d < 0 ? `−${-d}s` : `+${d}s`}
-          </button>
-        ))}
-      </div>
+      {!hideSeekBtns && (
+        <div className="np-seek-btns desktop-only">
+          {([-10, -30, 30, 10] as const).map((d) => (
+            <button
+              key={d}
+              type="button"
+              className="btn btn-ghost btn-sm touch-44"
+              onClick={() => seekBy(d)}
+              title={d < 0 ? `Back ${-d}s` : `Forward ${d}s`}
+            >
+              {d < 0 ? `−${-d}s` : `+${d}s`}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   )
 })
@@ -452,6 +620,11 @@ export function NowPlaying({
   const repeat = usePlayerStore((s) => s.repeat)
   const toggleShuffle = usePlayerStore((s) => s.toggleShuffle)
   const cycleRepeat = usePlayerStore((s) => s.cycleRepeat)
+  const volume = usePlayerStore((s) => s.volume)
+  const muted = usePlayerStore((s) => s.muted)
+  const setVolume = usePlayerStore((s) => s.setVolume)
+  const toggleMute = usePlayerStore((s) => s.toggleMute)
+  const setQueueOpen = usePlayerStore((s) => s.setQueueOpen)
   const queueSource = usePlayerStore((s) => s.queueSource)
   const queueSourceLabel = usePlayerStore((s) => s.queueSourceLabel)
   const autoplay = usePlayerStore((s) => s.autoplay)
@@ -460,6 +633,8 @@ export function NowPlaying({
   const enrichmentEnabled = useEnrichmentStore((s) => s.enabled)
   const cached = useEnrichmentStore((s) => s.cache[song.id])
   const lyricsFollowPref = usePrefsStore((s) => s.lyricsFollow)
+  const lyricsShowTranslation = usePrefsStore((s) => s.lyricsShowTranslation) ?? true
+  const setLyricsShowTranslation = usePrefsStore((s) => s.setLyricsShowTranslation)
   const streamQuality = usePrefsStore((s) => s.streamQuality)
   const setStreamQuality = usePrefsStore((s) => s.setStreamQuality)
   const softCrossfade = usePrefsStore((s) => s.softCrossfade)
@@ -479,10 +654,68 @@ export function NowPlaying({
   const setSleep = useSleepStore((s) => s.setSleep)
   const clearSleep = useSleepStore((s) => s.clear)
   const setPlaying = usePlayerStore((s) => s.setPlaying)
+  const patchSongInQueue = usePlayerStore((s) => s.patchSongInQueue)
+
+  const [ratingBusy, setRatingBusy] = useState(false)
+  const userRating = typeof song.userRating === 'number' ? song.userRating : 0
+
+  const rateSong = useCallback(
+    async (value: number) => {
+      if (!server || ratingBusy) return
+      // Tap the current rating again to clear
+      const next = value === userRating ? 0 : value
+      setRatingBusy(true)
+      patchSongInQueue(song.id, { userRating: next })
+      try {
+        await setRating(server, song.id, next)
+        toast(next === 0 ? 'Rating cleared' : `Rated ${next}★`)
+      } catch {
+        patchSongInQueue(song.id, { userRating })
+        toast('Could not save rating')
+      } finally {
+        setRatingBusy(false)
+      }
+    },
+    [server, ratingBusy, userRating, patchSongInQueue, song.id, toast],
+  )
+
+  const toggleQualityTip = useCallback(() => {
+    setQualityTip((open) => {
+      const next = !open
+      if (qualityTipTimer.current != null) {
+        window.clearTimeout(qualityTipTimer.current)
+        qualityTipTimer.current = null
+      }
+      if (next) {
+        qualityTipTimer.current = window.setTimeout(() => {
+          setQualityTip(false)
+          qualityTipTimer.current = null
+        }, 2800)
+      }
+      return next
+    })
+  }, [])
+
+  useEffect(() => {
+    setQualityTip(false)
+    if (qualityTipTimer.current != null) {
+      window.clearTimeout(qualityTipTimer.current)
+      qualityTipTimer.current = null
+    }
+  }, [song.id])
+
+  useEffect(() => {
+    return () => {
+      if (qualityTipTimer.current != null) {
+        window.clearTimeout(qualityTipTimer.current)
+      }
+    }
+  }, [])
 
   const [lines, setLines] = useState<LyricLine[]>([])
   const [synced, setSynced] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [translating, setTranslating] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [source, setSource] = useState<string | null>(null)
   const [matchHint, setMatchHint] = useState<string | null>(null)
@@ -500,6 +733,8 @@ export function NowPlaying({
   const [abOn, setAbOn] = useState(false)
   const [playbackRate, setPlaybackRate] = useState(1)
   const [disco, setDisco] = useState(false)
+  const [qualityTip, setQualityTip] = useState(false)
+  const qualityTipTimer = useRef<number | null>(null)
   const [mobileSheet, setMobileSheet] = useState<MobileSheet>(null)
   const [sheetFull, setSheetFull] = useState(false)
   const [moreOpen, setMoreOpen] = useState<Record<MoreSection, boolean>>({
@@ -599,8 +834,179 @@ export function NowPlaying({
   const handleClose = useCallback(() => {
     if (closing) return
     setClosing(true)
-    window.setTimeout(() => onClose(), 280)
+    window.setTimeout(() => onClose(), 240)
   }, [closing, onClose])
+
+  const rootRef = useRef<HTMLDivElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
+  const dismissDrag = useRef<{
+    startY: number
+    startX: number
+    y: number
+    active: boolean
+    pulling: boolean
+    mode: 'np' | 'lyrics'
+    lastY: number
+    lastT: number
+    velocity: number
+  } | null>(null)
+  const [pulling, setPulling] = useState(false)
+  const [sheetSettled, setSheetSettled] = useState(false)
+  const lyricsFocusRef = useRef(lyricsFocus)
+  const closingRef = useRef(closing)
+  const coverExpandedRef = useRef(coverExpanded)
+  lyricsFocusRef.current = lyricsFocus
+  closingRef.current = closing
+  coverExpandedRef.current = coverExpanded
+
+  // Drop enter animation so transform is free for drag
+  useEffect(() => {
+    const t = window.setTimeout(() => setSheetSettled(true), 340)
+    return () => window.clearTimeout(t)
+  }, [])
+
+  // Swipe-down dismiss — native listeners on the root (works over cover button)
+  useEffect(() => {
+    const root = rootRef.current
+    const panel = panelRef.current
+    if (!root || !panel) return
+
+    const blocked = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null
+      if (!el?.closest) return true
+      return Boolean(
+        el.closest(
+          '.np-stage-dock, .np-lyrics-dock, .np-lyrics-rail, input, .np-glass-btn, .np-ctl, .np-lyrics-tab, .np-lyrics-thumb-btn',
+        ),
+      )
+    }
+
+    const onStart = (e: TouchEvent) => {
+      if (closingRef.current || coverExpandedRef.current) return
+      if (e.touches.length !== 1) return
+      const t = e.touches[0]
+      if (!t) return
+
+      const inLyrics = lyricsFocusRef.current
+      const top = panel.getBoundingClientRect().top
+      const yFromTop = t.clientY - top
+      const onGrab = Boolean((e.target as HTMLElement)?.closest?.('.np-stage-grab, .np-lyrics-top'))
+
+      // Lyrics: only from header. Cover: grab, or upper half (incl. cover art button).
+      if (inLyrics) {
+        if (!onGrab) return
+      } else if (!onGrab) {
+        if (blocked(e.target)) return
+        if (yFromTop > window.innerHeight * 0.55) return
+      }
+
+      dismissDrag.current = {
+        startY: t.clientY,
+        startX: t.clientX,
+        y: 0,
+        active: true,
+        pulling: false,
+        mode: inLyrics ? 'lyrics' : 'np',
+        lastY: t.clientY,
+        lastT: performance.now(),
+        velocity: 0,
+      }
+    }
+
+    const onMove = (e: TouchEvent) => {
+      const d = dismissDrag.current
+      if (!d?.active) return
+      const t = e.touches[0]
+      if (!t) return
+
+      const dy = t.clientY - d.startY
+      const dx = Math.abs(t.clientX - d.startX)
+      const now = performance.now()
+      const dt = Math.max(1, now - d.lastT)
+      d.velocity = ((t.clientY - d.lastY) / dt) * 1000
+      d.lastY = t.clientY
+      d.lastT = now
+
+      if (!d.pulling) {
+        if (dy < 12) return
+        if (dx > dy * 0.9) {
+          d.active = false
+          return
+        }
+        d.pulling = true
+        // Kill CSS enter animation so inline transform wins
+        panel.style.animation = 'none'
+        root.classList.add('now-playing--pulling')
+        setPulling(true)
+      }
+
+      const y = Math.max(0, dy)
+      d.y = y
+      panel.style.transition = 'none'
+      panel.style.transform = `translate3d(0, ${y}px, 0)`
+      const fade = Math.max(0.2, 1 - y / 400)
+      root.style.setProperty('--np-drag-fade', String(fade))
+      e.preventDefault()
+    }
+
+    const onEnd = () => {
+      const d = dismissDrag.current
+      dismissDrag.current = null
+      if (!d?.pulling) {
+        root.classList.remove('now-playing--pulling')
+        setPulling(false)
+        return
+      }
+
+      const fling = d.velocity > 900
+      const far = d.y > 100
+      const shouldClose = fling || far
+
+      if (d.mode === 'lyrics' && shouldClose) {
+        panel.style.transition = ''
+        panel.style.transform = ''
+        root.style.removeProperty('--np-drag-fade')
+        root.classList.remove('now-playing--pulling')
+        setPulling(false)
+        setLyricsFocus(false)
+        return
+      }
+
+      if (shouldClose) {
+        panel.style.transition = 'transform 0.24s cubic-bezier(0.3, 0, 1, 1)'
+        panel.style.transform = 'translate3d(0, 110%, 0)'
+        root.style.setProperty('--np-drag-fade', '0')
+        root.classList.remove('now-playing--pulling')
+        setPulling(false)
+        if (!closingRef.current) {
+          setClosing(true)
+          window.setTimeout(() => onClose(), 240)
+        }
+        return
+      }
+
+      panel.style.transition = 'transform 0.28s cubic-bezier(0.32, 0.72, 0, 1)'
+      panel.style.transform = 'translate3d(0, 0, 0)'
+      root.style.setProperty('--np-drag-fade', '1')
+      root.classList.remove('now-playing--pulling')
+      window.setTimeout(() => {
+        root.style.removeProperty('--np-drag-fade')
+        if (!closingRef.current) panel.style.transform = ''
+      }, 280)
+      setPulling(false)
+    }
+
+    root.addEventListener('touchstart', onStart, { passive: true, capture: true })
+    root.addEventListener('touchmove', onMove, { passive: false, capture: true })
+    root.addEventListener('touchend', onEnd, { capture: true })
+    root.addEventListener('touchcancel', onEnd, { capture: true })
+    return () => {
+      root.removeEventListener('touchstart', onStart, true)
+      root.removeEventListener('touchmove', onMove, true)
+      root.removeEventListener('touchend', onEnd, true)
+      root.removeEventListener('touchcancel', onEnd, true)
+    }
+  }, [onClose])
 
   useEffect(() => {
     const prevOverflow = document.body.style.overflow
@@ -616,7 +1022,82 @@ export function NowPlaying({
     setAbB(null)
     setAbOn(false)
     setNoteDraft(useTrackNotesStore.getState().get(song.id))
+    setTranslating(false)
   }, [song.id, lyricsFollowPref])
+
+  const linesRef = useRef(lines)
+  linesRef.current = lines
+  const translateGenRef = useRef(0)
+
+  const runTranslate = useCallback(
+    async (opts?: { force?: boolean }) => {
+      const current = linesRef.current
+      if (!current.length) return
+      const gen = ++translateGenRef.current
+      let target = preferredLyricsLang()
+      setTranslating(true)
+      try {
+        let result = await translateLyricTexts(
+          song.id,
+          current.map((l) => l.text),
+          target,
+          { force: opts?.force },
+        )
+        // Device language matches the song (e.g. Spanish phone + Spanish
+        // lyrics) — fall back to English so under-lines still appear.
+        if (
+          result.provider === 'passthrough' &&
+          target !== 'en' &&
+          gen === translateGenRef.current
+        ) {
+          target = 'en'
+          result = await translateLyricTexts(
+            song.id,
+            current.map((l) => l.text),
+            'en',
+            { force: true },
+          )
+        }
+        if (gen !== translateGenRef.current) return
+        // Already in the target language — stay quiet, nothing to show.
+        if (result.provider === 'passthrough') return
+        const filled = result.translations.filter((t) => t.trim()).length
+        if (!filled) return
+        setLines((prev) => {
+          const next = applyTranslations(prev, result.translations, {
+            overwrite: opts?.force,
+          })
+          updateCachedLyricsLines(song.id, next)
+          return next
+        })
+      } catch {
+        /* silent — glyph stops spinning; user can tap again */
+      } finally {
+        if (gen === translateGenRef.current) setTranslating(false)
+      }
+    },
+    [song.id],
+  )
+
+  // Auto-translate once lyrics land when the pref is on.
+  useEffect(() => {
+    if (!lyricsShowTranslation) return
+    if (loading || !lines.length) return
+    const needsWork = lines.some(
+      (l) => Boolean(l.text.trim()) && !l.translation?.trim(),
+    )
+    if (!needsWork) return
+    void runTranslate()
+    // Only re-run when the track / lyric set identity changes — not on every
+    // lines reference update after we attach translations.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [song.id, lyricsShowTranslation, loading, lines.length, synced, runTranslate])
+
+  const toggleTranslate = useCallback(() => {
+    const next = !lyricsShowTranslation
+    setLyricsShowTranslation(next)
+    if (next) void runTranslate({ force: true })
+  }, [lyricsShowTranslation, setLyricsShowTranslation, runTranslate])
 
   // Load album for Album tab
   useEffect(() => {
@@ -655,11 +1136,15 @@ export function NowPlaying({
     }) => {
       if (cancelled) return
       if (result.lines.length) {
-        setLines(result.lines)
+        const lines = result.synced
+          ? attachWordTimings(result.lines)
+          : result.lines
+        setLines(lines)
         setSynced(result.synced)
         setSource(result.source)
         setMatchHint(result.matchHint)
         setError(null)
+        if (result.synced) updateCachedLyricsLines(songId, lines)
       } else if (result.unavailable) {
         setLines([])
         setSynced(false)
@@ -745,7 +1230,10 @@ export function NowPlaying({
   const copyLine = (line: LyricLine) => {
     const stamp =
       line.start != null ? `[${formatTime(line.start)}] ` : ''
-    const text = `${stamp}${line.text}\n— ${displayTitle} · ${displayArtist}`
+    const body = line.translation?.trim()
+      ? `${line.text}\n${line.translation.trim()}`
+      : line.text
+    const text = `${stamp}${body}\n— ${displayTitle} · ${displayArtist}`
     void navigator.clipboard?.writeText(text).then(
       () => toast('Lyric copied'),
       () => toast('Could not copy'),
@@ -827,326 +1315,536 @@ export function NowPlaying({
     return queueSourceLabel || 'Queue'
   })()
 
-  const formatBadge = (() => {
-    const br = song.bitRate
-    const suf = (song.suffix || song.contentType || '').toLowerCase()
-    if (suf.includes('flac') || song.contentType?.includes('flac')) {
-      return br ? `FLAC · ${br} kbps` : 'FLAC'
-    }
-    if (suf.includes('alac') || suf.includes('aiff') || suf.includes('wav')) {
-      return (song.suffix || 'Lossless').toUpperCase()
-    }
-    if (br && br >= 320) return `Hi-fi · ${br} kbps`
-    if (br && br >= 192) return `Good · ${br} kbps`
-    if (br) return `${br} kbps`
-    return song.suffix?.toUpperCase() || 'Stream'
-  })()
+  const stream = playbackQuality(song, streamQuality)
+  const formatBadge = stream.label
 
-  return (
+  const backdropUrl =
+    server && (song.coverArt || song.albumId)
+      ? coverArtUrl(server, song.coverArt || song.albumId!, 400)
+      : null
+
+  // Solid mid-tone wash from the cover (Symfonium-style matte stage)
+  useEffect(() => {
+    if (!backdropUrl) return
+    let cancelled = false
+    void extractCoverPalette(backdropUrl).then((palette) => {
+      if (cancelled || !palette) return
+      const root = document.querySelector('.now-playing') as HTMLElement | null
+      if (!root) return
+      root.style.setProperty('--np-wash', palette.wash)
+      root.style.setProperty('--np-wash-soft', palette.glow)
+      root.style.setProperty('--np-accent', palette.accent)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [backdropUrl])
+
+  const openLyrics = () => {
+    if (isMobile) setLyricsFocus(true)
+    else {
+      setTab('lyrics')
+      setLyricsFocus(true)
+    }
+  }
+
+  const openMore = () => {
+    if (isMobile) {
+      setMobileSheet('more')
+      setSheetFull(false)
+    } else {
+      setTab('more')
+    }
+  }
+
+  const openQueue = () => {
+    if (isMobile) {
+      setMobileSheet('upnext')
+      setSheetFull(false)
+    } else {
+      setQueueOpen(true)
+    }
+  }
+
+  const cycleViz = () => {
+    const modes: ('none' | 'bars' | 'wave' | 'aura')[] = [
+      'bars',
+      'wave',
+      'aura',
+      'none',
+    ]
+    const nextMode = modes[(modes.indexOf(visualizerMode) + 1) % modes.length]
+    setVisualizerMode(nextMode)
+  }
+
+  const stageHeader = lyricsFocus ? (
+    <header className="np-lyrics-top np-stage-top">
+      <button
+        type="button"
+        className="np-lyrics-thumb-btn"
+        onClick={() => setLyricsFocus(false)}
+        aria-label="Back to cover"
+        title="Back"
+      >
+        <CoverArt
+          song={song}
+          id={song.coverArt || song.albumId}
+          size={96}
+          priority
+          className="np-lyrics-thumb"
+          alt=""
+        />
+      </button>
+      <div className="np-lyrics-meta">
+        <div className="np-lyrics-song">
+          {displayTitle}
+          {explicit && <ExplicitBadge className="explicit-badge--sm" />}
+        </div>
+        <div className="np-lyrics-artist">{displayArtist}</div>
+      </div>
+      {lines.length > 0 && (
+        <button
+          type="button"
+          className={`np-glass-btn touch-44 np-translate-btn ${
+            lyricsShowTranslation ? 'on' : ''
+          } ${translating ? 'is-loading' : ''}`}
+          title={
+            lyricsShowTranslation ? 'Hide translation' : 'Show translation'
+          }
+          aria-label={
+            lyricsShowTranslation ? 'Hide translation' : 'Show translation'
+          }
+          aria-pressed={lyricsShowTranslation}
+          onClick={toggleTranslate}
+        >
+          <IconTranslate size={18} />
+        </button>
+      )}
+      <button
+        type="button"
+        className={`np-glass-btn touch-44 ${liked ? 'liked' : ''}`}
+        title={liked ? 'Unlike' : 'Like'}
+        aria-label={liked ? 'Unlike' : 'Like'}
+        onClick={() => void toggleLike(server, song).catch(() => {})}
+      >
+        <IconHeart size={18} filled={liked} />
+      </button>
+      <button
+        type="button"
+        className="np-glass-btn touch-44"
+        aria-label="More"
+        onClick={openMore}
+      >
+        <IconMore size={18} />
+      </button>
+    </header>
+  ) : (
+    <div className="np-stage-grab">
+      <button
+        type="button"
+        className="np-stage-grab-hit"
+        onClick={handleClose}
+        aria-label="Close now playing"
+      />
+      <i />
+    </div>
+  )
+
+  const albumLine = identity.album || song.album || ''
+
+  const stageDock = (
+    <footer className="np-lyrics-dock np-stage-dock">
+      <NpProgress
+        duration={duration}
+        fallbackDuration={song.duration || 1}
+        chapters={isMobile || lyricsFocus ? [] : chapters}
+        abA={isMobile || lyricsFocus ? null : abA}
+        abB={isMobile || lyricsFocus ? null : abB}
+        abOn={!isMobile && !lyricsFocus && abOn}
+        onSeek={onSeek}
+        onSeekStart={onSeekStart}
+        onSeekEnd={onSeekEnd}
+        remaining
+        hideSeekBtns={isMobile || lyricsFocus}
+      />
+      <div className="np-lyrics-tech-wrap">
+        <button
+          type="button"
+          className={`np-lyrics-tech ${stream.transcoded ? 'is-transcoded' : ''}`}
+          onClick={toggleQualityTip}
+          aria-expanded={qualityTip}
+          aria-label={
+            stream.transcoded
+              ? `Playing ${stream.label}, transcoded. Show source file.`
+              : `Playing ${stream.label}. Show source file.`
+          }
+        >
+          <span>{formatBadge}</span>
+          {stream.transcoded ? (
+            <span className="np-transcode-pill" aria-hidden>
+              TC
+            </span>
+          ) : null}
+        </button>
+        {qualityTip ? (
+          <div className="np-quality-tip" role="status">
+            <span className="np-quality-tip-k">Source</span>
+            <span className="np-quality-tip-v">{stream.sourceLabel}</span>
+            <span className="np-quality-tip-size">{formatBytes(song.size)}</span>
+          </div>
+        ) : null}
+      </div>
+      <div className="np-lyrics-transport">
+        <button
+          type="button"
+          className={`np-ctl touch-44 ${shuffle ? 'is-on' : ''}`}
+          onClick={toggleShuffle}
+          aria-label="Shuffle"
+          title="Shuffle"
+        >
+          <IconShuffle size={20} />
+        </button>
+        <button
+          type="button"
+          className="np-ctl touch-44"
+          onClick={prev}
+          aria-label="Previous"
+        >
+          <IconSkipBack size={28} />
+        </button>
+        <button
+          type="button"
+          className="np-ctl np-ctl-play touch-44"
+          onClick={onTogglePlay}
+          aria-label={isPlaying ? 'Pause' : 'Play'}
+        >
+          {isPlaying ? <IconPause size={34} /> : <IconPlay size={34} />}
+        </button>
+        <button
+          type="button"
+          className="np-ctl touch-44"
+          onClick={next}
+          aria-label="Next"
+        >
+          <IconSkipForward size={28} />
+        </button>
+        <button
+          type="button"
+          className={`np-ctl touch-44 ${repeat !== 'off' ? 'is-on' : ''}`}
+          onClick={cycleRepeat}
+          aria-label={`Repeat ${repeat}`}
+          title={`Repeat: ${repeat}`}
+        >
+          <IconRepeat size={20} />
+          {repeat === 'one' && <span className="np-repeat-1">1</span>}
+        </button>
+      </div>
+      <div className="np-lyrics-volume">
+        <button
+          type="button"
+          className="np-ctl np-ctl-sm touch-44"
+          onClick={toggleMute}
+          aria-label={muted ? 'Unmute' : 'Mute'}
+        >
+          {muted || volume === 0 ? (
+            <IconVolumeMute size={15} />
+          ) : (
+            <IconVolume size={15} />
+          )}
+        </button>
+        <input
+          type="range"
+          className="np-lyrics-vol-slider"
+          min={0}
+          max={1}
+          step={0.01}
+          value={muted ? 0 : volume}
+          onChange={(e) => setVolume(Number(e.target.value))}
+          style={
+            {
+              '--progress': `${(muted ? 0 : volume) * 100}%`,
+            } as CSSProperties
+          }
+          aria-label="Volume"
+        />
+        <IconVolume size={16} className="np-lyrics-vol-end" aria-hidden />
+      </div>
+      <nav className="np-lyrics-tabs" aria-label="Now playing tools">
+        <button
+          type="button"
+          className={`np-lyrics-tab ${lyricsFocus ? 'on' : ''}`}
+          aria-label="Lyrics"
+          aria-pressed={lyricsFocus}
+          onClick={() => {
+            if (lyricsFocus) setLyricsFocus(false)
+            else openLyrics()
+          }}
+        >
+          <IconLyrics size={20} />
+        </button>
+        <button
+          type="button"
+          className={`np-lyrics-tab ${visualizerMode !== 'none' ? 'on' : ''}`}
+          aria-label="Visualizer"
+          onClick={cycleViz}
+        >
+          <IconVisualizer size={20} />
+        </button>
+        <button
+          type="button"
+          className="np-lyrics-tab"
+          aria-label="Queue"
+          onClick={openQueue}
+        >
+          <IconList size={20} />
+        </button>
+        <button
+          type="button"
+          className="np-lyrics-tab"
+          aria-label={lyricsFocus ? 'Close lyrics' : 'Close'}
+          onClick={() => {
+            if (lyricsFocus) setLyricsFocus(false)
+            else handleClose()
+          }}
+        >
+          <IconChevronLeft size={20} className="np-lyrics-chevron-down" />
+        </button>
+      </nav>
+    </footer>
+  )
+
+  return createPortal(
     <div
+      ref={rootRef}
       className={`now-playing ${closing ? 'now-playing--closing' : 'now-playing--open'} ${
-        lyricsFocus ? 'now-playing--lyrics-focus' : ''
-      } ${isMobile ? 'now-playing--mobile' : 'now-playing--desktop'}`}
+        sheetSettled ? 'now-playing--settled' : ''
+      } ${lyricsFocus ? 'now-playing--lyrics-focus' : ''} ${
+        isMobile ? 'now-playing--mobile' : 'now-playing--desktop'
+      } ${pulling ? 'now-playing--pulling' : ''}`}
       role="dialog"
       aria-modal="true"
       aria-label="Now playing"
     >
       <div className="np-backdrop" aria-hidden>
-        <CoverArt
-          song={song}
-          id={song.coverArt || song.albumId}
-          size={160}
-          className="np-backdrop-img"
-          alt=""
-        />
-        <AudioVisualizer isPlaying={isPlaying} mode={visualizerMode} className="np-visualizer-canvas" />
+        {/* Solid wash only — blurred cover ghost removed */}
+        {visualizerMode !== 'none' && (
+          <AudioVisualizer
+            isPlaying={isPlaying}
+            mode={visualizerMode}
+            className="np-visualizer-canvas"
+          />
+        )}
         <div className="np-backdrop-veil" />
-        {isPlaying && <div className="np-pulse" aria-hidden />}
       </div>
 
-      <div className="now-playing-panel">
-        <header className="now-playing-header">
-          <button
-            type="button"
-            className="now-playing-close"
-            onClick={handleClose}
-            title="Close"
-            aria-label="Close now playing"
-          >
-            <IconChevronLeft size={22} />
-            <span>Back</span>
-          </button>
-          <div className="now-playing-heading">
-            {sourceBadge}
-          </div>
-          <div className="now-playing-header-actions">
-            <button
-              type="button"
-              className={`icon-btn ${liked ? 'liked' : ''}`}
-              title={liked ? 'Unlike' : 'Like'}
-              aria-label={liked ? 'Unlike' : 'Like'}
-              onClick={() => void toggleLike(server, song).catch(() => {})}
-            >
-              <IconHeart size={18} filled={liked} />
-            </button>
-            <button
-              type="button"
-              className="icon-btn desktop-np-expand"
-              onClick={() => setCoverExpanded(true)}
-              title="Enlarge cover"
-            >
-              <IconExpand size={18} />
-            </button>
-          </div>
-        </header>
+      <div ref={panelRef} className="now-playing-panel np-stage">
+        {stageHeader}
 
         <div
           className={`now-playing-body now-playing-body--room ${
             isMobile ? 'now-playing-body--mobile' : ''
           }`}
         >
-          <div className="now-playing-art-col">
-            <button
-              type="button"
-              className={`now-playing-cover-btn ${disco ? 'np-disco' : ''}`}
-              onClick={() => {
-                const now = Date.now()
-                if (now - lastTapRef.current < 320) {
-                  void toggleLike(server, song).catch(() => {})
-                  lastTapRef.current = 0
-                  return
-                }
-                lastTapRef.current = now
-                window.setTimeout(() => {
-                  if (Date.now() - lastTapRef.current >= 300) {
-                    setCoverExpanded(true)
-                  }
-                }, 320)
-              }}
-              title="Enlarge cover · double-tap to like"
-            >
-              <CoverArt
-                song={song}
-                id={song.coverArt || song.albumId}
-                size={600}
-                priority
-                className="now-playing-cover"
-                alt={song.album || displayTitle}
-              />
-              {disco && isPlaying && (
-                <div className="np-eq-bars" aria-hidden>
-                  <i />
-                  <i />
-                  <i />
-                  <i />
-                  <i />
-                </div>
-              )}
-            </button>
-            <h2 className="now-playing-title">
-              {displayTitle}
-              {explicit && <ExplicitBadge />}
-            </h2>
-            <p className="now-playing-artist">
-              {song.artistId ? (
-                <button
-                  type="button"
-                  className="linkish"
-                  onClick={() => {
-                    goToArtist(server, song.artistId)
-                    handleClose()
-                  }}
-                >
-                  {displayArtist}
-                </button>
-              ) : (
-                displayArtist
-              )}
-            </p>
-            {(identity.album || song.album) && (
-              <p className="now-playing-album">
-                {song.albumId ? (
+          <div className={`now-playing-art-col np-stage-art ${lyricsFocus ? 'is-lyrics' : ''}`}>
+            {lyricsFocus ? (
+              <div className="np-stage-lyrics">
+                {loading && (
+                  <div className="np-lyrics-focus-status">Looking up lyrics…</div>
+                )}
+                {error && !loading && (
+                  <div className="np-lyrics-focus-status is-error">{error}</div>
+                )}
+                {!loading && !error && lines.length === 0 && (
+                  <div className="np-lyrics-focus-status">No lyrics for this track</div>
+                )}
+                {!loading && !error && lines.length > 0 && (
+                  <FocusLyricsList
+                    lines={lines}
+                    synced={synced}
+                    offset={lyricOffset}
+                    follow={followLyrics}
+                    showTranslation={lyricsShowTranslation}
+                    onReleaseFollow={releaseFollow}
+                    onSeekLine={seekToLine}
+                  />
+                )}
+              </div>
+            ) : (
+              <div className="np-stage-main">
+                <div className="np-cover-frame">
                   <button
                     type="button"
-                    className="linkish"
+                    className={`now-playing-cover-btn ${disco ? 'np-disco' : ''}`}
                     onClick={() => {
-                      goToAlbum(server, song.albumId)
-                      handleClose()
+                      const now = Date.now()
+                      if (now - lastTapRef.current < 320) {
+                        void toggleLike(server, song).catch(() => {})
+                        lastTapRef.current = 0
+                        return
+                      }
+                      lastTapRef.current = now
+                      window.setTimeout(() => {
+                        if (Date.now() - lastTapRef.current >= 300) {
+                          setCoverExpanded(true)
+                        }
+                      }, 320)
                     }}
+                    title="Enlarge cover · double-tap to like"
                   >
-                    {identity.album || song.album}
-                    {song.year ? ` · ${song.year}` : ''}
-                    {song.track != null ? ` · Track ${song.track}` : ''}
+                    <CoverArt
+                      song={song}
+                      id={song.coverArt || song.albumId}
+                      size={800}
+                      priority
+                      className="now-playing-cover"
+                      alt={song.album || displayTitle}
+                    />
+                    {disco && isPlaying && (
+                      <div className="np-eq-bars" aria-hidden>
+                        <i />
+                        <i />
+                        <i />
+                        <i />
+                        <i />
+                      </div>
+                    )}
                   </button>
-                ) : (
-                  <>
-                    {identity.album || song.album}
-                    {song.year ? ` · ${song.year}` : ''}
-                  </>
-                )}
-              </p>
+                </div>
+
+                <div className="np-stage-info">
+                  <div className="np-meta-row">
+                    <div className="np-meta-text">
+                      <h2 className="np-meta-title">
+                        {explicit && <ExplicitBadge className="explicit-badge--sm" />}
+                        <span>{displayTitle}</span>
+                      </h2>
+                      <p className="np-meta-artist">{displayArtist}</p>
+                      {albumLine ? (
+                        <p className="np-meta-album">{albumLine}</p>
+                      ) : null}
+                    </div>
+                    <div className="np-meta-actions">
+                      <button
+                        type="button"
+                        className={`np-glass-btn touch-44 ${liked ? 'liked' : ''}`}
+                        title={liked ? 'Unlike' : 'Like'}
+                        aria-label={liked ? 'Unlike' : 'Like'}
+                        onClick={() => void toggleLike(server, song).catch(() => {})}
+                      >
+                        <IconHeart size={18} filled={liked} />
+                      </button>
+                      <button
+                        type="button"
+                        className="np-glass-btn touch-44"
+                        aria-label="More"
+                        onClick={openMore}
+                      >
+                        <IconMore size={18} />
+                      </button>
+                    </div>
+                  </div>
+
+                  <LyricPeek
+                    lines={lines}
+                    synced={synced}
+                    offset={lyricOffset}
+                    showTranslation={lyricsShowTranslation}
+                  />
+
+                  <div
+                    className={`np-star-row ${ratingBusy ? 'is-busy' : ''}`}
+                    role="group"
+                    aria-label={`Rating ${userRating} of 5`}
+                  >
+                    {[1, 2, 3, 4, 5].map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        className={`np-star ${n <= userRating ? 'is-on' : ''}`}
+                        aria-label={
+                          n === userRating
+                            ? `Clear rating (${n} stars)`
+                            : `Rate ${n} stars`
+                        }
+                        aria-pressed={n <= userRating}
+                        disabled={ratingBusy || !server}
+                        onClick={() => void rateSong(n)}
+                      >
+                        ★
+                      </button>
+                    ))}
+                  </div>
+
+                  {!isMobile && (
+                    <div className="np-quality-row desktop-only">
+                      <div className="np-lyrics-tech-wrap np-lyrics-tech-wrap--desktop">
+                        <button
+                          type="button"
+                          className={`np-quality-badge ${stream.transcoded ? 'is-transcoded' : ''}`}
+                          onClick={toggleQualityTip}
+                          aria-expanded={qualityTip}
+                          aria-label={
+                            stream.transcoded
+                              ? `Playing ${stream.label}, transcoded. Show source file.`
+                              : `Playing ${stream.label}. Show source file.`
+                          }
+                        >
+                          {formatBadge}
+                          {stream.transcoded ? (
+                            <span className="np-transcode-pill" aria-hidden>
+                              TC
+                            </span>
+                          ) : null}
+                        </button>
+                        {qualityTip ? (
+                          <div className="np-quality-tip" role="status">
+                            <span className="np-quality-tip-k">Source</span>
+                            <span className="np-quality-tip-v">{stream.sourceLabel}</span>
+                            <span className="np-quality-tip-size">
+                              {formatBytes(song.size)}
+                            </span>
+                          </div>
+                        ) : null}
+                      </div>
+                      {coverSource && (
+                        <span className="enrichment-badge">
+                          Art · {coverSource === 'itunes' ? 'Apple Music' : 'Deezer'}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
             )}
-            <div className="np-quality-row desktop-only">
-              <span className="np-quality-badge">{formatBadge}</span>
-              {coverSource && (
-                <span className="enrichment-badge">
-                  Art · {coverSource === 'itunes' ? 'Apple Music' : 'Deezer'}
-                </span>
-              )}
-              <button
-                type="button"
-                className={`icon-btn touch-44 ${visualizerMode !== 'none' ? 'active' : ''}`}
-                onClick={() => {
-                  const modes: ('none' | 'bars' | 'wave' | 'aura')[] = ['bars', 'wave', 'aura', 'none']
-                  const nextMode = modes[(modes.indexOf(visualizerMode) + 1) % modes.length]
-                  setVisualizerMode(nextMode)
-                }}
-                title={`Visualizer mode: ${visualizerMode}`}
-                aria-label="Visualizer mode"
-              >
-                <IconVisualizer size={18} />
-              </button>
-            </div>
-            {/* Mobile: tiny quality pill opens More sheet */}
-            <button
-              type="button"
-              className="np-quality-pill mobile-only"
-              onClick={() => {
-                setMoreOpen((s) => ({ ...s, details: true }))
-                setMobileSheet('more')
-                setSheetFull(false)
-              }}
-            >
-              {formatBadge}
-            </button>
 
-            <NpProgress
-              duration={duration}
-              fallbackDuration={song.duration || 1}
-              chapters={chapters}
-              abA={abA}
-              abB={abB}
-              abOn={abOn}
-              onSeek={onSeek}
-              onSeekStart={onSeekStart}
-              onSeekEnd={onSeekEnd}
-            />
+            {stageDock}
 
-            <div className="now-playing-controls now-playing-controls--full">
-              <button
-                type="button"
-                className={`icon-btn touch-44 ${shuffle ? 'active' : ''}`}
-                onClick={toggleShuffle}
-                aria-label="Shuffle"
-                title="Shuffle"
-              >
-                <IconShuffle size={20} />
-              </button>
-              <button
-                type="button"
-                className="icon-btn touch-44"
-                onClick={prev}
-                aria-label="Previous"
-              >
-                <IconSkipBack size={26} />
-              </button>
-              <button
-                type="button"
-                className="icon-btn play-btn now-playing-play touch-44"
-                onClick={onTogglePlay}
-                aria-label={isPlaying ? 'Pause' : 'Play'}
-              >
-                {isPlaying ? <IconPause size={30} /> : <IconPlay size={30} />}
-              </button>
-              <button
-                type="button"
-                className="icon-btn touch-44"
-                onClick={next}
-                aria-label="Next"
-              >
-                <IconSkipForward size={26} />
-              </button>
-              <button
-                type="button"
-                className={`icon-btn touch-44 ${repeat !== 'off' ? 'active' : ''}`}
-                onClick={cycleRepeat}
-                aria-label={`Repeat ${repeat}`}
-                title={`Repeat: ${repeat}`}
-              >
-                <IconRepeat size={20} />
-                {repeat === 'one' && <span className="np-repeat-1">1</span>}
-              </button>
-            </div>
-
-            {/* Mobile essentials only */}
-            <div className="np-mobile-actions mobile-only">
-              <button
-                type="button"
-                className={`icon-btn touch-44 ${liked ? 'liked' : ''}`}
-                aria-label={liked ? 'Unlike' : 'Like'}
-                onClick={() => void toggleLike(server, song).catch(() => {})}
-              >
-                <IconHeart size={22} filled={liked} />
-              </button>
-              <button
-                type="button"
-                className="icon-btn touch-44"
-                aria-label="Up next"
-                onClick={() => {
-                  setMobileSheet('upnext')
-                  setSheetFull(false)
-                }}
-              >
-                <IconList size={22} />
-              </button>
-              <button
-                type="button"
-                className="icon-btn touch-44"
-                aria-label="Lyrics"
-                onClick={() => setLyricsFocus(true)}
-              >
-                <IconMic size={22} />
-              </button>
-              <button
-                type="button"
-                className="icon-btn touch-44"
-                aria-label="More"
-                onClick={() => {
-                  setMobileSheet('more')
-                  setSheetFull(false)
-                }}
-              >
-                <IconMore size={22} />
-              </button>
-            </div>
-
-            {/* Desktop quick actions */}
             {!isMobile && (
-            <div className="np-quick-actions desktop-only">
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => {
-                  playNext(song)
-                }}
-              >
-                <IconQueue size={14} /> Play next
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => setAddPlaylist(true)}
-              >
-                <IconPlusCircle size={14} /> Playlist
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => void startRadio(server, song).catch(() => {})}
-              >
-                <IconRadio size={14} /> Radio
-              </button>
-            </div>
+              <div className="np-quick-actions desktop-only">
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => {
+                    playNext(song)
+                  }}
+                >
+                  <IconQueue size={14} /> Play next
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setAddPlaylist(true)}
+                >
+                  <IconPlusCircle size={14} /> Playlist
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => void startRadio(server, song).catch(() => {})}
+                >
+                  <IconRadio size={14} /> Radio
+                </button>
+              </div>
             )}
           </div>
 
@@ -1158,7 +1856,7 @@ export function NowPlaying({
             <div className="np-tabs" role="tablist" aria-label="Now playing panels">
               {(
                 [
-                  ['lyrics', 'Lyrics', IconMic],
+                  ['lyrics', 'Lyrics', IconLyrics],
                   ['upnext', 'Up next', IconList],
                   ['album', 'Album', IconDisc],
                   ['more', 'More', IconMore],
@@ -1186,7 +1884,7 @@ export function NowPlaying({
                 <div className="now-playing-lyrics">
                   <div className="lyrics-head">
                     <h3>
-                      <IconMic size={16} /> Lyrics
+                      <IconLyrics size={16} /> Lyrics
                       {source && <span className="lyrics-source">{source}</span>}
                     </h3>
                     <div className="lyrics-head-actions">
@@ -1220,6 +1918,28 @@ export function NowPlaying({
                           </button>
                         </>
                       )}
+                      {lines.length > 0 && (
+                        <button
+                          type="button"
+                          className={`lyrics-translate-btn ${
+                            lyricsShowTranslation ? 'on' : ''
+                          } ${translating ? 'is-loading' : ''}`}
+                          onClick={toggleTranslate}
+                          title={
+                            lyricsShowTranslation
+                              ? 'Hide translation'
+                              : 'Show translation'
+                          }
+                          aria-label={
+                            lyricsShowTranslation
+                              ? 'Hide translation'
+                              : 'Show translation'
+                          }
+                          aria-pressed={lyricsShowTranslation}
+                        >
+                          <IconTranslate size={15} />
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm"
@@ -1245,6 +1965,7 @@ export function NowPlaying({
                     synced={synced}
                     offset={lyricOffset}
                     follow={followLyrics}
+                    showTranslation={lyricsShowTranslation}
                     onReleaseFollow={releaseFollow}
                     onSeekLine={seekToLine}
                     onCopyLine={copyLine}
@@ -1582,8 +2303,15 @@ export function NowPlaying({
                         <dd>{formatDuration(song.duration ?? duration)}</dd>
                       </div>
                       <div>
-                        <dt>Quality</dt>
-                        <dd>{formatBadge}</dd>
+                        <dt>Playing</dt>
+                        <dd>
+                          {formatBadge}
+                          {stream.transcoded ? ' · TC' : ''}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Source file</dt>
+                        <dd>{stream.sourceLabel}</dd>
                       </div>
                       <div>
                         <dt>Stream pref</dt>
@@ -2028,8 +2756,15 @@ export function NowPlaying({
                           </dd>
                         </div>
                         <div>
-                          <dt>Quality</dt>
-                          <dd>{formatBadge}</dd>
+                          <dt>Playing</dt>
+                          <dd>
+                            {formatBadge}
+                            {stream.transcoded ? ' · TC' : ''}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>Source file</dt>
+                          <dd>{stream.sourceLabel}</dd>
                         </div>
                         <div>
                           <dt>Source</dt>
@@ -2130,54 +2865,6 @@ export function NowPlaying({
         </BottomSheet>
       )}
 
-      {lyricsFocus && (
-        <div
-          className="np-lyrics-focus"
-          role="dialog"
-          aria-label="Lyrics focus"
-          onTouchStart={(e) => {
-            touchStartX.current = e.touches[0]?.clientY ?? null
-          }}
-          onTouchEnd={(e) => {
-            const start = touchStartX.current
-            touchStartX.current = null
-            if (start == null) return
-            const end = e.changedTouches[0]?.clientY ?? start
-            if (end - start > 90) setLyricsFocus(false)
-          }}
-        >
-          <div className="np-lyrics-focus-bar">
-            <button
-              type="button"
-              className="icon-btn touch-44"
-              onClick={() => setLyricsFocus(false)}
-              aria-label="Close lyrics"
-            >
-              <IconChevronLeft size={22} />
-            </button>
-            <span className="np-lyrics-focus-title">Lyrics</span>
-            <button
-              type="button"
-              className="icon-btn touch-44"
-              onClick={() => setLyricsFocus(false)}
-              aria-label="Close"
-            >
-              <IconX size={22} />
-            </button>
-          </div>
-          <div className="np-lyrics-focus-scroll">
-            {loading && <div className="loading">Looking up lyrics…</div>}
-            {error && !loading && <div className="empty">{error}</div>}
-            <FocusLyricsList
-              lines={lines}
-              synced={synced}
-              offset={lyricOffset}
-              onSeekLine={seekToLine}
-            />
-          </div>
-        </div>
-      )}
-
       {coverExpanded && (
         <div
           className="cover-lightbox"
@@ -2223,6 +2910,7 @@ export function NowPlaying({
           }}
         />
       )}
-    </div>
+    </div>,
+    document.body,
   )
 }
