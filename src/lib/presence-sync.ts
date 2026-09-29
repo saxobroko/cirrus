@@ -1,0 +1,315 @@
+/**
+ * Publish local playback to the NAS so /remote can mirror this device.
+ * Listens for remote commands via long-poll (required for iOS/Capacitor —
+ * EventSource cannot stream reliably through CapacitorHttp / CF Access).
+ */
+
+import { Capacitor } from '@capacitor/core'
+import {
+  pollPresenceCommands,
+  publishPresenceState,
+  registerPresence,
+  songToPresence,
+  unregisterPresence,
+  type PresenceCommand,
+  type PresencePlatform,
+} from '../api/presence'
+import { getToken } from '../api/account'
+import { getClockTime } from './playback-clock'
+import { isDirectMode } from './connection-mode'
+import { getBuildApiBase, getStoredApiBase, isNativeShell } from './api-base'
+import { activeHostLanBase } from './lan-route'
+import { isCasting } from './renderer-output'
+import { usePlayerStore } from '../stores/player'
+
+const DEVICE_ID_KEY = 'cirrus-device-id'
+const DEVICE_NAME_KEY = 'cirrus-device-name'
+const POLL_WAIT_MS = 25_000
+
+let started = false
+let starting: Promise<void> | null = null
+let deviceId: string | null = null
+let pollAbort = false
+let publishTimer: ReturnType<typeof setInterval> | null = null
+let lastPayload = ''
+let lastForceAt = 0
+let unsubStore: (() => void) | null = null
+
+function uuid(): string {
+  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
+    return crypto.randomUUID()
+  }
+  return `d-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+export function getDeviceId(): string {
+  try {
+    const existing = localStorage.getItem(DEVICE_ID_KEY)
+    if (existing && existing.length >= 8) {
+      deviceId = existing
+      return existing
+    }
+  } catch {
+    /* ignore */
+  }
+  const id = uuid()
+  try {
+    localStorage.setItem(DEVICE_ID_KEY, id)
+  } catch {
+    /* ignore */
+  }
+  deviceId = id
+  return id
+}
+
+export function getDeviceName(): string {
+  try {
+    const custom = localStorage.getItem(DEVICE_NAME_KEY)?.trim()
+    if (custom) return custom.slice(0, 64)
+  } catch {
+    /* ignore */
+  }
+  if (Capacitor.isNativePlatform()) {
+    const p = Capacitor.getPlatform()
+    if (p === 'ios') return 'iPhone'
+    if (p === 'android') return 'Android'
+    return 'Cirrus App'
+  }
+  try {
+    const ua = navigator.userAgent
+    if (/iPad|Macintosh/i.test(ua) && navigator.maxTouchPoints > 1) return 'iPad'
+    if (/Mac/i.test(ua)) return 'Mac'
+    if (/Windows/i.test(ua)) return 'Windows'
+    if (/Android/i.test(ua)) return 'Android'
+    if (/iPhone/i.test(ua)) return 'iPhone'
+  } catch {
+    /* ignore */
+  }
+  return 'Browser'
+}
+
+export function setDeviceName(name: string) {
+  const cleaned = name.trim().slice(0, 64)
+  try {
+    if (cleaned) localStorage.setItem(DEVICE_NAME_KEY, cleaned)
+    else localStorage.removeItem(DEVICE_NAME_KEY)
+  } catch {
+    /* ignore */
+  }
+}
+
+function platform(): PresencePlatform {
+  if (Capacitor.isNativePlatform()) {
+    const p = Capacitor.getPlatform()
+    if (p === 'ios') return 'ios'
+    if (p === 'android') return 'android'
+  }
+  return 'web'
+}
+
+function buildPayload() {
+  const s = usePlayerStore.getState()
+  const song = s.queue[s.queueIndex] ?? null
+  const currentTime = getClockTime() || s.currentTime
+  const duration =
+    s.duration > 0
+      ? s.duration
+      : song?.duration && song.duration > 0
+        ? song.duration
+        : 0
+  const queuePreview = s.queue
+    .slice(s.queueIndex + 1, s.queueIndex + 6)
+    .map((track) => songToPresence(track)!)
+    .filter(Boolean)
+
+  return {
+    song: songToPresence(song),
+    isPlaying: s.isPlaying,
+    currentTime,
+    duration,
+    volume: s.volume,
+    muted: s.muted,
+    shuffle: s.shuffle,
+    repeat: s.repeat,
+    queuePreview,
+  }
+}
+
+async function publish(force = false) {
+  if (!deviceId || !getToken() || isDirectMode()) return
+  if (isRemotePath()) return
+  // The receiver publishes the real state while this device is its remote —
+  // show this device idle rather than frozen on the song it handed off
+  const payload = isCasting()
+    ? { ...buildPayload(), song: null, isPlaying: false, queuePreview: [] }
+    : buildPayload()
+  const fingerprint = JSON.stringify({
+    id: payload.song?.id ?? null,
+    isPlaying: payload.isPlaying,
+    currentTime: Math.floor(payload.currentTime),
+    volume: Math.round(payload.volume * 100),
+    muted: payload.muted,
+    shuffle: payload.shuffle,
+    repeat: payload.repeat,
+  })
+  const now = Date.now()
+  if (!force && fingerprint === lastPayload && now - lastForceAt < 8_000) return
+  lastPayload = fingerprint
+  lastForceAt = now
+  try {
+    await publishPresenceState(deviceId, payload)
+  } catch (err) {
+    console.warn('[cirrus] presence publish failed', err)
+  }
+}
+
+function applyCommand(cmd: PresenceCommand) {
+  const player = usePlayerStore.getState()
+  switch (cmd.type) {
+    case 'play':
+      player.setPlaying(true)
+      break
+    case 'pause':
+      player.setPlaying(false)
+      break
+    case 'toggle':
+      player.togglePlay()
+      break
+    case 'next':
+      player.next()
+      break
+    case 'prev':
+      player.prev()
+      break
+    case 'seek':
+      if (typeof cmd.value === 'number') player.seek(cmd.value)
+      break
+    case 'volume':
+      if (typeof cmd.value === 'number') player.setVolume(cmd.value)
+      break
+    case 'mute':
+      if (player.muted !== Boolean(cmd.value)) player.toggleMute()
+      break
+    case 'shuffle':
+      if (player.shuffle !== Boolean(cmd.value)) player.toggleShuffle()
+      break
+    case 'repeat': {
+      const want =
+        cmd.value === 'one' || cmd.value === 'off' || cmd.value === 'all'
+          ? cmd.value
+          : null
+      if (want) {
+        let guard = 0
+        while (usePlayerStore.getState().repeat !== want && guard++ < 4) {
+          usePlayerStore.getState().cycleRepeat()
+        }
+      } else {
+        player.cycleRepeat()
+      }
+      break
+    }
+    default:
+      break
+  }
+  void publish(true)
+}
+
+async function commandPollLoop(id: string) {
+  while (!pollAbort && started && deviceId === id) {
+    try {
+      const cmds = await pollPresenceCommands(id, POLL_WAIT_MS)
+      if (pollAbort || deviceId !== id) break
+      for (const cmd of cmds) applyCommand(cmd)
+    } catch (err) {
+      if (pollAbort) break
+      console.warn('[cirrus] presence command poll failed', err)
+      // Brief backoff so we don't spin on auth/network failures
+      await new Promise((r) => setTimeout(r, 2000))
+    }
+  }
+}
+
+export function isRemotePath(): boolean {
+  try {
+    const path = window.location.pathname.replace(/\/+$/, '') || '/'
+    return path === '/remote' || path.startsWith('/remote/')
+  } catch {
+    return false
+  }
+}
+
+/** Shareable /remote link — the native shell's own origin is capacitor://localhost */
+export function remotePageUrl(deviceId?: string): string {
+  const base = isNativeShell()
+    ? getStoredApiBase() || getBuildApiBase() || activeHostLanBase()
+    : window.location.origin
+  const query = deviceId ? `?device=${encodeURIComponent(deviceId)}` : ''
+  return `${base}/remote${query}`
+}
+
+export async function startPresenceSync(): Promise<void> {
+  if (isRemotePath() || isDirectMode()) return
+  if (!getToken()) return
+  if (started) return
+  if (starting) return starting
+
+  starting = (async () => {
+    const id = getDeviceId()
+    deviceId = id
+    pollAbort = false
+
+    try {
+      await registerPresence({
+        deviceId: id,
+        name: getDeviceName(),
+        platform: platform(),
+      })
+    } catch (err) {
+      console.warn('[cirrus] presence register failed', err)
+      starting = null
+      return
+    }
+
+    started = true
+    void commandPollLoop(id)
+    void publish(true)
+    publishTimer = setInterval(() => void publish(false), 1000)
+
+    unsubStore = usePlayerStore.subscribe(() => {
+      void publish(false)
+    })
+
+    const onUnload = () => {
+      if (deviceId) void unregisterPresence(deviceId)
+    }
+    window.addEventListener('beforeunload', onUnload)
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        void publish(true)
+        // Kick a fresh poll cycle if the previous one stalled in background
+        if (started && deviceId && isNativeShell()) {
+          // publish is enough; poll loop resumes when Capacitor unblocks
+        }
+      }
+    })
+  })()
+
+  try {
+    await starting
+  } finally {
+    starting = null
+  }
+}
+
+export function stopPresenceSync() {
+  pollAbort = true
+  started = false
+  starting = null
+  if (publishTimer) {
+    clearInterval(publishTimer)
+    publishTimer = null
+  }
+  unsubStore?.()
+  unsubStore = null
+  if (deviceId) void unregisterPresence(deviceId)
+}

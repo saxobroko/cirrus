@@ -1,0 +1,27 @@
+---
+description: Now Playing stage layout — cover, lyric peek, ratings, quality tip
+globs: src/components/NowPlaying.tsx,src/App.css,src/lib/cover-theme.ts
+alwaysApply: false
+---
+
+# Now Playing UI
+
+## Cover frame (iOS)
+- Do **not** size `.np-cover-frame` with only `aspect-ratio` + absolute children — WebKit collapses to 0 height.
+- Use equal explicit `width`/`height` via `--np-cover-size`, or a `::before` percentage spacer.
+- Prefer slightly smaller cover (`~34–36vh`) so meta + peek + stars never clip under `overflow: hidden`.
+
+## Layout that must not jump
+- Keep title / lyric peek / ratings in `.np-stage-info` with `flex-shrink: 0` and `margin-top: auto`.
+- Lyric peek **always mounts** a fixed-height slot (main + translation), even when empty — ratings must not shift when lines appear/clear.
+- On short phones (`max-height: ~740px`): shrink cover, hide `.np-lyrics-volume`, drop album line if needed.
+
+## Quality badge
+- Show **playback** quality (stream request), not only source tags — see `playbackQuality()` in `src/lib/stream-playback.ts`.
+- Transcode → small **TC** pill; tap badge → tip overlay with source label + `formatBytes(song.size)`.
+- Tip stacks above seek range (`z-index` on wrap > progress input’s `z-index: 3`).
+
+## Motion / dismiss
+- Swipe-dismiss must ignore controls (dock, lyrics rail, glass buttons); grab hit-area stays generous.
+---
+

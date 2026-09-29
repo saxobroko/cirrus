@@ -20,6 +20,8 @@ RUN npx tsc
 
 # ── Runtime ────────────────────────────────────────────
 FROM node:22-alpine
+# ffmpeg: mid-track streams for DLNA receivers that can't seek HTTP FLAC
+RUN apk add --no-cache ffmpeg
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=9180

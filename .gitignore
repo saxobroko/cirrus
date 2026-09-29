@@ -15,6 +15,7 @@ data/
 server/dist
 server/node_modules
 build/
+tmp/
 
 # Editor
 .vscode/*

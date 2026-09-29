@@ -54,6 +54,14 @@ import {
   resolveStreamOpts,
 } from '../lib/stream-playback'
 import {
+  initRendererOutput,
+  isCasting,
+  rendererSeek,
+  rendererTime,
+  useOutputStore,
+} from '../lib/renderer-output'
+import { initCastKeepalive } from '../lib/cast-keepalive'
+import {
   IconPlay,
   IconPause,
   IconSkipBack,
@@ -67,7 +75,10 @@ import {
   IconHeart,
   IconRadio,
   IconEqualizer,
+  IconSpeaker,
 } from './Icons'
+import { BottomSheet } from './BottomSheet'
+import { OutputPicker } from './OutputPicker'
 import { QueuePanel } from './QueuePanel'
 import { NowPlaying } from './NowPlaying'
 
@@ -145,6 +156,8 @@ export function PlayerBar() {
   const playGenerationRef = useRef(0)
   const lastSeekTokenRef = useRef(0)
   const draggingRef = useRef(false)
+  /** Latest scrub position while dragging on a receiver (sent on release) */
+  const pendingCastSeekRef = useRef<number | null>(null)
   const playLockRef = useRef(false)
   const recoverCountRef = useRef(0)
   /** When true, ignore the next audio 'pause' event (intentional stop / track change) */
@@ -165,8 +178,11 @@ export function PlayerBar() {
   const mediaHandlersBoundRef = useRef(false)
   const [uiDuration, setUiDuration] = useState(0)
   const [eqOpen, setEqOpen] = useState(false)
+  const [outputOpen, setOutputOpen] = useState(false)
   const streamQuality = usePrefsStore((s) => s.streamQuality)
   const losslessOnLan = usePrefsStore((s) => s.losslessOnLan)
+  /** Audio is coming out of a DLNA receiver — local <audio> stays idle */
+  const casting = useOutputStore((s) => Boolean(s.renderer))
   const keepAwake = usePrefsStore((s) => s.keepAwake)
   const eqEnabled = usePrefsStore((s) => s.eqEnabled)
   const dynamicTheme = usePrefsStore((s) => s.dynamicTheme)
@@ -330,7 +346,7 @@ export function PlayerBar() {
 
   const safePlay = useCallback(
     async (audio: HTMLAudioElement, generation: number) => {
-      if (playLockRef.current) return false
+      if (playLockRef.current || isCasting()) return false
       playLockRef.current = true
       try {
         // Avoid stacking play() promises on the same element
@@ -407,9 +423,40 @@ export function PlayerBar() {
   const lastPositionPushRef = useRef(0)
   const knownDurationRef = useRef(0)
   useEffect(() => {
+    // Lock-screen scrubber, at most once a second
+    const pushPosition = (t: number, d: number, rate: number) => {
+      const now = Date.now()
+      if (d <= 0 || now - lastPositionPushRef.current <= 1000) return
+      lastPositionPushRef.current = now
+      if (!('mediaSession' in navigator) || !('setPositionState' in navigator.mediaSession)) {
+        return
+      }
+      try {
+        navigator.mediaSession.setPositionState({
+          duration: d,
+          playbackRate: rate,
+          position: Math.max(0, Math.min(t, d)),
+        })
+      } catch {
+        /* ignore invalid state */
+      }
+    }
     return startClock(() => {
+      if (draggingRef.current) return null
+      if (isCasting()) {
+        const t = rendererTime()
+        const remote = useOutputStore.getState().remote
+        const d = remote?.duration || songRef.current?.duration || 0
+        if (d > 0 && d !== knownDurationRef.current) {
+          knownDurationRef.current = d
+          setUiDuration(d)
+        }
+        if (Math.abs(t - usePlayerStore.getState().currentTime) >= 0.75) setCurrentTime(t)
+        pushPosition(t, d, 1)
+        return t
+      }
       const audio = audioRef.current
-      if (!audio || draggingRef.current) return null
+      if (!audio) return null
       const t = audio.currentTime || 0
       // Chunked transcodes report Infinity — fall back to library metadata
       const d = Number.isFinite(audio.duration)
@@ -443,25 +490,7 @@ export function PlayerBar() {
         recoverCountRef.current = 0
       }
 
-      // Lock-screen scrubber, at most once a second
-      const now = Date.now()
-      if (d > 0 && now - lastPositionPushRef.current > 1000) {
-        lastPositionPushRef.current = now
-        if (
-          'mediaSession' in navigator &&
-          'setPositionState' in navigator.mediaSession
-        ) {
-          try {
-            navigator.mediaSession.setPositionState({
-              duration: d,
-              playbackRate: audio.playbackRate || 1,
-              position: Math.max(0, Math.min(t, d)),
-            })
-          } catch {
-            /* ignore invalid state */
-          }
-        }
-      }
+      pushPosition(t, d, audio.playbackRate || 1)
 
       return t
     })
@@ -473,16 +502,17 @@ export function PlayerBar() {
     const cfg = useConfigStore.getState().server
     if (!audio) return
 
-    if (!cfg || !songId) {
+    if (!cfg || !songId || casting) {
       loadedSongIdRef.current = null
       streamUrlRef.current = null
       pauseIntentionally(audio)
       audio.removeAttribute('src')
       audio.load()
+      savedPosRef.current = 0
+      if (casting) return
       publishClock(0)
       knownDurationRef.current = 0
       setUiDuration(0)
-      savedPosRef.current = 0
       return
     }
 
@@ -572,7 +602,7 @@ export function PlayerBar() {
     }
     // Intentionally only songId — quality changes apply on next track
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [songId, safePlay, pauseIntentionally, setCurrentTime, streamOpts])
+  }, [songId, casting, safePlay, pauseIntentionally, setCurrentTime, streamOpts])
 
   /**
    * Server-side "now playing" + local history. Driven by the 'playing' event
@@ -602,7 +632,7 @@ export function PlayerBar() {
   // Hard restart only when seekToken bumps (user prev / re-tap same song)
   useEffect(() => {
     const audio = audioRef.current
-    if (!audio || !songId) return
+    if (!audio || !songId || casting) return
     if (seekToken === lastSeekTokenRef.current) return
     if (loadedSongIdRef.current !== songId) return
     lastSeekTokenRef.current = seekToken
@@ -617,12 +647,12 @@ export function PlayerBar() {
     if (usePlayerStore.getState().isPlaying) {
       void safePlay(audio, playGenerationRef.current)
     }
-  }, [seekToken, songId, safePlay, setCurrentTime])
+  }, [seekToken, songId, casting, safePlay, setCurrentTime])
 
   // Play / pause intent
   useEffect(() => {
     const audio = audioRef.current
-    if (!audio || !songId) return
+    if (!audio || !songId || casting) return
     if (loadedSongIdRef.current !== songId) return
     const generation = playGenerationRef.current
     const resumed = isPlaying && !wasPlayingRef.current
@@ -641,7 +671,12 @@ export function PlayerBar() {
     } else if (!audio.paused) {
       pauseIntentionally(audio)
     }
-  }, [isPlaying, songId, safePlay, pauseIntentionally, recoverStream])
+  }, [isPlaying, songId, casting, safePlay, pauseIntentionally, recoverStream])
+
+  useEffect(() => {
+    initRendererOutput()
+    initCastKeepalive()
+  }, [])
 
   // Volume + iOS background-friendly attributes
   useEffect(() => {
@@ -658,6 +693,10 @@ export function PlayerBar() {
     const onSeekBy = (e: Event) => {
       const audio = audioRef.current
       const delta = Number((e as CustomEvent).detail) || 0
+      if (isCasting() && delta) {
+        rendererSeek(Math.max(0, rendererTime() + delta))
+        return
+      }
       if (!audio || !delta) return
       const max = Number.isFinite(audio.duration) ? audio.duration : Infinity
       const t = Math.max(0, Math.min(audio.currentTime + delta, max))
@@ -788,7 +827,7 @@ export function PlayerBar() {
 
     const resumeIfNeeded = () => {
       const audio = audioRef.current
-      if (!audio) return
+      if (!audio || isCasting()) return
       if (!usePlayerStore.getState().isPlaying) return
       restorePositionIfReset(audio)
       // If load never finished while backgrounded, nudge load+play
@@ -818,7 +857,7 @@ export function PlayerBar() {
 
     // Unexpected pause while foregrounded (layout thrash) — don't fight lock screen
     const onAudioPause = () => {
-      if (intentionalPauseRef.current) return
+      if (intentionalPauseRef.current || isCasting()) return
       const audio = audioRef.current
       if (!audio) return
       if (!usePlayerStore.getState().isPlaying) return
@@ -844,7 +883,7 @@ export function PlayerBar() {
     const watchdog = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return
       const a = audioRef.current
-      if (!a) return
+      if (!a || isCasting()) return
       if (!usePlayerStore.getState().isPlaying) {
         stallRef.current = { time: -1, since: 0 }
         return
@@ -895,7 +934,7 @@ export function PlayerBar() {
       navigator.mediaSession.setActionHandler('play', () => {
         const a = audioRef.current
         setPlaying(true)
-        if (!a) return
+        if (!a || isCasting()) return
         // Restore position if iOS reset the element to 0
         const saved = savedPosRef.current
         if (saved > 1.5 && a.currentTime < 0.75) {
@@ -926,8 +965,13 @@ export function PlayerBar() {
 
       try {
         navigator.mediaSession.setActionHandler('seekto', (details) => {
+          if (details.seekTime == null) return
+          if (isCasting()) {
+            rendererSeek(Math.max(0, details.seekTime))
+            return
+          }
           const a = audioRef.current
-          if (!a || details.seekTime == null) return
+          if (!a) return
           a.currentTime = details.seekTime
           savedPosRef.current = details.seekTime
           setCurrentTime(details.seekTime)
@@ -940,6 +984,10 @@ export function PlayerBar() {
       // Explicit seek ± — prevents iOS from mapping these to track restart
       try {
         navigator.mediaSession.setActionHandler('seekbackward', (d) => {
+          if (isCasting()) {
+            rendererSeek(Math.max(0, rendererTime() - (d.seekOffset || 10)))
+            return
+          }
           const a = audioRef.current
           if (!a) return
           const nextT = Math.max(0, a.currentTime - (d.seekOffset || 10))
@@ -948,6 +996,10 @@ export function PlayerBar() {
           setCurrentTime(nextT)
         })
         navigator.mediaSession.setActionHandler('seekforward', (d) => {
+          if (isCasting()) {
+            rendererSeek(rendererTime() + (d.seekOffset || 10))
+            return
+          }
           const a = audioRef.current
           if (!a) return
           const nextT = Math.min(a.duration || 1e9, a.currentTime + (d.seekOffset || 10))
@@ -1092,6 +1144,17 @@ export function PlayerBar() {
 
   const scrub = useCallback(
     (t: number, opts?: { dragging?: boolean }) => {
+      if (isCasting()) {
+        // Dragging would flood the receiver — seek once on release
+        if (opts?.dragging || draggingRef.current) {
+          draggingRef.current = true
+          pendingCastSeekRef.current = t
+          publishClock(t)
+          return
+        }
+        rendererSeek(Math.max(0, Number(t) || 0))
+        return
+      }
       const audio = audioRef.current
       if (!audio) return
       // Prefer live element duration; fall back to song metadata
@@ -1143,6 +1206,9 @@ export function PlayerBar() {
 
   const endScrub = useCallback(() => {
     draggingRef.current = false
+    const pending = pendingCastSeekRef.current
+    pendingCastSeekRef.current = null
+    if (pending != null && isCasting()) rendererSeek(pending)
   }, [])
 
   const scrubDragging = useCallback(
@@ -1181,6 +1247,9 @@ export function PlayerBar() {
       />
 
       {eqOpen && <EqualizerModal onClose={() => setEqOpen(false)} />}
+      <BottomSheet open={outputOpen} onClose={() => setOutputOpen(false)} title="Play on">
+        <OutputPicker onDone={() => setOutputOpen(false)} />
+      </BottomSheet>
       {queueOpen && <QueuePanel onClose={() => setQueueOpen(false)} />}
       {nowPlayingOpen && song && (
         <NowPlaying
@@ -1373,6 +1442,15 @@ export function PlayerBar() {
             aria-label="Equalizer"
           >
             <IconEqualizer size={18} />
+          </button>
+          <button
+            type="button"
+            className={`icon-btn touch-44 ${casting ? 'active' : ''}`}
+            onClick={() => setOutputOpen(true)}
+            title="Play on another device"
+            aria-label="Audio output and other devices"
+          >
+            <IconSpeaker size={18} />
           </button>
           <button
             type="button"

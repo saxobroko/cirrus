@@ -1,0 +1,33 @@
+---
+description: Deploy to physical iPhone and screenshot-driven UI verification
+alwaysApply: true
+---
+
+# iOS deploy & UI screenshot loops
+
+## Deploy (default device)
+```bash
+npm run build:web && npx cap sync ios && \
+  sweetpad run --device --device-id 00008140-0016694C0CF3001C --detach --non-interactive
+```
+Device UUID: `D8F7E299-A267-5DFD-B4C3-AFD901634877` (iPhone 16 Pro Max). Prefer Sweetpad over raw `xcodebuild` for run/install.
+
+## Screenshots
+```bash
+mkdir -p tmp/ui-shots
+xcrun devicectl device capture screenshot \
+  --device D8F7E299-A267-5DFD-B4C3-AFD901634877 \
+  --destination tmp/ui-shots/NN-name.png
+```
+Then **Read** the PNG and fix visible issues before the next shot.
+
+## Loop discipline
+- Ship → screenshot → fix → redeploy; don’t batch speculative CSS without a shot.
+- Avoid iPhone Mirroring clicks for automation (locks the device / “iPhone in Use”).
+- Server static UI is `dist/` (Fastify serves `../../dist`); rebuild web before judging localhost:9180.
+
+## Scope
+- Prefer mobile viewport / physical device for NP, player bar, nav, sheets.
+- Preserve existing Symfonium-inspired NP language (matte wash, square cover, glass actions) unless asked to redesign.
+---
+

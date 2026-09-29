@@ -637,6 +637,11 @@ export function consumeRestoredTime(songId: string): number | null {
   return null
 }
 
+/** Resume `songId` at `time` the next time PlayerBar loads it (e.g. back from a receiver). */
+export function setRestoreTime(songId: string, time: number) {
+  pendingRestore = { songId, time }
+}
+
 function readSession(): SavedSession | null {
   try {
     const raw = localStorage.getItem(SESSION_KEY)

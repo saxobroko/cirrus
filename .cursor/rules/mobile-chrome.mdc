@@ -1,0 +1,27 @@
+---
+description: Mobile shell chrome — safe-area, nav/player stacking, touch targets
+globs: src/App.css,src/components/MobileNav.tsx,src/components/PlayerBar.tsx,src/components/BottomSheet.tsx,src/App.tsx
+alwaysApply: false
+---
+
+# Mobile chrome (≤720px)
+
+## Stacking
+- Bottom nav and mini-player both `position: fixed` (not absolute nav + fixed player).
+- `--chrome-bottom` = `player-h + mobile-nav-h + safe-bottom + player-float-gap` (include the 6px float).
+- Queue dock / sheets / install banner use `var(--chrome-bottom)`, never nav-only.
+
+## Safe area
+- Pad safe-area once: shell **or** page/panel, not both (Setup/Login double-pad is a regression).
+- Native/standalone `.main-header`: `padding-top: max(0.65rem, var(--safe-top))`.
+- NP panel owns safe-bottom; `.np-stage-dock` must not add `env(safe-area-inset-bottom)` again.
+
+## Touch
+- Primary controls ≥44×44 (`touch-44`, chips, back, search, sheet grab, stars).
+- On `@media (hover: none)`, never leave actions at `opacity: 0` until hover.
+- Album/rail card actions sit **on the art** (inside `.album-card-art` / `.rail-card-art`); phones show Play only.
+
+## Nav labels
+- `.mobile-nav-item span`: ellipsis + `min-width: 0` (custom slots can be long).
+---
+

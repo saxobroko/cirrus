@@ -417,3 +417,32 @@ export function IconVisualizer(p: IconProps) {
   )
 }
 
+/** Speaker cabinet — audio output / receiver picker */
+export function IconSpeaker(p: IconProps) {
+  return (
+    <svg {...base(p)}>
+      <rect x="5" y="2.5" width="14" height="19" rx="2.5" />
+      <circle cx="12" cy="14.5" r="3.5" />
+      <circle cx="12" cy="7" r="1" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
+export function IconMonitor(p: IconProps) {
+  return (
+    <svg {...base(p)}>
+      <rect x="2.5" y="4" width="19" height="13" rx="2" />
+      <path d="M8.5 20.5h7M12 17v3.5" />
+    </svg>
+  )
+}
+
+export function IconPhone(p: IconProps) {
+  return (
+    <svg {...base(p)}>
+      <rect x="6.5" y="2.5" width="11" height="19" rx="2.5" />
+      <path d="M10.5 18.5h3" />
+    </svg>
+  )
+}
+

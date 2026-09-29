@@ -4,5 +4,7 @@ import UIKit
 class CirrusBridgeViewController: CAPBridgeViewController {
     override open func capacitorDidLoad() {
         bridge?.registerPluginInstance(NowPlayingWidgetPlugin())
+        bridge?.registerPluginInstance(CarPlayPlugin())
+        bridge?.registerPluginInstance(AudioRoutePlugin())
     }
 }

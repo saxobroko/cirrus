@@ -1,0 +1,24 @@
+---
+description: iOS-first product priority — design and verify on iPhone before desktop/web
+alwaysApply: true
+---
+
+# iOS-first
+
+Cirrus is developed **primarily for iOS** (Capacitor + physical iPhone). Desktop/web are secondary.
+
+## Default bias
+- Design and implement for the phone viewport first (safe areas, Dynamic Island, home indicator, 44pt targets, one-hand reach).
+- Assume WKWebView quirks: absolute-only + `aspect-ratio` collapse, Media Session artwork needs data URLs, FLAC/Opus via transcode to MP3.
+- Prefer native-feel patterns (fixed bottom chrome, sheets, swipe dismiss) over desktop hover/sidebar flows.
+- Feature work is not done until it looks correct on the physical device — not only `localhost` or desktop Chrome.
+
+## Verify on device
+- After UI or playback changes: `build:web` → `cap sync ios` → Sweetpad to device → screenshot if visual.
+- Don’t ship mobile CSS that only “looks fine” at ≥721px; check `@media (max-width: 720px)` and short-height breakpoints.
+
+## When desktop conflicts
+- Keep desktop working, but don’t regress iOS to improve desktop.
+- Dual layouts OK; shared components must not make iOS the afterthought (e.g. hover-only actions without a touch resting state).
+---
+

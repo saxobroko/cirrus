@@ -51,6 +51,8 @@ import { CoverArt } from './CoverArt'
 import { ExplicitBadge } from './ExplicitBadge'
 import { PlaylistEditor } from './PlaylistEditor'
 import { BottomSheet } from './BottomSheet'
+import { OutputPicker } from './OutputPicker'
+import { useOutputStore } from '../lib/renderer-output'
 import { AudioVisualizer } from './AudioVisualizer'
 import { SyncedLyricText } from './SyncedLyricText'
 import { useIsMobile } from '../lib/use-media-query'
@@ -80,6 +82,7 @@ import {
   IconVisualizer,
   IconVolume,
   IconVolumeMute,
+  IconSpeaker,
 } from './Icons'
 
 interface NowPlayingProps {
@@ -743,6 +746,8 @@ export function NowPlaying({
   const qualityTipTimer = useRef<number | null>(null)
   const [mobileSheet, setMobileSheet] = useState<MobileSheet>(null)
   const [sheetFull, setSheetFull] = useState(false)
+  const [outputOpen, setOutputOpen] = useState(false)
+  const castTarget = useOutputStore((s) => s.renderer)
   const [moreOpen, setMoreOpen] = useState<Record<MoreSection, boolean>>({
     actions: true,
     mood: false,
@@ -1321,11 +1326,19 @@ export function NowPlaying({
     return queueSourceLabel || 'Queue'
   })()
 
-  const stream = playbackQuality(song, streamQuality, {
+  const localStream = playbackQuality(song, streamQuality, {
     onLan: musicLan,
     losslessOnLan,
     songId: song.id,
   })
+  // The receiver pulls the original file itself
+  const stream = castTarget
+    ? {
+        ...localStream,
+        label: `${castTarget.name} · ${localStream.sourceLabel}`,
+        transcoded: false,
+      }
+    : localStream
   const formatBadge = stream.label
 
   const backdropUrl =
@@ -1607,6 +1620,14 @@ export function NowPlaying({
           onClick={openQueue}
         >
           <IconList size={20} />
+        </button>
+        <button
+          type="button"
+          className={`np-lyrics-tab ${castTarget ? 'on' : ''}`}
+          aria-label={castTarget ? `Playing on ${castTarget.name}` : 'Audio output'}
+          onClick={() => setOutputOpen(true)}
+        >
+          <IconSpeaker size={20} />
         </button>
         <button
           type="button"
@@ -2548,6 +2569,14 @@ export function NowPlaying({
           )}
         </div>
       </div>
+
+      <BottomSheet
+        open={outputOpen}
+        onClose={() => setOutputOpen(false)}
+        title="Play on"
+      >
+        <OutputPicker onDone={() => setOutputOpen(false)} />
+      </BottomSheet>
 
       {/* Mobile sheets — Up next / More */}
       {isMobile && (

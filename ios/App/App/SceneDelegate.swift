@@ -10,10 +10,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
         let window = UIWindow(windowScene: windowScene)
         window.backgroundColor = UIColor(red: 0.02, green: 0.027, blue: 0.051, alpha: 1) // #05070d
-        let bridge = CirrusBridgeViewController()
-        // Draw under status bar / home indicator — CSS env(safe-area-inset-*) pads UI
-        bridge.additionalSafeAreaInsets = .zero
-        window.rootViewController = bridge
+        window.rootViewController = CirrusWebHost.shared.bridgeViewController
         window.makeKeyAndVisible()
         self.window = window
 
