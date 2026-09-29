@@ -24,6 +24,7 @@ import {
   extractCoverPalette,
   fetchCoverBlob,
 } from '../lib/cover-theme'
+import { pushWidgetArtwork } from '../lib/now-playing-widget'
 import { isNativeShell } from '../lib/api-base'
 import { EqualizerModal } from './EqualizerModal'
 import {
@@ -840,6 +841,7 @@ export function PlayerBar() {
           const blob = await fetchCoverBlob(remote, cfHeaders)
           const src = await coverBlobToDataUrl(blob)
           if (cancelled) return
+          pushWidgetArtwork(song.id, src)
           const type = blob.type || 'image/jpeg'
           setMeta([
             { src, sizes: '512x512', type },

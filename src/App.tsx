@@ -29,6 +29,7 @@ import { CommandPalette } from './components/CommandPalette'
 import { ShortcutsHelp } from './components/ShortcutsHelp'
 import { DynamicCoverBg } from './components/DynamicCoverBg'
 import { getCurrentSong, usePlayerStore } from './stores/player'
+import { startNowPlayingWidgetSync } from './lib/now-playing-widget'
 import './App.css'
 
 function ConnectedShell({
@@ -158,6 +159,23 @@ export default function App() {
     void registerServiceWorker()
     void bootstrapAuth()
   }, [bootstrapAuth])
+
+  // iOS widget: mirror now playing, run its buttons, open NP from a widget tap
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return
+    const stopWidgetSync = startNowPlayingWidgetSync()
+    const urlListener = import('@capacitor/app').then(({ App }) =>
+      App.addListener('appUrlOpen', ({ url }) => {
+        if (url.startsWith('cirrus://now-playing') && getCurrentSong()) {
+          usePlayerStore.getState().setNowPlayingOpen(true)
+        }
+      }),
+    )
+    return () => {
+      stopWidgetSync()
+      void urlListener.then((l) => l.remove()).catch(() => {})
+    }
+  }, [])
 
   // Apply personalization classes / CSS vars
   useEffect(() => {
