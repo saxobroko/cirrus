@@ -564,8 +564,12 @@ export function streamUrl(
       id,
       ...(maxBitRate != null && maxBitRate > 0 ? { maxBitRate } : {}),
       format,
-      // estimateContentLength helps some players seek without ending early
-      estimateContentLength: true,
+      // NOTE: no `estimateContentLength`. On a transcode Navidrome's estimate
+      // never matches the real encoded size; WebKit trusts the first response's
+      // Content-Length, and on pause/resume asks for the "missing" tail past the
+      // real end → 416 Range Not Satisfiable in a tight retry loop, track dead
+      // until skipped. Raw files have a real size anyway; transcodes stream
+      // chunked (duration comes from song metadata for the seek bar).
     },
     { stableAuth: true },
   )
