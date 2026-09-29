@@ -14,6 +14,7 @@ import {
   type CirrusHostCf,
 } from '../lib/api-base'
 import { setConnectionMode } from '../lib/connection-mode'
+import { getHostLanBase, probeHostLan, setHostLanBase } from '../lib/lan-route'
 
 /** Strip iOS autofill / paste junk */
 function cleanUsername(raw: string): string {
@@ -42,6 +43,7 @@ export function Login() {
   const [cirrusUrl, setCirrusUrl] = useState(
     () => getStoredApiBase() || getApiBase() || '',
   )
+  const [cirrusLanUrl, setCirrusLanUrl] = useState(() => getHostLanBase())
   const [behindCf, setBehindCf] = useState(
     () => savedCf.mode === 'service-token' || savedCf.mode === 'jwt',
   )
@@ -79,6 +81,10 @@ export function Login() {
         setStoredApiBase(base)
       }
     }
+    const lan = cirrusLanUrl.trim()
+    setHostLanBase(
+      lan ? validateApiBaseUrl(/^https?:\/\//i.test(lan) ? lan : `http://${lan}`) : '',
+    )
 
     const cf: CirrusHostCf = behindCf
       ? {
@@ -112,8 +118,13 @@ export function Login() {
     try {
       persistHostConfig()
       const result = await testCirrusConnection(cirrusUrl)
+      const lan = cirrusLanUrl.trim()
+        ? (await probeHostLan()) === 'lan'
+          ? ' LAN reachable.'
+          : ' LAN not reachable from here.'
+        : ''
       setInfo(
-        `Connected to ${result.name || 'Cirrus'} — Zero Trust ${behindCf ? 'OK' : 'not used'}.`,
+        `Connected to ${result.name || 'Cirrus'} — Zero Trust ${behindCf ? 'OK' : 'not used'}.${lan}`,
       )
       void bootstrapAuth()
     } catch (err) {
@@ -132,6 +143,7 @@ export function Login() {
     try {
       setConnectionMode('cirrus')
       persistHostConfig()
+      void probeHostLan()
 
       const u = cleanUsername(username)
       if (u.length < 2) {
@@ -285,6 +297,25 @@ export function Login() {
             <span className="field-hint">
               Public URL of <strong>this</strong> Cirrus instance (not Navidrome).
               On iOS, localhost will not work.
+            </span>
+          </label>
+
+          <label className="field">
+            <span>Local network URL (optional)</span>
+            <input
+              type="text"
+              value={cirrusLanUrl}
+              onChange={(e) => setCirrusLanUrl(e.target.value)}
+              placeholder="http://192.168.1.10:9180"
+              inputMode="url"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              autoComplete="off"
+            />
+            <span className="field-hint">
+              Used when your phone is on the home network; falls back to the URL
+              above everywhere else.
             </span>
           </label>
 

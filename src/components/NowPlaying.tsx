@@ -18,6 +18,7 @@ import { useLikedStore } from '../stores/liked'
 import { usePlayerStore } from '../stores/player'
 import { usePrefsStore, type StreamQuality } from '../stores/prefs'
 import { playbackQuality } from '../lib/stream-playback'
+import { musicOnLan, useLanRouteStore } from '../lib/lan-route'
 import { useSleepStore, type SleepMinutes } from '../stores/sleep'
 import { useToastStore } from '../stores/toast'
 import { useTrackNotesStore } from '../stores/trackNotes'
@@ -637,6 +638,11 @@ export function NowPlaying({
   const setLyricsShowTranslation = usePrefsStore((s) => s.setLyricsShowTranslation)
   const streamQuality = usePrefsStore((s) => s.streamQuality)
   const setStreamQuality = usePrefsStore((s) => s.setStreamQuality)
+  const losslessOnLan = usePrefsStore((s) => s.losslessOnLan)
+  const setLosslessOnLan = usePrefsStore((s) => s.setLosslessOnLan)
+  // Re-render when the LAN route flips so the badge follows
+  useLanRouteStore((s) => s.host + s.musicLanUrl)
+  const musicLan = musicOnLan(useConfigStore.getState().server)
   const softCrossfade = usePrefsStore((s) => s.softCrossfade)
   const setSoftCrossfade = usePrefsStore((s) => s.setSoftCrossfade)
   const lyricOffset = usePrefsStore((s) => s.lyricOffset)
@@ -1315,7 +1321,11 @@ export function NowPlaying({
     return queueSourceLabel || 'Queue'
   })()
 
-  const stream = playbackQuality(song, streamQuality)
+  const stream = playbackQuality(song, streamQuality, {
+    onLan: musicLan,
+    losslessOnLan,
+    songId: song.id,
+  })
   const formatBadge = stream.label
 
   const backdropUrl =
@@ -2327,6 +2337,20 @@ export function NowPlaying({
                             <option value="high">High (320)</option>
                             <option value="medium">Medium (160)</option>
                           </select>
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>On LAN</dt>
+                        <dd>
+                          <select
+                            className="np-inline-select"
+                            value={losslessOnLan ? 'lossless' : 'same'}
+                            onChange={(e) => setLosslessOnLan(e.target.value === 'lossless')}
+                          >
+                            <option value="lossless">Lossless (original)</option>
+                            <option value="same">Same as stream pref</option>
+                          </select>
+                          {musicLan ? ' · connected' : ''}
                         </dd>
                       </div>
                       <div>

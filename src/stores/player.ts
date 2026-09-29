@@ -110,6 +110,22 @@ interface PlayerState {
   refillAutoplay: (config: ServerConfig) => Promise<void>
   onEnded: (config: ServerConfig | null) => void
   onPlayStart: (config: ServerConfig | null) => void
+  /** Tell the server we're listening (Navidrome "now playing"). Safe to repeat. */
+  reportNowPlaying: (config: ServerConfig | null) => void
+  /**
+   * Count the play once we've heard enough of it (half the track or 4 min,
+   * Last.fm rules). No-op if already submitted for this play.
+   */
+  submitScrobble: (config: ServerConfig | null) => void
+}
+
+/** Seconds of listening after which a play counts regardless of length */
+const SCROBBLE_MIN_SECONDS = 240
+
+export function shouldScrobble(position: number, duration: number): boolean {
+  if (!Number.isFinite(position) || position <= 0) return false
+  if (position >= SCROBBLE_MIN_SECONDS) return true
+  return duration > 0 && position >= duration / 2
 }
 
 function shuffleArray<T>(arr: T[]): T[] {
@@ -524,13 +540,33 @@ export const usePlayerStore = create<PlayerState>()(
         }
       },
 
-      onEnded: (config) => {
-        const { queue, queueIndex, repeat, autoplay } = get()
+      reportNowPlaying: (config) => {
+        const { queue, queueIndex } = get()
         const song = queue[queueIndex]
         const scrobbleOn = usePrefsStore.getState().scrobbleEnabled !== false
-        if (config && song && scrobbleOn) {
-          void scrobble(config, song.id, true).catch(() => {})
-        }
+        if (!config || !song || !scrobbleOn) return
+        void scrobble(config, song.id, false).catch((err) => {
+          console.warn('[cirrus] now-playing report failed', err)
+        })
+      },
+
+      submitScrobble: (config) => {
+        const { queue, queueIndex, scrobbled } = get()
+        const song = queue[queueIndex]
+        if (scrobbled || !song) return
+        // Mark first so a burst of ticks can't double-submit
+        set({ scrobbled: true })
+        const scrobbleOn = usePrefsStore.getState().scrobbleEnabled !== false
+        if (!config || !scrobbleOn) return
+        void scrobble(config, song.id, true).catch((err) => {
+          console.warn('[cirrus] scrobble failed', err)
+        })
+      },
+
+      onEnded: (config) => {
+        const { repeat, autoplay } = get()
+        // A track that reached its end always counts, even if it was short
+        get().submitScrobble(config)
         if (repeat === 'one' && !autoplay) {
           set({
             currentTime: 0,
@@ -550,10 +586,7 @@ export const usePlayerStore = create<PlayerState>()(
         const { queue, queueIndex, autoplay } = get()
         const song = queue[queueIndex]
         if (song) useHistoryStore.getState().pushSong(song)
-        const scrobbleOn = usePrefsStore.getState().scrobbleEnabled !== false
-        if (config && song && scrobbleOn) {
-          void scrobble(config, song.id, false).catch(() => {})
-        }
+        get().reportNowPlaying(config)
         if (config && autoplay) {
           void get().refillAutoplay(config)
         }

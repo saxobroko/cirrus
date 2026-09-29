@@ -5,7 +5,9 @@
 
 import { Capacitor } from '@capacitor/core'
 import type { Song } from '../api/types'
-import { streamMaxBitRate, type StreamQuality } from '../stores/prefs'
+import { streamMaxBitRate, usePrefsStore, type StreamQuality } from '../stores/prefs'
+import { useConfigStore } from '../stores/config'
+import { musicOnLan } from './lan-route'
 
 export type StreamPlaybackOpts = {
   maxBitRate?: number
@@ -14,8 +16,38 @@ export type StreamPlaybackOpts = {
 
 type SongFormat = Pick<Song, 'bitRate' | 'suffix' | 'contentType'>
 
+export type StreamContext = {
+  /** Music server is being reached over the LAN right now */
+  onLan?: boolean
+  losslessOnLan?: boolean
+  songId?: string | null
+}
+
+/** Songs whose original file the device could not decode this session */
+const rawFailed = new Set<string>()
+
+export function markRawFailed(songId: string) {
+  rawFailed.add(songId)
+}
+
+/** LAN + preference snapshot for the current music server */
+export function currentStreamContext(songId?: string | null): StreamContext {
+  return {
+    onLan: musicOnLan(useConfigStore.getState().server),
+    losslessOnLan: usePrefsStore.getState().losslessOnLan,
+    songId,
+  }
+}
+
 /** Same rules PlayerBar uses when building stream.view URLs. */
-export function resolveStreamOpts(quality: StreamQuality): StreamPlaybackOpts {
+export function resolveStreamOpts(
+  quality: StreamQuality,
+  ctx: StreamContext = {},
+): StreamPlaybackOpts {
+  // Bandwidth is free on the LAN — send the original file untouched
+  if (ctx.onLan && ctx.losslessOnLan && !(ctx.songId && rawFailed.has(ctx.songId))) {
+    return { format: 'raw' }
+  }
   const maxBitRate = streamMaxBitRate(quality)
   // iOS <audio> is unreliable with FLAC/Opus — always ask for MP3 there
   try {
@@ -89,9 +121,10 @@ export type PlaybackQuality = {
 export function playbackQuality(
   song: SongFormat,
   quality: StreamQuality,
+  ctx: StreamContext = {},
 ): PlaybackQuality {
   const sourceLabel = sourceFormatLabel(song)
-  const opts = resolveStreamOpts(quality)
+  const opts = resolveStreamOpts(quality, ctx)
 
   if (opts.format === 'raw' || opts.maxBitRate == null || opts.maxBitRate <= 0) {
     return { label: sourceLabel, transcoded: false, sourceLabel }

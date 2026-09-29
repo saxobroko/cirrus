@@ -15,6 +15,7 @@ import {
   syncHostAccessToServiceWorker,
   syncServiceWorkerAuth,
 } from './lib/sw-bridge'
+import { probeHostLan, probeMusicLan, startLanRouteWatch } from './lib/lan-route'
 import { setConnectionMode, useConnectionStore } from './lib/connection-mode'
 import { Login } from './components/Login'
 import { Setup } from './components/Setup'
@@ -29,6 +30,7 @@ import { CommandPalette } from './components/CommandPalette'
 import { ShortcutsHelp } from './components/ShortcutsHelp'
 import { DynamicCoverBg } from './components/DynamicCoverBg'
 import { getCurrentSong, usePlayerStore } from './stores/player'
+import { startNowPlayingWidgetSync } from './lib/now-playing-widget'
 import './App.css'
 
 function ConnectedShell({
@@ -156,8 +158,32 @@ export default function App() {
         .catch(() => {})
     }
     void registerServiceWorker()
-    void bootstrapAuth()
+    startLanRouteWatch(() => useConfigStore.getState().server)
+    void probeHostLan().finally(() => bootstrapAuth())
   }, [bootstrapAuth])
+
+  // iOS widget: mirror now playing, run its buttons, open NP from a widget tap
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return
+    const stopWidgetSync = startNowPlayingWidgetSync()
+    const urlListener = import('@capacitor/app').then(({ App }) =>
+      App.addListener('appUrlOpen', ({ url }) => {
+        if (url.startsWith('cirrus://now-playing') && getCurrentSong()) {
+          usePlayerStore.getState().setNowPlayingOpen(true)
+          return
+        }
+        const viewMatch = /^cirrus:\/\/view\/([a-zA-Z]+)/.exec(url)
+        if (viewMatch) {
+          usePlayerStore.getState().setNowPlayingOpen(false)
+          useLibraryStore.getState().navigate(viewMatch[1] as ViewId)
+        }
+      }),
+    )
+    return () => {
+      stopWidgetSync()
+      void urlListener.then((l) => l.remove()).catch(() => {})
+    }
+  }, [])
 
   // Apply personalization classes / CSS vars
   useEffect(() => {
@@ -198,6 +224,7 @@ export default function App() {
         const cfg = useConfigStore.getState().server
         if (cfg) {
           await syncServiceWorkerAuth(cfg)
+          await probeMusicLan(cfg)
           try {
             const info = await ping(cfg)
             if (!cancelled) {
@@ -227,6 +254,7 @@ export default function App() {
   useEffect(() => {
     void syncServiceWorkerAuth(server)
     void syncHostAccessToServiceWorker()
+    void probeMusicLan(server)
   }, [server])
 
   useEffect(() => {

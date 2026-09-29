@@ -74,6 +74,8 @@ import {
   IconTrash,
   IconQueue,
   IconList,
+  IconDisc,
+  IconUsers,
 } from './Icons'
 
 function greetingForHour(h: number): string {
@@ -186,7 +188,11 @@ export function MainView() {
     [view],
   )
   const displayName =
-    prefs.displayName?.trim() || user?.displayName || user?.username || ''
+    prefs.displayName?.trim() ||
+    user?.displayName ||
+    user?.username ||
+    server?.username ||
+    ''
   const [query, setQuery] = useState(searchQuery)
   const [showCreatePlaylist, setShowCreatePlaylist] = useState(false)
   const [addSongs, setAddSongs] = useState<Song[] | null>(null)
@@ -382,8 +388,42 @@ export function MainView() {
           </button>
         )}
         {view === 'home' && (
-          <div className="mobile-page-title">
-            <h1>Home</h1>
+          <div className="mobile-page-title mobile-page-title--home">
+            <h1>
+              {greeting}
+              {displayName ? `, ${displayName}` : ''}
+            </h1>
+          </div>
+        )}
+        {view === 'home' && (
+          <div className="mobile-header-actions mobile-only">
+            <button
+              type="button"
+              className={`glass-round ${autoplay ? 'on' : ''}`}
+              onClick={() => void startAutoplay(server)}
+              aria-label="Radio"
+            >
+              <IconRadio size={18} />
+            </button>
+            <button
+              type="button"
+              className="glass-round"
+              onClick={async () => {
+                const songs = await shuffleAll(server)
+                if (songs.length) playQueue(songs, 0)
+              }}
+              aria-label="Shuffle all"
+            >
+              <IconShuffle size={18} />
+            </button>
+            <button
+              type="button"
+              className="glass-round glass-round--accent"
+              onClick={() => navigate('settings')}
+              aria-label="Your account"
+            >
+              {(displayName || user?.username || '?').slice(0, 1).toUpperCase()}
+            </button>
           </div>
         )}
         {view === 'stars' && (
@@ -511,22 +551,24 @@ export function MainView() {
                       {HOME_SECTION_LABELS[sec.id as HomeSectionId] || sec.id}
                     </label>
                     <div className="home-customizer-ops">
-                      <select
-                        value={sec.size}
-                        onChange={(e) => {
-                          const size = e.target.value as HomeSectionConfig['size']
-                          prefs.setHomeSections(
-                            homeSections.map((s) =>
-                              s.id === sec.id ? { ...s, size } : s,
-                            ),
-                          )
-                        }}
-                        aria-label="Section size"
-                      >
-                        <option value="compact">Compact</option>
-                        <option value="comfortable">Comfortable</option>
-                        <option value="wide">Wide</option>
-                      </select>
+                      {sec.id !== 'hero' && (
+                        <select
+                          value={sec.size}
+                          onChange={(e) => {
+                            const size = e.target.value as HomeSectionConfig['size']
+                            prefs.setHomeSections(
+                              homeSections.map((s) =>
+                                s.id === sec.id ? { ...s, size } : s,
+                              ),
+                            )
+                          }}
+                          aria-label="Section size"
+                        >
+                          <option value="compact">Compact</option>
+                          <option value="comfortable">Comfortable</option>
+                          <option value="wide">Wide</option>
+                        </select>
+                      )}
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm"
@@ -577,6 +619,24 @@ export function MainView() {
               if (sec.id === 'hero') {
                 return (
                   <section key="hero" className="home-hero">
+                    <div className="home-tiles">
+                      <button type="button" className="home-tile" onClick={() => navigate('albums')}>
+                        <IconDisc size={22} />
+                        <span>Albums</span>
+                      </button>
+                      <button type="button" className="home-tile" onClick={() => navigate('artists')}>
+                        <IconUsers size={22} />
+                        <span>Artists</span>
+                      </button>
+                      <button type="button" className="home-tile" onClick={() => navigate('playlists')}>
+                        <IconList size={22} />
+                        <span>Playlists</span>
+                      </button>
+                      <button type="button" className="home-tile" onClick={() => navigate('stars')}>
+                        <IconHeart size={22} filled />
+                        <span>Liked</span>
+                      </button>
+                    </div>
                     <div className="home-greeting">
                       <h1>
                         {greeting}
@@ -649,6 +709,7 @@ export function MainView() {
                 return (
                   <SongRail
                     key={sec.id}
+                    size={sec.size}
                     title="Jump back in"
                     songs={historySongs.slice(0, limit)}
                   />
@@ -658,6 +719,7 @@ export function MainView() {
                 return (
                   <AlbumRail
                     key={sec.id}
+                    size={sec.size}
                     title="Recent albums"
                     albums={historyAlbums.slice(0, limit)}
                   />
@@ -667,6 +729,7 @@ export function MainView() {
                 return (
                   <SongRail
                     key={sec.id}
+                    size={sec.size}
                     title="Quick picks"
                     songs={quickPicks.slice(0, limit)}
                     loading={homeExtrasLoading && quickPicks.length === 0}
@@ -686,6 +749,7 @@ export function MainView() {
                 return (
                   <SongRail
                     key={sec.id}
+                    size={sec.size}
                     title="Because you played…"
                     reason={becauseReason}
                     songs={becauseSongs.slice(0, limit)}
@@ -697,6 +761,7 @@ export function MainView() {
                 return (
                   <AlbumRail
                     key={sec.id}
+                    size={sec.size}
                     title="New in your library"
                     reason="Recently added to your server"
                     albums={recentAlbums.slice(0, limit)}
@@ -708,6 +773,7 @@ export function MainView() {
                 return (
                   <AlbumRail
                     key={sec.id}
+                    size={sec.size}
                     title="Heavy rotation"
                     reason="Most played on your server"
                     albums={frequentAlbums.slice(0, limit)}
@@ -719,6 +785,7 @@ export function MainView() {
                 return (
                   <AlbumRail
                     key={sec.id}
+                    size={sec.size}
                     title="Rediscover"
                     reason={rediscoverReason}
                     albums={rediscoverAlbums.slice(0, limit)}
@@ -729,6 +796,7 @@ export function MainView() {
                 return (
                   <SongRail
                     key={sec.id}
+                    size={sec.size}
                     title="Deep cuts"
                     reason={deepCutReason}
                     songs={deepCutSongs.slice(0, limit)}
@@ -740,6 +808,7 @@ export function MainView() {
                 return (
                   <SongRail
                     key={sec.id}
+                    size={sec.size}
                     title="Your likes"
                     songs={likedSongs.slice(0, limit)}
                   />
@@ -747,6 +816,16 @@ export function MainView() {
               }
               return null
             })}
+          <button
+            type="button"
+            className="home-customize-foot"
+            onClick={() => {
+              setCustomizeHome((v) => !v)
+              document.querySelector('.main-view')?.scrollTo({ top: 0, behavior: 'smooth' })
+            }}
+          >
+            {customizeHome ? 'Done customizing' : 'Customize home'}
+          </button>
         </div>
       )}
 
@@ -1912,6 +1991,21 @@ export function MainView() {
                 <option value="raw">Original / FLAC (best quality)</option>
               </select>
             </div>
+
+            <label className="prefs-toggle">
+              <div className="prefs-label">
+                <strong>Lossless on home network</strong>
+                <span>
+                  Stream original files (FLAC, untouched) while connected over LAN;
+                  the quality above applies everywhere else
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.losslessOnLan}
+                onChange={(e) => prefs.setLosslessOnLan(e.target.checked)}
+              />
+            </label>
 
             <div className="prefs-row">
               <div className="prefs-label">

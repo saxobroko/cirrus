@@ -7,7 +7,10 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		159C8F8406D743789ADB2FDD /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE754BE0CCFF49FCAA093A44 /* SceneDelegate.swift */; };
+		2108427BCF0DDA3DA2DB56EA /* NowPlayingWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6A38ADBD525461EEF0348F6 /* NowPlayingWidget.swift */; };
 		2FAD9763203C412B000D30F8 /* config.xml in Resources */ = {isa = PBXBuildFile; fileRef = 2FAD9762203C412B000D30F8 /* config.xml */; };
+		4503483FD508F8B835D44F8C /* NowPlayingStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2911E721111A5B7BF6F74F1 /* NowPlayingStore.swift */; };
 		4D22ABE92AF431CB00220026 /* CapApp-SPM in Frameworks */ = {isa = PBXBuildFile; productRef = 4D22ABE82AF431CB00220026 /* CapApp-SPM */; };
 		50379B232058CBB4000EE86E /* capacitor.config.json in Resources */ = {isa = PBXBuildFile; fileRef = 50379B222058CBB4000EE86E /* capacitor.config.json */; };
 		504EC3081FED79650016851F /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 504EC3071FED79650016851F /* AppDelegate.swift */; };
@@ -15,11 +18,46 @@
 		504EC30F1FED79650016851F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30E1FED79650016851F /* Assets.xcassets */; };
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
 		50B271D11FEDC1A000F3C39B /* public in Resources */ = {isa = PBXBuildFile; fileRef = 50B271D01FEDC1A000F3C39B /* public */; };
-		159C8F8406D743789ADB2FDD /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE754BE0CCFF49FCAA093A44 /* SceneDelegate.swift */; };
+		51CC90A08DCADD5396B2F85B /* PlaybackIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 388B1DBD4BB2814702CC8DDC /* PlaybackIntents.swift */; };
+		9E20875D9EBC14BD552A1052 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = FD0484AE7A10F4BC66F1061C /* Foundation.framework */; };
+		BC28491EEAB8926CDF5A6979 /* PlaybackIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 388B1DBD4BB2814702CC8DDC /* PlaybackIntents.swift */; };
+		C19ABDA0635D88F1FE77A76F /* CirrusBridgeViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A9C700FD79FCA4C7039460C /* CirrusBridgeViewController.swift */; };
+		CA21C562C21332099D0405A6 /* CirrusWidgetBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAA1B192238B0427C3FA2A57 /* CirrusWidgetBundle.swift */; };
+		D0D9869E3A3EB4A68EFFC752 /* NowPlayingWidgetPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38EC7C259888987412559724 /* NowPlayingWidgetPlugin.swift */; };
+		DEB07984F4D16FF861D4A6C6 /* CirrusWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 90E200DEFDC069CCABAE992A /* CirrusWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		EE49536CAC1C81665E488029 /* NowPlayingStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2911E721111A5B7BF6F74F1 /* NowPlayingStore.swift */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		40F116D1C704B09927450548 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 504EC2FC1FED79650016851F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 8784E876AF7C1DF88F784D52;
+			remoteInfo = CirrusWidget;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		62BA608B9AE467C906CB5F17 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				DEB07984F4D16FF861D4A6C6 /* CirrusWidget.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
+		0276FCC7DF226379020BA41D /* App.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
 		2FAD9762203C412B000D30F8 /* config.xml */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = config.xml; sourceTree = "<group>"; };
+		388B1DBD4BB2814702CC8DDC /* PlaybackIntents.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PlaybackIntents.swift; sourceTree = "<group>"; };
+		38EC7C259888987412559724 /* NowPlayingWidgetPlugin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NowPlayingWidgetPlugin.swift; sourceTree = "<group>"; };
+		3A9C700FD79FCA4C7039460C /* CirrusBridgeViewController.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CirrusBridgeViewController.swift; sourceTree = "<group>"; };
 		50379B222058CBB4000EE86E /* capacitor.config.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = capacitor.config.json; sourceTree = "<group>"; };
 		504EC3041FED79650016851F /* App.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = App.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		504EC3071FED79650016851F /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
@@ -28,8 +66,15 @@
 		504EC3111FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
 		504EC3131FED79650016851F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		50B271D01FEDC1A000F3C39B /* public */ = {isa = PBXFileReference; lastKnownFileType = folder; path = public; sourceTree = "<group>"; };
+		90E200DEFDC069CCABAE992A /* CirrusWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = CirrusWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		958DCC722DB07C7200EA8C5F /* debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = debug.xcconfig; path = ../debug.xcconfig; sourceTree = SOURCE_ROOT; };
-		EE754BE0CCFF49FCAA093A44 /* SceneDelegate.swift */ = {isa = PBXFileReference; name = "SceneDelegate.swift"; path = "SceneDelegate.swift"; sourceTree = "<group>"; fileEncoding = 4; lastKnownFileType = sourcecode.swift; explicitFileType = undefined; includeInIndex = 0; };
+		A2D98377D2A046F18A5B82C6 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		CD3DECC3426AA9C56E369392 /* CirrusWidget.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = CirrusWidget.entitlements; sourceTree = "<group>"; };
+		D2911E721111A5B7BF6F74F1 /* NowPlayingStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NowPlayingStore.swift; sourceTree = "<group>"; };
+		E6A38ADBD525461EEF0348F6 /* NowPlayingWidget.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NowPlayingWidget.swift; sourceTree = "<group>"; };
+		EE754BE0CCFF49FCAA093A44 /* SceneDelegate.swift */ = {isa = PBXFileReference; explicitFileType = undefined; fileEncoding = 4; includeInIndex = 0; lastKnownFileType = sourcecode.swift; name = SceneDelegate.swift; path = SceneDelegate.swift; sourceTree = "<group>"; };
+		FAA1B192238B0427C3FA2A57 /* CirrusWidgetBundle.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CirrusWidgetBundle.swift; sourceTree = "<group>"; };
+		FD0484AE7A10F4BC66F1061C /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -38,6 +83,14 @@
 			buildActionMask = 2147483647;
 			files = (
 				4D22ABE92AF431CB00220026 /* CapApp-SPM in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D1965B1F07023DB9159BA423 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				9E20875D9EBC14BD552A1052 /* Foundation.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -50,6 +103,9 @@
 				958DCC722DB07C7200EA8C5F /* debug.xcconfig */,
 				504EC3061FED79650016851F /* App */,
 				504EC3051FED79650016851F /* Products */,
+				F8B793AA726D142C50B5C8B6 /* Shared */,
+				76A31EA319EF37EA3ECD6144 /* Frameworks */,
+				C42D79A4710EBE8501E0C427 /* CirrusWidget */,
 			);
 			sourceTree = "<group>";
 		};
@@ -57,6 +113,7 @@
 			isa = PBXGroup;
 			children = (
 				504EC3041FED79650016851F /* App.app */,
+				90E200DEFDC069CCABAE992A /* CirrusWidget.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -73,8 +130,49 @@
 				2FAD9762203C412B000D30F8 /* config.xml */,
 				50B271D01FEDC1A000F3C39B /* public */,
 				EE754BE0CCFF49FCAA093A44 /* SceneDelegate.swift */,
+				38EC7C259888987412559724 /* NowPlayingWidgetPlugin.swift */,
+				3A9C700FD79FCA4C7039460C /* CirrusBridgeViewController.swift */,
+				0276FCC7DF226379020BA41D /* App.entitlements */,
 			);
 			path = App;
+			sourceTree = "<group>";
+		};
+		7630E500D56398091C9CAF33 /* iOS */ = {
+			isa = PBXGroup;
+			children = (
+				FD0484AE7A10F4BC66F1061C /* Foundation.framework */,
+			);
+			name = iOS;
+			sourceTree = "<group>";
+		};
+		76A31EA319EF37EA3ECD6144 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				7630E500D56398091C9CAF33 /* iOS */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		C42D79A4710EBE8501E0C427 /* CirrusWidget */ = {
+			isa = PBXGroup;
+			children = (
+				FAA1B192238B0427C3FA2A57 /* CirrusWidgetBundle.swift */,
+				E6A38ADBD525461EEF0348F6 /* NowPlayingWidget.swift */,
+				A2D98377D2A046F18A5B82C6 /* Info.plist */,
+				CD3DECC3426AA9C56E369392 /* CirrusWidget.entitlements */,
+			);
+			name = CirrusWidget;
+			path = CirrusWidget;
+			sourceTree = "<group>";
+		};
+		F8B793AA726D142C50B5C8B6 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				D2911E721111A5B7BF6F74F1 /* NowPlayingStore.swift */,
+				388B1DBD4BB2814702CC8DDC /* PlaybackIntents.swift */,
+			);
+			name = Shared;
+			path = Shared;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -87,10 +185,12 @@
 				504EC3001FED79650016851F /* Sources */,
 				504EC3011FED79650016851F /* Frameworks */,
 				504EC3021FED79650016851F /* Resources */,
+				62BA608B9AE467C906CB5F17 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				49BA1247A0631EDE7B704FB3 /* PBXTargetDependency */,
 			);
 			name = App;
 			packageProductDependencies = (
@@ -99,6 +199,23 @@
 			productName = App;
 			productReference = 504EC3041FED79650016851F /* App.app */;
 			productType = "com.apple.product-type.application";
+		};
+		8784E876AF7C1DF88F784D52 /* CirrusWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 2EE35661DC132CEC7CDF6C89 /* Build configuration list for PBXNativeTarget "CirrusWidget" */;
+			buildPhases = (
+				8EA4F02F7A9BF702F1D510BB /* Sources */,
+				D1965B1F07023DB9159BA423 /* Frameworks */,
+				92E5B0C0E21846B50EA0D3F3 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = CirrusWidget;
+			productName = CirrusWidget;
+			productReference = 90E200DEFDC069CCABAE992A /* CirrusWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -132,6 +249,7 @@
 			projectRoot = "";
 			targets = (
 				504EC3031FED79650016851F /* App */,
+				8784E876AF7C1DF88F784D52 /* CirrusWidget */,
 			);
 		};
 /* End PBXProject section */
@@ -150,6 +268,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		92E5B0C0E21846B50EA0D3F3 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -159,10 +284,34 @@
 			files = (
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				159C8F8406D743789ADB2FDD /* SceneDelegate.swift in Sources */,
+				D0D9869E3A3EB4A68EFFC752 /* NowPlayingWidgetPlugin.swift in Sources */,
+				C19ABDA0635D88F1FE77A76F /* CirrusBridgeViewController.swift in Sources */,
+				4503483FD508F8B835D44F8C /* NowPlayingStore.swift in Sources */,
+				51CC90A08DCADD5396B2F85B /* PlaybackIntents.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		8EA4F02F7A9BF702F1D510BB /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				CA21C562C21332099D0405A6 /* CirrusWidgetBundle.swift in Sources */,
+				2108427BCF0DDA3DA2DB56EA /* NowPlayingWidget.swift in Sources */,
+				EE49536CAC1C81665E488029 /* NowPlayingStore.swift in Sources */,
+				BC28491EEAB8926CDF5A6979 /* PlaybackIntents.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		49BA1247A0631EDE7B704FB3 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = CirrusWidget;
+			target = 8784E876AF7C1DF88F784D52 /* CirrusWidget */;
+			targetProxy = 40F116D1C704B09927450548 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin PBXVariantGroup section */
 		504EC30B1FED79650016851F /* Main.storyboard */ = {
@@ -184,6 +333,63 @@
 /* End PBXVariantGroup section */
 
 /* Begin XCBuildConfiguration section */
+		0075D8AA4FB283E9D0E09FFE /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = CirrusWidget/CirrusWidget.entitlements;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 3;
+				DEVELOPMENT_TEAM = F2AHYWP9BX;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = CirrusWidget/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.1.1;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.saxonbrooker.cirrus.CirrusWidget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		148C77E24951105418D58C05 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = CirrusWidget/CirrusWidget.entitlements;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 3;
+				DEVELOPMENT_TEAM = F2AHYWP9BX;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = CirrusWidget/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.1.1;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.saxonbrooker.cirrus.CirrusWidget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
 		504EC3141FED79650016851F /* Debug */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 958DCC722DB07C7200EA8C5F /* debug.xcconfig */;
@@ -298,6 +504,7 @@
 			baseConfigurationReference = 958DCC722DB07C7200EA8C5F /* debug.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 3;
@@ -312,7 +519,7 @@
 				);
 				MARKETING_VERSION = 1.1.1;
 				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" \"-DDEBUG\"";
-				PRODUCT_BUNDLE_IDENTIFIER = io.github.errnoresponse.cirrus;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.saxonbrooker.cirrus;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
@@ -325,6 +532,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 3;
@@ -338,7 +546,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.1.1;
-				PRODUCT_BUNDLE_IDENTIFIER = io.github.errnoresponse.cirrus;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.saxonbrooker.cirrus;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
@@ -350,6 +558,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		2EE35661DC132CEC7CDF6C89 /* Build configuration list for PBXNativeTarget "CirrusWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				148C77E24951105418D58C05 /* Release */,
+				0075D8AA4FB283E9D0E09FFE /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		504EC2FF1FED79650016851F /* Build configuration list for PBXProject "App" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
