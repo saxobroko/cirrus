@@ -166,6 +166,37 @@ function cloudflareUpstreamHeaders(cf: ServerConfigStored['cloudflare']): Record
   return headers
 }
 
+const lanReachability = new Map<string, { ok: boolean; at: number }>()
+const LAN_CACHE_MS = 30_000
+
+async function lanReachable(lanUrl: string): Promise<boolean> {
+  const cached = lanReachability.get(lanUrl)
+  if (cached && Date.now() - cached.at < LAN_CACHE_MS) return cached.ok
+  let ok = false
+  try {
+    const res = await fetch(`${lanUrl}/rest/ping.view?f=json`, {
+      signal: AbortSignal.timeout(1500),
+    })
+    ok = (await res.text()).includes('subsonic-response')
+  } catch {
+    ok = false
+  }
+  lanReachability.set(lanUrl, { ok, at: Date.now() })
+  return ok
+}
+
+/** Music server base + headers: LAN (no Access headers) when reachable, else public URL */
+async function resolveUpstream(cfg: Pick<ServerConfigStored, 'url' | 'lanUrl' | 'cloudflare'>) {
+  const lan = (cfg.lanUrl || '').replace(/\/+$/, '')
+  if (lan && (await lanReachable(lan))) {
+    return { base: lan, headers: {} as Record<string, string> }
+  }
+  return {
+    base: cfg.url.replace(/\/+$/, ''),
+    headers: cloudflareUpstreamHeaders(cfg.cloudflare),
+  }
+}
+
 async function main() {
   ensureDataDir()
   // Load DB early so migrations run before requests
@@ -466,6 +497,7 @@ async function main() {
     name: z.string().min(1),
     // http(s) URL, or __cirrus_local__ for built-in library
     url: z.string().min(1),
+    lanUrl: z.string().optional(),
     username: z.string().min(1),
     password: z.string().min(1),
     legacyAuth: z.boolean().optional().default(false),
@@ -496,9 +528,14 @@ async function main() {
         throw new Error('URL must start with http:// or https://')
       }
     }
+    const lanUrl = local ? '' : (body.lanUrl ?? '').trim().replace(/\/+$/, '')
+    if (lanUrl && !/^https?:\/\/.+/i.test(lanUrl)) {
+      throw new Error('Local network URL must start with http:// or https://')
+    }
     return {
       name: body.name.trim(),
       url: local ? '__cirrus_local__' : body.url.trim().replace(/\/+$/, ''),
+      lanUrl,
       username: body.username.trim(),
       password: body.password,
       legacyAuth: body.legacyAuth ?? false,
@@ -543,7 +580,8 @@ async function main() {
     // Simple token auth: md5(password + salt) — same as Subsonic clients
     const { createHash } = await import('node:crypto')
     const token = createHash('md5').update(cfg.password + salt).digest('hex')
-    const url = new URL(`${cfg.url}/rest/ping.view`)
+    const upstreamRoute = await resolveUpstream(cfg)
+    const url = new URL(`${upstreamRoute.base}/rest/ping.view`)
     if (cfg.legacyAuth) {
       url.searchParams.set('u', cfg.username)
       url.searchParams.set('p', cfg.password)
@@ -556,7 +594,7 @@ async function main() {
     url.searchParams.set('c', 'Cirrus')
     url.searchParams.set('f', 'json')
 
-    const headers = cloudflareUpstreamHeaders(cfg.cloudflare)
+    const headers = upstreamRoute.headers
     const upstream = await fetch(url.toString(), {
       method: 'GET',
       headers,
@@ -863,7 +901,8 @@ async function main() {
       const cfg = decryptServerConfig(user.serverConfig, JWT_SECRET)
       const rawUrl = req.raw.url || ''
       const suffix = rawUrl.replace(/^\/api\/proxy/, '') || '/'
-      const targetUrl = new URL(suffix, cfg.url.replace(/\/+$/, '') + '/')
+      const upstreamRoute = await resolveUpstream(cfg)
+      const targetUrl = new URL(suffix, upstreamRoute.base + '/')
       targetUrl.searchParams.delete('access_token')
 
       // Binary / long media → stream. JSON Subsonic API → buffer fully
@@ -877,7 +916,7 @@ async function main() {
         pathLower.includes('getavatar')
 
       const upstreamHeaders: Record<string, string> = {
-        ...cloudflareUpstreamHeaders(cfg.cloudflare),
+        ...upstreamRoute.headers,
         Accept: isMedia
           ? (req.headers.accept as string) || '*/*'
           : 'application/json, text/javascript, */*',
@@ -896,6 +935,7 @@ async function main() {
         })
       } catch (err) {
         req.log.error({ err, target: targetUrl.origin }, 'proxy upstream failed')
+        lanReachability.delete(upstreamRoute.base)
         return reply.code(502).send({
           error:
             'Could not reach music server (network error). Check the server URL and Cloudflare tunnel.',

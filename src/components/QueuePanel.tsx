@@ -12,6 +12,7 @@ import {
 } from '../stores/prefs'
 import { useToastStore } from '../stores/toast'
 import { useLibraryStore } from '../stores/library'
+import { musicOnLan, useLanRouteStore } from '../lib/lan-route'
 import { CoverArt } from './CoverArt'
 import { ExplicitBadge } from './ExplicitBadge'
 import { isExplicit } from '../lib/explicit'
@@ -138,6 +139,9 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
   const clearQueue = usePlayerStore((s) => s.clearQueue)
   const moveInQueue = usePlayerStore((s) => s.moveInQueue)
   const streamQuality = usePrefsStore((s) => s.streamQuality)
+  const losslessOnLan = usePrefsStore((s) => s.losslessOnLan)
+  useLanRouteStore((s) => s.host + s.musicLanUrl)
+  const lanLossless = losslessOnLan && musicOnLan(useConfigStore.getState().server)
   const setStreamQuality = usePrefsStore((s) => s.setStreamQuality)
   const toast = useToastStore((s) => s.show)
   const loadPlaylist = useLibraryStore((s) => s.loadPlaylist)
@@ -267,9 +271,11 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
           </label>
           <div className="queue-chrome-hint">
             {qualityLabel(streamQuality)}
-            {streamMaxBitRate(streamQuality)
-              ? ` · max ${streamMaxBitRate(streamQuality)} kbps`
-              : ''}
+            {lanLossless
+              ? ' · lossless on LAN'
+              : streamMaxBitRate(streamQuality)
+                ? ` · max ${streamMaxBitRate(streamQuality)} kbps`
+                : ''}
           </div>
           <div className="queue-chrome-device">{deviceLabel()}</div>
         </div>

@@ -120,6 +120,8 @@ export interface PrefsState {
   lrclibBaseUrl: string
   /** Stream format preference — lower bitrates start faster on cellular */
   streamQuality: StreamQuality
+  /** Stream original files (lossless) while the music server is on the LAN */
+  losslessOnLan: boolean
   /** Default tab after launch */
   startTab: StartTab
   /** Open full now-playing when a track starts */
@@ -170,6 +172,7 @@ export interface PrefsState {
   setEnrichmentEnabled: (v: boolean) => void
   setLrclibBaseUrl: (v: string) => void
   setStreamQuality: (q: StreamQuality) => void
+  setLosslessOnLan: (v: boolean) => void
   setStartTab: (t: StartTab) => void
   setOpenNowPlayingOnPlay: (v: boolean) => void
   setDenseLists: (v: boolean) => void
@@ -243,6 +246,7 @@ const CLOUD_KEYS = [
   'enrichmentEnabled',
   'lrclibBaseUrl',
   'streamQuality',
+  'losslessOnLan',
   'startTab',
   'openNowPlayingOnPlay',
   'denseLists',
@@ -307,6 +311,7 @@ function applyCloudPrefs(prefs: Record<string, unknown>) {
   if (typeof prefs.denseLists === 'boolean') patch.denseLists = prefs.denseLists
   if (typeof prefs.livelyUi === 'boolean') patch.livelyUi = prefs.livelyUi
   if (typeof prefs.keepAwake === 'boolean') patch.keepAwake = prefs.keepAwake
+  if (typeof prefs.losslessOnLan === 'boolean') patch.losslessOnLan = prefs.losslessOnLan
   if (typeof prefs.showQueueHint === 'boolean')
     patch.showQueueHint = prefs.showQueueHint
   if (prefs.lyricsFollow === 'auto' || prefs.lyricsFollow === 'tap') {
@@ -367,6 +372,7 @@ export const usePrefsStore = create<PrefsState>()(
       lrclibBaseUrl: '',
       // high (320) default — raw FLAC often stutters on mobile cold start
       streamQuality: 'high',
+      losslessOnLan: true,
       startTab: 'home',
       openNowPlayingOnPlay: false,
       denseLists: false,
@@ -413,6 +419,10 @@ export const usePrefsStore = create<PrefsState>()(
       },
       setStreamQuality: (streamQuality) => {
         set({ streamQuality })
+        schedulePush()
+      },
+      setLosslessOnLan: (losslessOnLan) => {
+        set({ losslessOnLan })
         schedulePush()
       },
       setStartTab: (startTab) => {
@@ -563,6 +573,7 @@ export const usePrefsStore = create<PrefsState>()(
         enrichmentEnabled: s.enrichmentEnabled,
         lrclibBaseUrl: s.lrclibBaseUrl,
         streamQuality: s.streamQuality,
+        losslessOnLan: s.losslessOnLan,
         startTab: s.startTab,
         openNowPlayingOnPlay: s.openNowPlayingOnPlay,
         denseLists: s.denseLists,

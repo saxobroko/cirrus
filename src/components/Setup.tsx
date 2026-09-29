@@ -12,6 +12,14 @@ import { useAuthStore } from '../stores/auth'
 import { useEnrichmentStore } from '../stores/enrichment'
 import { usePrefsStore } from '../stores/prefs'
 import { useConnectionStore } from '../lib/connection-mode'
+import {
+  getHostLanBase,
+  probeHostLan,
+  probeMusicLan,
+  setHostLanBase,
+  useLanRouteStore,
+} from '../lib/lan-route'
+import { getStoredApiBase, validateApiBaseUrl } from '../lib/api-base'
 import { syncServiceWorkerAuth } from '../lib/sw-bridge'
 import { IconCloud, IconShield, IconCirrusMark, IconMusic, IconDisc } from './Icons'
 
@@ -31,6 +39,24 @@ export function Setup({ initial, onDone, asPage = true }: SetupProps) {
   const setLrclibBaseUrl = usePrefsStore((s) => s.setLrclibBaseUrl)
   const user = useAuthStore((s) => s.user)
   const direct = useConnectionStore((s) => s.mode === 'direct')
+  const musicOnLan = useLanRouteStore((s) => Boolean(s.musicLanUrl))
+  const hostOnLan = useLanRouteStore((s) => s.host === 'lan')
+  const [hostLan, setHostLan] = useState(() => getHostLanBase())
+
+  const saveHostLan = () => {
+    const raw = hostLan.trim()
+    if (raw === getHostLanBase()) return
+    try {
+      const cleaned = raw
+        ? validateApiBaseUrl(/^https?:\/\//i.test(raw) ? raw : `http://${raw}`)
+        : ''
+      setHostLanBase(cleaned)
+      setHostLan(cleaned)
+      void probeHostLan()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
 
   const [libraryInfo, setLibraryInfo] = useState<{
     libraryEnabled?: boolean
@@ -110,6 +136,7 @@ export function Setup({ initial, onDone, asPage = true }: SetupProps) {
     return {
       ...form,
       url: form.url.trim().replace(/\/+$/, ''),
+      lanUrl: (form.lanUrl ?? '').trim().replace(/\/+$/, ''),
       kind: 'external',
       cloudflare: {
         ...form.cloudflare,
@@ -154,10 +181,15 @@ export function Setup({ initial, onDone, asPage = true }: SetupProps) {
     const config = buildConfig()
     try {
       const info = await verifyServer(config)
+      const lan = config.lanUrl
+        ? (await probeMusicLan(config)) === 'lan'
+          ? ' · LAN reachable'
+          : ' · LAN not reachable from here'
+        : ''
       setSuccess(
         `Connected to ${info.type || 'Subsonic'} ${info.serverVersion || info.version}${
           info.openSubsonic ? ' (OpenSubsonic)' : ''
-        }`,
+        }${lan}`,
       )
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -209,6 +241,36 @@ export function Setup({ initial, onDone, asPage = true }: SetupProps) {
 
       <div className="setup-card">
         {!asPage && <h2>Server settings</h2>}
+
+        {!direct && (
+          <section className="form-section">
+            <h3>
+              <IconCirrusMark size={16} /> Cirrus host
+            </h3>
+            <label className="field">
+              <span>Local network URL (optional)</span>
+              <input
+                value={hostLan}
+                onChange={(e) => setHostLan(e.target.value)}
+                onBlur={saveHostLan}
+                placeholder="http://192.168.1.10:9180"
+                inputMode="url"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+              />
+              <span className="field-hint">
+                Reach Cirrus directly on your home network; falls back to{' '}
+                {getStoredApiBase() || 'the public URL'} elsewhere.
+                {getHostLanBase()
+                  ? hostOnLan
+                    ? ' Currently connected over LAN.'
+                    : ' Currently connected over the internet.'
+                  : ''}
+              </span>
+            </label>
+          </section>
+        )}
 
         {(mode === 'choose' || (asPage && !initial?.url && !direct)) && (
           <section className="form-section">
@@ -325,6 +387,27 @@ export function Setup({ initial, onDone, asPage = true }: SetupProps) {
                   autoCapitalize="none"
                   autoCorrect="off"
                 />
+              </label>
+              <label className="field">
+                <span>Local network URL (optional)</span>
+                <input
+                  value={form.lanUrl ?? ''}
+                  onChange={(e) => update('lanUrl', e.target.value)}
+                  placeholder="http://192.168.1.10:4533"
+                  inputMode="url"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                />
+                <span className="field-hint">
+                  Used when reachable (faster, skips Zero Trust); falls back to the
+                  Server URL away from home.
+                  {form.lanUrl?.trim() && initial?.lanUrl === form.lanUrl
+                    ? musicOnLan
+                      ? ' Currently connected over LAN.'
+                      : ' Currently connected over the internet.'
+                    : ''}
+                </span>
               </label>
               <label className="field">
                 <span>Username</span>

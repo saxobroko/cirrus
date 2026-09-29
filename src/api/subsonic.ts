@@ -17,6 +17,7 @@ import {
 } from '../lib/cloudflare'
 import { getApiBase, getHostAccessHeaders } from '../lib/api-base'
 import { cirrusFetch } from '../lib/cirrus-fetch'
+import { activeHostLanBase, activeMusicLanUrl, reportLanFailure } from '../lib/lan-route'
 import { getToken } from './account'
 
 const CLIENT_NAME = 'Cirrus'
@@ -109,13 +110,30 @@ function localOrigin(): string {
   return ''
 }
 
+/** Route through the Cirrus proxy (Zero Trust) — never while the LAN URL answers */
+function usesProxy(config: ServerConfig): boolean {
+  return (
+    !isLocalLibrary(config) &&
+    !activeMusicLanUrl(config) &&
+    shouldUseServerProxy(config.cloudflare)
+  )
+}
+
+/** Cloudflare headers for requests that go straight to the music server */
+export function musicDirectHeaders(config: ServerConfig): Record<string, string> {
+  if (isLocalLibrary(config) || activeMusicLanUrl(config) || usesProxy(config)) return {}
+  return buildCloudflareHeaders(config.cloudflare)
+}
+
 function baseUrl(config: ServerConfig): string {
   // Built-in Cirrus library — hit /rest on this Cirrus host (no Navidrome)
   if (isLocalLibrary(config)) {
     return localOrigin()
   }
+  const lan = activeMusicLanUrl(config)
+  if (lan) return lan
   // Same-origin proxy when Cloudflare Zero Trust is enabled (service token / JWT)
-  if (shouldUseServerProxy(config.cloudflare)) {
+  if (usesProxy(config)) {
     const api = getApiBase()
     if (api) return `${api}/api/proxy`
     return `${window.location.origin}/api/proxy`
@@ -124,7 +142,37 @@ function baseUrl(config: ServerConfig): string {
 }
 
 function needsAccessToken(config: ServerConfig): boolean {
-  return isLocalLibrary(config) || shouldUseServerProxy(config.cloudflare)
+  return isLocalLibrary(config) || usesProxy(config)
+}
+
+/**
+ * GET a Subsonic URL with the right headers for the current route. If a LAN
+ * route fails at the network level, drop to WAN and retry once.
+ */
+async function musicGet(config: ServerConfig, makeUrl: () => string): Promise<Response> {
+  const local = isLocalLibrary(config)
+  const viaCirrus = local || usesProxy(config)
+  const onLan = viaCirrus ? Boolean(activeHostLanBase()) : Boolean(activeMusicLanUrl(config))
+
+  const headers: Record<string, string> = {}
+  if (viaCirrus) {
+    const token = getToken()
+    if (token) headers.Authorization = `Bearer ${token}`
+    Object.assign(headers, getHostAccessHeaders())
+  } else {
+    Object.assign(headers, musicDirectHeaders(config))
+  }
+
+  const url = makeUrl()
+  try {
+    return viaCirrus
+      ? await cirrusFetch(url, { method: 'GET', headers, credentials: 'omit' })
+      : await fetch(url, { method: 'GET', headers, credentials: 'omit' })
+  } catch (err) {
+    if (!onLan) throw err
+    reportLanFailure(viaCirrus ? 'host' : 'music')
+    return musicGet(config, makeUrl)
+  }
 }
 
 function buildUrl(
@@ -142,11 +190,7 @@ function buildUrl(
         : 'http://127.0.0.1'
   }
   // proxy base already ends with /api/proxy; local/external root is host
-  const restBase = shouldUseServerProxy(config.cloudflare) && !isLocalLibrary(config)
-    ? `${origin}/rest/${endpoint}`
-    : `${origin}/rest/${endpoint}`
-
-  const url = new URL(restBase)
+  const url = new URL(`${origin}/rest/${endpoint}`)
   const auth = opts?.stableAuth ? mediaAuthParams(config) : authParams(config)
   const all = { ...auth, ...params }
   for (const [k, v] of Object.entries(all)) {
@@ -201,31 +245,7 @@ export async function subsonicFetch<T>(
   endpoint: string,
   params: Record<string, string | number | boolean | undefined> = {},
 ): Promise<T> {
-  const url = buildUrl(config, endpoint, params)
-  const headers: Record<string, string> = {}
-  const viaProxy = shouldUseServerProxy(config.cloudflare)
-  const local = isLocalLibrary(config)
-  if (!viaProxy && !local) {
-    Object.assign(headers, buildCloudflareHeaders(config.cloudflare))
-  } else {
-    const token = getToken()
-    if (token) headers.Authorization = `Bearer ${token}`
-    Object.assign(headers, getHostAccessHeaders())
-  }
-
-  // Local library + proxy both hit Cirrus host — use cirrusFetch
-  const res =
-    viaProxy || local
-      ? await cirrusFetch(url, {
-          method: 'GET',
-          headers,
-          credentials: 'omit',
-        })
-      : await fetch(url, {
-          method: 'GET',
-          headers,
-          credentials: 'omit',
-        })
+  const res = await musicGet(config, () => buildUrl(config, endpoint, params))
 
   if (res.status === 302 || res.status === 401 || res.status === 403) {
     const text = await res.text().catch(() => '')
@@ -263,41 +283,22 @@ async function subsonicFetchMultiParam<T>(
   params: Record<string, string | number | boolean | undefined> = {},
   multi: [string, string][] = [],
 ): Promise<T> {
-  const url = new URL(`${baseUrl(config)}/rest/${endpoint}`)
-  const auth = authParams(config)
-  for (const [k, v] of Object.entries({ ...auth, ...params })) {
-    if (v !== undefined && v !== '') url.searchParams.set(k, String(v))
+  const makeUrl = () => {
+    const url = new URL(`${baseUrl(config)}/rest/${endpoint}`)
+    const auth = authParams(config)
+    for (const [k, v] of Object.entries({ ...auth, ...params })) {
+      if (v !== undefined && v !== '') url.searchParams.set(k, String(v))
+    }
+    for (const [k, v] of multi) {
+      url.searchParams.append(k, v)
+    }
+    if (usesProxy(config)) {
+      const token = getToken()
+      if (token) url.searchParams.set('access_token', token)
+    }
+    return url.toString()
   }
-  for (const [k, v] of multi) {
-    url.searchParams.append(k, v)
-  }
-  if (shouldUseServerProxy(config.cloudflare)) {
-    const token = getToken()
-    if (token) url.searchParams.set('access_token', token)
-  }
-
-  const headers: Record<string, string> = {}
-  const viaProxy = shouldUseServerProxy(config.cloudflare)
-  const local = isLocalLibrary(config)
-  if (!viaProxy && !local) {
-    Object.assign(headers, buildCloudflareHeaders(config.cloudflare))
-  } else {
-    const token = getToken()
-    if (token) headers.Authorization = `Bearer ${token}`
-    Object.assign(headers, getHostAccessHeaders())
-  }
-  const res =
-    viaProxy || local
-      ? await cirrusFetch(url.toString(), {
-          method: 'GET',
-          headers,
-          credentials: 'omit',
-        })
-      : await fetch(url.toString(), {
-          method: 'GET',
-          headers,
-          credentials: 'omit',
-        })
+  const res = await musicGet(config, makeUrl)
 
   if (!res.ok) {
     let detail = res.statusText || ''

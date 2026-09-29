@@ -13,9 +13,14 @@ import {
   usePlayerStore,
 } from '../stores/player'
 import { useEnrichmentStore } from '../stores/enrichment'
-import { prefetchStream, preloadTrackAudio, streamUrl, coverArtUrl } from '../api/subsonic'
-import { buildCloudflareHeaders, shouldUseServerProxy } from '../lib/cloudflare'
-import { isLocalLibrary } from '../api/types'
+import {
+  prefetchStream,
+  preloadTrackAudio,
+  streamUrl,
+  coverArtUrl,
+  musicDirectHeaders,
+} from '../api/subsonic'
+import { recheckLanRoutes } from '../lib/lan-route'
 import { CoverArt } from './CoverArt'
 import { ExplicitBadge } from './ExplicitBadge'
 import { isExplicit } from '../lib/explicit'
@@ -43,7 +48,11 @@ import {
 } from '../lib/audio-buffer'
 import { useLikedStore } from '../stores/liked'
 import { applyAccent, usePrefsStore } from '../stores/prefs'
-import { resolveStreamOpts } from '../lib/stream-playback'
+import {
+  currentStreamContext,
+  markRawFailed,
+  resolveStreamOpts,
+} from '../lib/stream-playback'
 import {
   IconPlay,
   IconPause,
@@ -108,6 +117,22 @@ const PlayerSeekBar = memo(function PlayerSeekBar({
   )
 })
 
+/** Same server origin and transcode settings (auth params may differ) */
+function sameStream(a: string, b: string): boolean {
+  try {
+    const x = new URL(a)
+    const y = new URL(b)
+    return (
+      x.origin === y.origin &&
+      x.pathname === y.pathname &&
+      x.searchParams.get('format') === y.searchParams.get('format') &&
+      x.searchParams.get('maxBitRate') === y.searchParams.get('maxBitRate')
+    )
+  } catch {
+    return false
+  }
+}
+
 /**
  * Single <audio> element; src only changes when songId changes.
  * Mid-stream disconnects resume instead of skipping/restarting.
@@ -141,6 +166,7 @@ export function PlayerBar() {
   const [uiDuration, setUiDuration] = useState(0)
   const [eqOpen, setEqOpen] = useState(false)
   const streamQuality = usePrefsStore((s) => s.streamQuality)
+  const losslessOnLan = usePrefsStore((s) => s.losslessOnLan)
   const keepAwake = usePrefsStore((s) => s.keepAwake)
   const eqEnabled = usePrefsStore((s) => s.eqEnabled)
   const dynamicTheme = usePrefsStore((s) => s.dynamicTheme)
@@ -199,7 +225,11 @@ export function PlayerBar() {
   const songExplicit =
     isExplicit(song) || enrichedCover?.explicit === true
 
-  const streamOpts = useCallback(() => resolveStreamOpts(streamQuality), [streamQuality])
+  const streamOpts = useCallback(
+    (id?: string | null) => resolveStreamOpts(streamQuality, currentStreamContext(id)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [streamQuality, losslessOnLan],
+  )
 
   // Keep a stable ref to the current song so effects key off songId only —
   // the song OBJECT identity changes on every queue mutation (append/refill),
@@ -272,7 +302,7 @@ export function PlayerBar() {
       const nextSong = st.queue[st.queueIndex + 1]
       if (!nextSong || warmedNextRef.current === nextSong.id) return
       warmedNextRef.current = nextSong.id
-      const opts = streamOpts()
+      const opts = streamOpts(nextSong.id)
       prefetchStream(server, nextSong.id, opts)
       preloadTrackAudio(server, nextSong.id, opts)
     }, 2500)
@@ -345,8 +375,11 @@ export function PlayerBar() {
     const t = audio.currentTime || usePlayerStore.getState().currentTime || 0
     lastRecoverPosRef.current = t
     stallRef.current = { time: -1, since: 0 }
-    // Re-use same stable stream URL (do not regenerate auth mid-play)
-    const src = streamUrlRef.current || streamUrl(cfg, songId, streamOpts())
+    // Re-use same stable stream URL (do not regenerate auth mid-play) unless
+    // the LAN/WAN route or stream format changed
+    const fresh = streamUrl(cfg, songId, streamOpts(songId))
+    const prev = streamUrlRef.current
+    const src = prev && sameStream(prev, fresh) ? prev : fresh
     streamUrlRef.current = src
     const generation = playGenerationRef.current
     // Assigning src aborts any in-flight play() (releases the play lock)
@@ -466,7 +499,7 @@ export function PlayerBar() {
     stallRef.current = { time: -1, since: 0 }
     savedPosRef.current = 0
 
-    const opts = streamOpts()
+    const opts = streamOpts(songId)
     const src = streamUrl(cfg, songId, opts)
     streamUrlRef.current = src
     warmedNextRef.current = null
@@ -957,10 +990,7 @@ export function PlayerBar() {
       (cfg && coverId ? coverArtUrl(cfg, coverId, 600) : null) || enriched || null
     if (!remote) return
 
-    const cfHeaders =
-      cfg && !isLocalLibrary(cfg) && !shouldUseServerProxy(cfg.cloudflare)
-        ? buildCloudflareHeaders(cfg.cloudflare)
-        : undefined
+    const cfHeaders = cfg ? musicDirectHeaders(cfg) : undefined
 
     void (async () => {
       try {
@@ -1030,13 +1060,25 @@ export function PlayerBar() {
   const handleError = () => {
     const audio = audioRef.current
     if (!audio || !songId) return
+    // Original file the device can't decode (e.g. odd FLAC on iOS) → MP3 for this track
+    const code = audio.error?.code
+    const decodeFailed =
+      code === MediaError.MEDIA_ERR_DECODE || code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED
+    if (decodeFailed && streamUrlRef.current?.includes('format=raw')) {
+      markRawFailed(songId)
+      recoverStream()
+      return
+    }
     // Keep trying while backgrounded — iOS often errors mid-buffer then recovers
     if (usePlayerStore.getState().isPlaying) {
-      // Defer slightly so we don't fight a transient network blip
+      // Defer slightly so we don't fight a transient network blip; re-probe
+      // LAN so a dropped home network recovers over WAN
       window.setTimeout(() => {
-        if (!usePlayerStore.getState().isPlaying) return
-        if (loadedSongIdRef.current !== songId) return
-        recoverStream()
+        void recheckLanRoutes().then(() => {
+          if (!usePlayerStore.getState().isPlaying) return
+          if (loadedSongIdRef.current !== songId) return
+          recoverStream()
+        })
       }, document.visibilityState === 'hidden' ? 400 : 150)
       return
     }

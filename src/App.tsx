@@ -15,6 +15,7 @@ import {
   syncHostAccessToServiceWorker,
   syncServiceWorkerAuth,
 } from './lib/sw-bridge'
+import { probeHostLan, probeMusicLan, startLanRouteWatch } from './lib/lan-route'
 import { setConnectionMode, useConnectionStore } from './lib/connection-mode'
 import { Login } from './components/Login'
 import { Setup } from './components/Setup'
@@ -157,7 +158,8 @@ export default function App() {
         .catch(() => {})
     }
     void registerServiceWorker()
-    void bootstrapAuth()
+    startLanRouteWatch(() => useConfigStore.getState().server)
+    void probeHostLan().finally(() => bootstrapAuth())
   }, [bootstrapAuth])
 
   // iOS widget: mirror now playing, run its buttons, open NP from a widget tap
@@ -216,6 +218,7 @@ export default function App() {
         const cfg = useConfigStore.getState().server
         if (cfg) {
           await syncServiceWorkerAuth(cfg)
+          await probeMusicLan(cfg)
           try {
             const info = await ping(cfg)
             if (!cancelled) {
@@ -245,6 +248,7 @@ export default function App() {
   useEffect(() => {
     void syncServiceWorkerAuth(server)
     void syncHostAccessToServiceWorker()
+    void probeMusicLan(server)
   }, [server])
 
   useEffect(() => {

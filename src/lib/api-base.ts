@@ -13,6 +13,7 @@
 import { Capacitor } from '@capacitor/core'
 import type { CloudflareConfig } from '../api/types'
 import { buildCloudflareHeaders, isCloudflareEnabled } from './cloudflare'
+import { activeHostLanBase } from './lan-route'
 
 const STORAGE_KEY = 'cirrus-api-base'
 const CF_STORAGE_KEY = 'cirrus-host-cf'
@@ -117,8 +118,11 @@ export function getBuildApiBase(): string {
 
 /**
  * Origin for `/api/*` calls. Empty string means "same origin" (browser).
+ * Prefers the LAN host while it is reachable.
  */
 export function getApiBase(): string {
+  const lan = activeHostLanBase()
+  if (lan) return lan
   const stored = getStoredApiBase()
   if (stored) return stored
   const built = getBuildApiBase()

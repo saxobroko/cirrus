@@ -1924,6 +1924,21 @@ export function MainView() {
               </select>
             </div>
 
+            <label className="prefs-toggle">
+              <div className="prefs-label">
+                <strong>Lossless on home network</strong>
+                <span>
+                  Stream original files (FLAC, untouched) while connected over LAN;
+                  the quality above applies everywhere else
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.losslessOnLan}
+                onChange={(e) => prefs.setLosslessOnLan(e.target.checked)}
+              />
+            </label>
+
             <div className="prefs-row">
               <div className="prefs-label">
                 <strong>Lyrics follow</strong>

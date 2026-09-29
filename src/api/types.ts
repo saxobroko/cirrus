@@ -155,6 +155,8 @@ export type LibraryKind = 'local' | 'external'
 export interface ServerConfig {
   name: string
   url: string
+  /** Optional home-network URL, preferred while reachable (skips Zero Trust) */
+  lanUrl?: string
   username: string
   /** Stored only for token generation; prefer not logging */
   password: string

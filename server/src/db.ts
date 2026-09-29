@@ -26,6 +26,8 @@ export interface CloudflareConfigStored {
 export interface ServerConfigStored {
   name: string
   url: string
+  /** Optional LAN URL, preferred while reachable (no Cloudflare headers) */
+  lanUrl?: string
   username: string
   password: string
   legacyAuth: boolean
@@ -242,6 +244,7 @@ export function encryptServerConfig(
   config: {
     name: string
     url: string
+    lanUrl?: string
     username: string
     password: string
     legacyAuth: boolean
@@ -259,6 +262,7 @@ export function encryptServerConfig(
   return {
     name: config.name,
     url: config.url,
+    ...(config.lanUrl ? { lanUrl: config.lanUrl } : {}),
     username: config.username,
     password: encrypt(config.password, secret),
     legacyAuth: config.legacyAuth,

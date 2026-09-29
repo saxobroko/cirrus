@@ -8,6 +8,7 @@ import {
   validateApiBaseUrl,
 } from '../lib/api-base'
 import { cirrusFetch } from '../lib/cirrus-fetch'
+import { activeHostLanBase, reportLanFailure } from '../lib/lan-route'
 
 const TOKEN_KEY = 'cirrus-auth-token'
 
@@ -47,6 +48,10 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
       redirect: 'manual',
     })
   } catch (err) {
+    if (activeHostLanBase()) {
+      reportLanFailure('host')
+      return api<T>(path, init)
+    }
     const detail = err instanceof Error ? err.message : String(err)
     throw new Error(
       `Could not reach Cirrus at ${url}. ` +
