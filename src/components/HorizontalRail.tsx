@@ -28,7 +28,17 @@ import {
   IconRadio,
   IconUsers,
   IconMore,
+  IconShuffle,
 } from './Icons'
+
+function shuffled<T>(items: T[]): T[] {
+  const out = [...items]
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[out[i], out[j]] = [out[j], out[i]]
+  }
+  return out
+}
 
 /** Spotify-style horizontal scrolling rail of albums or songs */
 export function AlbumRail({
@@ -173,15 +183,30 @@ export function SongRail({
         </div>
         <div className="section-title-actions">
           {songs.length > 0 && (
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() =>
-                playQueue(songs, 0, { source: 'manual', sourceLabel: title })
-              }
-            >
-              <IconPlay size={14} /> Play all
-            </button>
+            <>
+              <button
+                type="button"
+                className="glass-round glass-round--accent"
+                aria-label={`Play ${title}`}
+                title="Play all"
+                onClick={() =>
+                  playQueue(songs, 0, { source: 'manual', sourceLabel: title })
+                }
+              >
+                <IconPlay size={16} />
+              </button>
+              <button
+                type="button"
+                className="glass-round"
+                aria-label={`Shuffle ${title}`}
+                title="Shuffle"
+                onClick={() =>
+                  playQueue(shuffled(songs), 0, { source: 'manual', sourceLabel: title })
+                }
+              >
+                <IconShuffle size={16} />
+              </button>
+            </>
           )}
           {action}
         </div>

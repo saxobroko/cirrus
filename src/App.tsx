@@ -170,6 +170,12 @@ export default function App() {
       App.addListener('appUrlOpen', ({ url }) => {
         if (url.startsWith('cirrus://now-playing') && getCurrentSong()) {
           usePlayerStore.getState().setNowPlayingOpen(true)
+          return
+        }
+        const viewMatch = /^cirrus:\/\/view\/([a-zA-Z]+)/.exec(url)
+        if (viewMatch) {
+          usePlayerStore.getState().setNowPlayingOpen(false)
+          useLibraryStore.getState().navigate(viewMatch[1] as ViewId)
         }
       }),
     )

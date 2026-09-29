@@ -74,6 +74,8 @@ import {
   IconTrash,
   IconQueue,
   IconList,
+  IconDisc,
+  IconUsers,
 } from './Icons'
 
 function greetingForHour(h: number): string {
@@ -186,7 +188,11 @@ export function MainView() {
     [view],
   )
   const displayName =
-    prefs.displayName?.trim() || user?.displayName || user?.username || ''
+    prefs.displayName?.trim() ||
+    user?.displayName ||
+    user?.username ||
+    server?.username ||
+    ''
   const [query, setQuery] = useState(searchQuery)
   const [showCreatePlaylist, setShowCreatePlaylist] = useState(false)
   const [addSongs, setAddSongs] = useState<Song[] | null>(null)
@@ -382,8 +388,42 @@ export function MainView() {
           </button>
         )}
         {view === 'home' && (
-          <div className="mobile-page-title">
-            <h1>Home</h1>
+          <div className="mobile-page-title mobile-page-title--home">
+            <h1>
+              {greeting}
+              {displayName ? `, ${displayName}` : ''}
+            </h1>
+          </div>
+        )}
+        {view === 'home' && (
+          <div className="mobile-header-actions mobile-only">
+            <button
+              type="button"
+              className={`glass-round ${autoplay ? 'on' : ''}`}
+              onClick={() => void startAutoplay(server)}
+              aria-label="Radio"
+            >
+              <IconRadio size={18} />
+            </button>
+            <button
+              type="button"
+              className="glass-round"
+              onClick={async () => {
+                const songs = await shuffleAll(server)
+                if (songs.length) playQueue(songs, 0)
+              }}
+              aria-label="Shuffle all"
+            >
+              <IconShuffle size={18} />
+            </button>
+            <button
+              type="button"
+              className="glass-round glass-round--accent"
+              onClick={() => navigate('settings')}
+              aria-label="Your account"
+            >
+              {(displayName || user?.username || '?').slice(0, 1).toUpperCase()}
+            </button>
           </div>
         )}
         {view === 'stars' && (
@@ -579,6 +619,24 @@ export function MainView() {
               if (sec.id === 'hero') {
                 return (
                   <section key="hero" className="home-hero">
+                    <div className="home-tiles">
+                      <button type="button" className="home-tile" onClick={() => navigate('albums')}>
+                        <IconDisc size={22} />
+                        <span>Albums</span>
+                      </button>
+                      <button type="button" className="home-tile" onClick={() => navigate('artists')}>
+                        <IconUsers size={22} />
+                        <span>Artists</span>
+                      </button>
+                      <button type="button" className="home-tile" onClick={() => navigate('playlists')}>
+                        <IconList size={22} />
+                        <span>Playlists</span>
+                      </button>
+                      <button type="button" className="home-tile" onClick={() => navigate('stars')}>
+                        <IconHeart size={22} filled />
+                        <span>Liked</span>
+                      </button>
+                    </div>
                     <div className="home-greeting">
                       <h1>
                         {greeting}
@@ -758,6 +816,16 @@ export function MainView() {
               }
               return null
             })}
+          <button
+            type="button"
+            className="home-customize-foot"
+            onClick={() => {
+              setCustomizeHome((v) => !v)
+              document.querySelector('.main-view')?.scrollTo({ top: 0, behavior: 'smooth' })
+            }}
+          >
+            {customizeHome ? 'Done customizing' : 'Customize home'}
+          </button>
         </div>
       )}
 
