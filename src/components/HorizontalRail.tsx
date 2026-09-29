@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import type { Album, Song } from '../api/types'
+import type { HomeSectionSize } from '../stores/prefs'
 import { CoverArt } from './CoverArt'
 import { ExplicitBadge } from './ExplicitBadge'
 import { isExplicit } from '../lib/explicit'
@@ -36,6 +37,7 @@ export function AlbumRail({
   loading,
   action,
   reason,
+  size = 'comfortable',
 }: {
   title: string
   albums: Album[]
@@ -43,6 +45,7 @@ export function AlbumRail({
   action?: ReactNode
   /** Explainable discovery copy under the title */
   reason?: string | null
+  size?: HomeSectionSize
 }) {
   const server = useConfigStore((s) => s.server)
   const loadAlbum = useLibraryStore((s) => s.loadAlbum)
@@ -51,7 +54,7 @@ export function AlbumRail({
   if (!loading && albums.length === 0) return null
 
   return (
-    <section className="rail-section">
+    <section className={`rail-section rail-section--${size}`}>
       <div className="section-title-row">
         <div>
           <h2 className="section-title">{title}</h2>
@@ -77,7 +80,7 @@ export function AlbumRail({
                   <CoverArt
                     album={album}
                     id={album.coverArt || album.id}
-                    size={240}
+                    size={size === 'wide' ? 400 : 240}
                     alt={album.name}
                   />
                   <div className="card-actions" role="group" aria-label={`Actions for ${album.name}`}>
@@ -141,12 +144,14 @@ export function SongRail({
   loading,
   action,
   reason,
+  size = 'comfortable',
 }: {
   title: string
   songs: Song[]
   loading?: boolean
   action?: ReactNode
   reason?: string | null
+  size?: HomeSectionSize
 }) {
   const server = useConfigStore((s) => s.server)
   const playSong = usePlayerStore((s) => s.playSong)
@@ -160,7 +165,7 @@ export function SongRail({
   if (!loading && songs.length === 0) return null
 
   return (
-    <section className="rail-section">
+    <section className={`rail-section rail-section--${size}`}>
       <div className="section-title-row">
         <div>
           <h2 className="section-title">{title}</h2>

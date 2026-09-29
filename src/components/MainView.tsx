@@ -511,22 +511,24 @@ export function MainView() {
                       {HOME_SECTION_LABELS[sec.id as HomeSectionId] || sec.id}
                     </label>
                     <div className="home-customizer-ops">
-                      <select
-                        value={sec.size}
-                        onChange={(e) => {
-                          const size = e.target.value as HomeSectionConfig['size']
-                          prefs.setHomeSections(
-                            homeSections.map((s) =>
-                              s.id === sec.id ? { ...s, size } : s,
-                            ),
-                          )
-                        }}
-                        aria-label="Section size"
-                      >
-                        <option value="compact">Compact</option>
-                        <option value="comfortable">Comfortable</option>
-                        <option value="wide">Wide</option>
-                      </select>
+                      {sec.id !== 'hero' && (
+                        <select
+                          value={sec.size}
+                          onChange={(e) => {
+                            const size = e.target.value as HomeSectionConfig['size']
+                            prefs.setHomeSections(
+                              homeSections.map((s) =>
+                                s.id === sec.id ? { ...s, size } : s,
+                              ),
+                            )
+                          }}
+                          aria-label="Section size"
+                        >
+                          <option value="compact">Compact</option>
+                          <option value="comfortable">Comfortable</option>
+                          <option value="wide">Wide</option>
+                        </select>
+                      )}
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm"
@@ -649,6 +651,7 @@ export function MainView() {
                 return (
                   <SongRail
                     key={sec.id}
+                    size={sec.size}
                     title="Jump back in"
                     songs={historySongs.slice(0, limit)}
                   />
@@ -658,6 +661,7 @@ export function MainView() {
                 return (
                   <AlbumRail
                     key={sec.id}
+                    size={sec.size}
                     title="Recent albums"
                     albums={historyAlbums.slice(0, limit)}
                   />
@@ -667,6 +671,7 @@ export function MainView() {
                 return (
                   <SongRail
                     key={sec.id}
+                    size={sec.size}
                     title="Quick picks"
                     songs={quickPicks.slice(0, limit)}
                     loading={homeExtrasLoading && quickPicks.length === 0}
@@ -686,6 +691,7 @@ export function MainView() {
                 return (
                   <SongRail
                     key={sec.id}
+                    size={sec.size}
                     title="Because you played…"
                     reason={becauseReason}
                     songs={becauseSongs.slice(0, limit)}
@@ -697,6 +703,7 @@ export function MainView() {
                 return (
                   <AlbumRail
                     key={sec.id}
+                    size={sec.size}
                     title="New in your library"
                     reason="Recently added to your server"
                     albums={recentAlbums.slice(0, limit)}
@@ -708,6 +715,7 @@ export function MainView() {
                 return (
                   <AlbumRail
                     key={sec.id}
+                    size={sec.size}
                     title="Heavy rotation"
                     reason="Most played on your server"
                     albums={frequentAlbums.slice(0, limit)}
@@ -719,6 +727,7 @@ export function MainView() {
                 return (
                   <AlbumRail
                     key={sec.id}
+                    size={sec.size}
                     title="Rediscover"
                     reason={rediscoverReason}
                     albums={rediscoverAlbums.slice(0, limit)}
@@ -729,6 +738,7 @@ export function MainView() {
                 return (
                   <SongRail
                     key={sec.id}
+                    size={sec.size}
                     title="Deep cuts"
                     reason={deepCutReason}
                     songs={deepCutSongs.slice(0, limit)}
@@ -740,6 +750,7 @@ export function MainView() {
                 return (
                   <SongRail
                     key={sec.id}
+                    size={sec.size}
                     title="Your likes"
                     songs={likedSongs.slice(0, limit)}
                   />
