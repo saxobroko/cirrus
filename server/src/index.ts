@@ -34,6 +34,34 @@ import { importFromNavidrome } from './library/import-navidrome.js'
 import { getScanProgress, startLibraryScan } from './library/scanner.js'
 import { registerSubsonicRoutes } from './library/subsonic.js'
 import { translateLyricLines } from './library/translate.js'
+import {
+  enqueueCommand,
+  getDevice,
+  listDevices,
+  pollCommands,
+  registerDevice,
+  removeDevice,
+  startPresenceSweeper,
+  subscribeCommands,
+  subscribeState,
+  updateDeviceState,
+  type PresenceCommandType,
+  type PresencePlatform,
+  type PresenceSong,
+} from './presence.js'
+import { getRenderer, listRenderers, startRendererDiscovery } from './renderers.js'
+import {
+  ensureRendererSession,
+  getRendererSession,
+  rendererDeviceId,
+  rendererSessionSummary,
+  type RendererContext,
+} from './renderer-session.js'
+import {
+  createOffsetStream,
+  offsetStreamsAvailable,
+  registerOffsetStreamRoute,
+} from './renderer-stream.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const PORT = Number(process.env.PORT || 9180)
@@ -183,6 +211,14 @@ async function lanReachable(lanUrl: string): Promise<boolean> {
   }
   lanReachability.set(lanUrl, { ok, at: Date.now() })
   return ok
+}
+
+/** A LAN URL that answers — tries plain http on the same host when https doesn't */
+async function reachableLanBase(lanUrl: string): Promise<string | null> {
+  if (await lanReachable(lanUrl)) return lanUrl
+  const plain = lanUrl.replace(/^https:/i, 'http:')
+  if (plain !== lanUrl && (await lanReachable(plain))) return plain
+  return null
 }
 
 /** Music server base + headers: LAN (no Access headers) when reachable, else public URL */
@@ -479,6 +515,494 @@ async function main() {
     // Fire-and-forget long scan
     void startLibraryScan(Boolean(body.force))
     return { ok: true, scan: getScanProgress() }
+  })
+
+  // ── Presence (remote now-playing) ──────────────────
+  startPresenceSweeper()
+
+  const presenceSongSchema = z
+    .object({
+      id: z.string().min(1),
+      title: z.string(),
+      artist: z.string().optional(),
+      album: z.string().optional(),
+      albumId: z.string().optional(),
+      coverArt: z.string().optional(),
+      duration: z.number().optional(),
+      year: z.number().optional(),
+      genre: z.string().optional(),
+      userRating: z.number().optional(),
+      starred: z.string().optional(),
+      explicitStatus: z.string().optional(),
+      bitRate: z.number().optional(),
+      suffix: z.string().optional(),
+      size: z.number().optional(),
+    })
+    .passthrough()
+
+  function writeSse(
+    reply: { raw: { write: (chunk: string) => boolean; writableEnded?: boolean } },
+    event: string,
+    data: unknown,
+  ) {
+    if (reply.raw.writableEnded) return
+    reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+  }
+
+  app.post('/api/presence/register', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    const parsed = z
+      .object({
+        deviceId: z.string().min(8).max(128),
+        name: z.string().min(1).max(64).optional(),
+        platform: z
+          .enum(['ios', 'android', 'web', 'unknown'])
+          .optional()
+          .default('unknown'),
+      })
+      .safeParse(req.body)
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Invalid device registration' })
+    }
+    const device = registerDevice({
+      userId: user.id,
+      deviceId: parsed.data.deviceId,
+      name: parsed.data.name || 'Cirrus',
+      platform: parsed.data.platform as PresencePlatform,
+    })
+    return { device }
+  })
+
+  app.get('/api/presence', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    return { devices: listDevices(user.id) }
+  })
+
+  app.get('/api/presence/:deviceId', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    const { deviceId } = req.params as { deviceId: string }
+    const device = getDevice(user.id, deviceId)
+    if (!device) return reply.code(404).send({ error: 'Device offline' })
+    // Lets clients age `state.updatedAt` without trusting their own clock
+    return { device, now: Date.now() }
+  })
+
+  app.put('/api/presence/:deviceId/state', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    const { deviceId } = req.params as { deviceId: string }
+    const parsed = z
+      .object({
+        song: presenceSongSchema.nullable(),
+        isPlaying: z.boolean(),
+        currentTime: z.number().min(0),
+        duration: z.number().min(0),
+        volume: z.number().min(0).max(1),
+        muted: z.boolean(),
+        shuffle: z.boolean(),
+        repeat: z.enum(['off', 'all', 'one']),
+        queuePreview: z.array(presenceSongSchema).max(8).optional(),
+      })
+      .safeParse(req.body)
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Invalid playback state' })
+    }
+    // Auto-register if the player forgot (e.g. after server restart)
+    if (!getDevice(user.id, deviceId)) {
+      registerDevice({
+        userId: user.id,
+        deviceId,
+        name: 'Cirrus',
+        platform: 'unknown',
+      })
+    }
+    const device = updateDeviceState(user.id, deviceId, {
+      ...parsed.data,
+      song: parsed.data.song as PresenceSong | null,
+      queuePreview: parsed.data.queuePreview as PresenceSong[] | undefined,
+    })
+    if (!device) return reply.code(404).send({ error: 'Device offline' })
+    return { ok: true, updatedAt: device.state?.updatedAt }
+  })
+
+  app.post('/api/presence/:deviceId/command', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    const { deviceId } = req.params as { deviceId: string }
+    const parsed = z
+      .object({
+        type: z.enum([
+          'play',
+          'pause',
+          'toggle',
+          'next',
+          'prev',
+          'seek',
+          'volume',
+          'mute',
+          'shuffle',
+          'repeat',
+        ]),
+        value: z.union([z.number(), z.boolean(), z.string()]).optional(),
+      })
+      .safeParse(req.body)
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Invalid command' })
+    }
+    if (!getDevice(user.id, deviceId)) {
+      return reply.code(404).send({ error: 'Device offline' })
+    }
+    const cmd = enqueueCommand(
+      user.id,
+      deviceId,
+      parsed.data.type as PresenceCommandType,
+      parsed.data.value,
+    )
+    if (!cmd) return reply.code(404).send({ error: 'Device offline' })
+    return { ok: true, command: cmd }
+  })
+
+  app.delete('/api/presence/:deviceId', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    const { deviceId } = req.params as { deviceId: string }
+    removeDevice(user.id, deviceId)
+    return { ok: true }
+  })
+
+  /** Live playback state for remotes (token via query for EventSource). */
+  app.get('/api/presence/:deviceId/stream', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    const { deviceId } = req.params as { deviceId: string }
+    if (!getDevice(user.id, deviceId)) {
+      return reply.code(404).send({ error: 'Device offline' })
+    }
+
+    reply.hijack()
+    reply.raw.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    })
+    reply.raw.write(': ok\n\n')
+
+    const unsub = subscribeState(user.id, deviceId, (state) => {
+      writeSse(reply, 'state', { state })
+    })
+    if (!unsub) {
+      reply.raw.end()
+      return
+    }
+
+    const heartbeat = setInterval(() => {
+      if (reply.raw.writableEnded) return
+      reply.raw.write(': ping\n\n')
+    }, 15_000)
+
+    const onClose = () => {
+      clearInterval(heartbeat)
+      unsub()
+    }
+    req.raw.on('close', onClose)
+  })
+
+  /** Command channel for the player device (SSE — browsers). */
+  app.get('/api/presence/:deviceId/commands', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    const { deviceId } = req.params as { deviceId: string }
+    if (!getDevice(user.id, deviceId)) {
+      registerDevice({
+        userId: user.id,
+        deviceId,
+        name: 'Cirrus',
+        platform: 'unknown',
+      })
+    }
+
+    reply.hijack()
+    reply.raw.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    })
+    reply.raw.write(': ok\n\n')
+
+    const unsub = subscribeCommands(user.id, deviceId, (command) => {
+      writeSse(reply, 'command', { command })
+    })
+    if (!unsub) {
+      reply.raw.end()
+      return
+    }
+
+    const heartbeat = setInterval(() => {
+      if (reply.raw.writableEnded) return
+      reply.raw.write(': ping\n\n')
+    }, 15_000)
+
+    const onClose = () => {
+      clearInterval(heartbeat)
+      unsub()
+    }
+    req.raw.on('close', onClose)
+  })
+
+  /**
+   * Long-poll command channel — required for iOS/Android.
+   * CapacitorHttp cannot stream SSE; EventSource can't send CF Access headers.
+   */
+  app.get('/api/presence/:deviceId/commands/poll', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    const { deviceId } = req.params as { deviceId: string }
+    if (!getDevice(user.id, deviceId)) {
+      registerDevice({
+        userId: user.id,
+        deviceId,
+        name: 'Cirrus',
+        platform: 'unknown',
+      })
+    }
+    const q = req.query as { wait?: string }
+    const wait = Math.min(30_000, Math.max(0, Number(q.wait) || 25_000))
+    const commands = await pollCommands(user.id, deviceId, wait)
+    return { commands }
+  })
+
+  // ── Renderers (DLNA receivers) — server-driven playback ──────
+  startRendererDiscovery()
+  registerOffsetStreamRoute(app)
+
+  /** Formats renderers take as-is; anything else is transcoded to MP3 */
+  const RENDERER_NATIVE_MIME: Record<string, string> = {
+    flac: 'audio/flac',
+    mp3: 'audio/mpeg',
+    wav: 'audio/wav',
+    aif: 'audio/aiff',
+    aiff: 'audio/aiff',
+    m4a: 'audio/mp4',
+    alac: 'audio/mp4',
+    aac: 'audio/aac',
+    dsf: 'audio/x-dsf',
+    dff: 'audio/x-dff',
+    wma: 'audio/x-ms-wma',
+  }
+  /** How LAN devices reach this Cirrus server (built-in library streams) */
+  const LAN_BASE = (process.env.CIRRUS_LAN_URL || '').trim().replace(/\/+$/, '')
+
+  const randomKey = () => Math.random().toString(36).slice(2, 14)
+
+  async function rendererContext(
+    user: UserRecord,
+  ): Promise<RendererContext | { error: string }> {
+    if (!user.serverConfig) return { error: 'Connect a music server first' }
+    const cfg = decryptServerConfig(user.serverConfig, JWT_SECRET)
+    const { createHash } = await import('node:crypto')
+    const local = cfg.kind === 'local'
+
+    let base: string
+    let auth: () => { params: Record<string, string>; key: string }
+    if (local) {
+      if (!LAN_BASE) {
+        return { error: 'Set CIRRUS_LAN_URL so the receiver can reach this server' }
+      }
+      base = LAN_BASE
+      const token = signToken(user)
+      auth = () => {
+        const key = randomKey()
+        return { params: { access_token: token, n: key }, key }
+      }
+    } else {
+      const configuredLan = (cfg.lanUrl || '').replace(/\/+$/, '')
+      const lan = configuredLan ? await reachableLanBase(configuredLan) : null
+      if (!lan && cfg.cloudflare?.mode && cfg.cloudflare.mode !== 'none') {
+        return {
+          error: configuredLan
+            ? `Your music server's local network URL (${configuredLan}) isn't answering`
+            : "The receiver can't get through Cloudflare Access — add your music server's local network URL in settings",
+        }
+      }
+      base = lan || cfg.url.replace(/\/+$/, '')
+      auth = (): { params: Record<string, string>; key: string } => {
+        const salt = randomKey()
+        if (cfg.legacyAuth) {
+          return {
+            params: {
+              u: cfg.username,
+              p: `enc:${Buffer.from(cfg.password).toString('hex')}`,
+              n: salt,
+            },
+            key: salt,
+          }
+        }
+        return {
+          params: {
+            u: cfg.username,
+            t: createHash('md5').update(cfg.password + salt).digest('hex'),
+            s: salt,
+          },
+          key: salt,
+        }
+      }
+    }
+
+    const restUrl = (root: string, endpoint: string, params: Record<string, string>) => {
+      const u = new URL(`${root}/rest/${endpoint}`)
+      for (const [k, v] of Object.entries({ ...params, v: '1.16.1', c: 'Cirrus' })) {
+        u.searchParams.set(k, v)
+      }
+      return u.toString()
+    }
+
+    const coverUrl = (song: PresenceSong) => {
+      const coverId = song.coverArt || song.albumId
+      return coverId
+        ? restUrl(base, 'getCoverArt.view', { ...auth().params, id: coverId, size: '600' })
+        : undefined
+    }
+
+    const offsetSeek = Boolean(LAN_BASE) && offsetStreamsAvailable()
+
+    return {
+      userId: user.id,
+      offsetSeek,
+      media: (song) => {
+        const suffix = (song.suffix || '').toLowerCase()
+        const nativeMime = RENDERER_NATIVE_MIME[suffix]
+        const { params, key } = auth()
+        const url = restUrl(base, 'stream.view', {
+          ...params,
+          id: song.id,
+          ...(nativeMime || local ? { format: 'raw' } : { format: 'mp3', maxBitRate: '320' }),
+        })
+        return {
+          url,
+          key,
+          mime: nativeMime || (local ? 'application/octet-stream' : 'audio/mpeg'),
+          raw: Boolean(nativeMime || local),
+          offset: 0,
+          coverUrl: coverUrl(song),
+        }
+      },
+      offsetMedia: (song, offset) => {
+        if (!offsetSeek) return null
+        const source = restUrl(local ? `http://127.0.0.1:${PORT}` : base, 'stream.view', {
+          ...auth().params,
+          id: song.id,
+          format: 'raw',
+        })
+        const key = createOffsetStream(source, offset)
+        return {
+          url: `${LAN_BASE}/api/renderers/stream/${key}.wav`,
+          key,
+          mime: 'audio/wav',
+          raw: false,
+          offset,
+          coverUrl: coverUrl(song),
+        }
+      },
+      scrobble: async (songId, submission) => {
+        const params = { ...auth().params, id: songId, submission: String(submission), f: 'json' }
+        if (local) {
+          await fetch(restUrl(`http://127.0.0.1:${PORT}`, 'scrobble.view', params), {
+            signal: AbortSignal.timeout(5000),
+          })
+          return
+        }
+        const upstream = await resolveUpstream(cfg)
+        await fetch(restUrl(upstream.base, 'scrobble.view', params), {
+          headers: upstream.headers,
+          signal: AbortSignal.timeout(5000),
+        })
+      },
+    }
+  }
+
+  app.get('/api/renderers', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    const q = req.query as { refresh?: string }
+    const list = await listRenderers(q.refresh === '1')
+    return {
+      renderers: list.map((r) => ({
+        id: r.id,
+        name: r.name,
+        model: r.model,
+        manufacturer: r.manufacturer,
+        host: r.host,
+        deviceId: rendererDeviceId(r),
+        session: rendererSessionSummary(r.id, user.id),
+      })),
+    }
+  })
+
+  /** Hand a queue to a renderer (or update it without restarting the current track) */
+  app.post('/api/renderers/:id/session', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    const { id } = req.params as { id: string }
+    const parsed = z
+      .object({
+        songs: z.array(presenceSongSchema).min(1).max(1000),
+        index: z.number().int().min(0),
+        startTime: z.number().min(0).optional(),
+        playing: z.boolean().optional(),
+        repeat: z.enum(['off', 'all', 'one']).optional(),
+        /** Track the client last saw playing — a mismatch means its view is stale */
+        expectSongId: z.string().optional(),
+      })
+      .safeParse(req.body)
+    if (!parsed.success || parsed.data.index >= parsed.data.songs.length) {
+      return reply.code(400).send({ error: 'Invalid queue' })
+    }
+    const { songs, index, startTime, playing, repeat, expectSongId } = parsed.data
+    const existing = getRendererSession(id)
+    if (existing && existing.ctx.userId === user.id && expectSongId) {
+      const current = existing.queue[existing.index]?.id
+      if (current && current !== expectSongId) {
+        return reply.code(409).send({
+          error: 'Receiver moved on',
+          deviceId: existing.deviceId,
+          state: getDevice(user.id, existing.deviceId)?.state ?? null,
+        })
+      }
+    }
+    const renderer = await getRenderer(id)
+    if (!renderer) return reply.code(404).send({ error: 'Receiver not found on the network' })
+    const ctx = await rendererContext(user)
+    if ('error' in ctx) return reply.code(400).send({ error: ctx.error })
+
+    const session = ensureRendererSession(renderer, ctx)
+    try {
+      await session.exec(() =>
+        session.setQueue(songs as PresenceSong[], index, { startTime, playing, repeat }),
+      )
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      return reply.code(502).send({ error: `${renderer.name}: ${msg}` })
+    }
+    return {
+      deviceId: session.deviceId,
+      state: getDevice(user.id, session.deviceId)?.state ?? null,
+    }
+  })
+
+  app.delete('/api/renderers/:id/session', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    const { id } = req.params as { id: string }
+    const session = getRendererSession(id)
+    if (session && session.ctx.userId === user.id) {
+      await session.exec(() => session.stop()).catch(() => {})
+    }
+    return { ok: true }
   })
 
   // Local OpenSubsonic API (replaces Navidrome when music is mounted)

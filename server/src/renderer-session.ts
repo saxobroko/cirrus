@@ -1,0 +1,616 @@
+/**
+ * Server-driven playback on a UPnP renderer.
+ *
+ * The phone hands over a queue; from then on the server owns it: it loads
+ * tracks on the renderer, pre-arms the next one (SetNextAVTransportURI) for
+ * gapless transitions, scrobbles, and keeps going with the phone asleep.
+ *
+ * Each session shows up as a presence device (`renderer-<udn>`), so existing
+ * remotes read its state and send commands through /api/presence unchanged.
+ */
+
+import {
+  formatUpnpTime,
+  parseUpnpTime,
+  escapeXml,
+  soap,
+  type RendererInfo,
+} from './renderers.js'
+import {
+  registerDevice,
+  removeDevice,
+  subscribeCommands,
+  touchDevice,
+  updateDeviceState,
+  type PresenceCommand,
+  type PresenceSong,
+} from './presence.js'
+
+export type RendererMedia = {
+  url: string
+  /** Unique per load — identifies our track in the renderer's TrackURI */
+  key: string
+  mime: string
+  /** Original file served as-is (byte-range seekable) vs a live transcode */
+  raw: boolean
+  /** Stream starts this many seconds into the track (renderer RelTime is relative to it) */
+  offset: number
+  coverUrl?: string
+}
+
+export type RendererContext = {
+  userId: string
+  media: (song: PresenceSong) => RendererMedia
+  /** Seek by reloading from an offset stream instead of the renderer's own Seek */
+  offsetSeek: boolean
+  /** Stream starting mid-track; null when unsupported (fall back to renderer Seek) */
+  offsetMedia: (song: PresenceSong, offset: number) => RendererMedia | null
+  scrobble: (songId: string, submission: boolean) => Promise<void>
+}
+
+export type RendererRepeat = 'off' | 'all' | 'one'
+
+const POLL_MS = 1000
+/** Renderers report STOPPED/old URIs for a few seconds after a load */
+const LOAD_GRACE_MS = 8000
+/** A stop this close to the end is a natural track end */
+const END_SLOP_S = 4
+/** Yamaha hangs its network player on streams shorter than its ~5s buffer */
+const MIN_STREAM_TAIL_S = 10
+/** Max volume increase per command (0–100) so a stray slider can't blast */
+const MAX_VOLUME_STEP = 10
+const VOLUME_POLL_EVERY = 5
+const MAX_POLL_FAILURES = 5
+const IDLE_RELEASE_MS = 30 * 60_000
+const SCROBBLE_MIN_SECONDS = 240
+
+function shouldScrobble(position: number, duration: number): boolean {
+  if (position >= SCROBBLE_MIN_SECONDS) return true
+  return duration > 0 && position >= duration / 2
+}
+
+function didl(song: PresenceSong, media: RendererMedia): string {
+  const remaining = song.duration ? Math.max(1, song.duration - media.offset) : 0
+  const duration = remaining ? ` duration="${formatUpnpTime(remaining)}.000"` : ''
+  const size = media.raw && song.size ? ` size="${song.size}"` : ''
+  // UPnP bitrate is bytes/sec; renderers derive seek byte offsets from it
+  const bytesPerSec =
+    media.raw && song.size && song.duration
+      ? Math.round(song.size / song.duration)
+      : media.raw && song.bitRate
+        ? song.bitRate * 125
+        : 0
+  const bitrate = bytesPerSec ? ` bitrate="${bytesPerSec}"` : ''
+  // Without DLNA.ORG_OP=01 renderers won't byte-seek; they re-fetch from 0 and stall
+  const dlna = media.raw
+    ? 'DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000'
+    : 'DLNA.ORG_OP=00;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01700000000000000000000000000000'
+  return (
+    '<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" ' +
+    'xmlns:dc="http://purl.org/dc/elements/1.1/" ' +
+    'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">' +
+    `<item id="${escapeXml(song.id)}" parentID="0" restricted="1">` +
+    `<dc:title>${escapeXml(song.title || 'Unknown')}</dc:title>` +
+    (song.artist
+      ? `<dc:creator>${escapeXml(song.artist)}</dc:creator><upnp:artist>${escapeXml(song.artist)}</upnp:artist>`
+      : '') +
+    (song.album ? `<upnp:album>${escapeXml(song.album)}</upnp:album>` : '') +
+    (media.coverUrl
+      ? `<upnp:albumArtURI>${escapeXml(media.coverUrl)}</upnp:albumArtURI>`
+      : '') +
+    '<upnp:class>object.item.audioItem.musicTrack</upnp:class>' +
+    `<res protocolInfo="http-get:*:${media.mime}:${dlna}"${duration}${size}${bitrate}>${escapeXml(media.url)}</res>` +
+    '</item></DIDL-Lite>'
+  )
+}
+
+function shuffled<T>(arr: T[]): T[] {
+  const a = [...arr]
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[a[i], a[j]] = [a[j], a[i]]
+  }
+  return a
+}
+
+export function rendererDeviceId(r: Pick<RendererInfo, 'id'>): string {
+  return `renderer-${r.id}`
+}
+
+class RendererSession {
+  readonly deviceId: string
+  queue: PresenceSong[] = []
+  index = -1
+  repeat: RendererRepeat = 'all'
+  shuffle = false
+  /** What the controller asked for — distinguishes a natural end from a takeover */
+  wantPlaying = false
+  isPlaying = false
+  position = 0
+  duration = 0
+  volume = 0.5
+  muted = false
+  current: RendererMedia | null = null
+  next: { media: RendererMedia; index: number } | null = null
+  /** Renderer still has `current` open (playing or paused), per the last poll */
+  loadedOnRenderer = false
+  loadedAt = 0
+  scrobbled = false
+  lastActive = Date.now()
+  pollCount = 0
+  pollFailures = 0
+  polling = false
+  released = false
+
+  private timer: ReturnType<typeof setInterval>
+  private unsubCommands: (() => void) | null = null
+  private chain: Promise<unknown> = Promise.resolve()
+
+  constructor(
+    readonly renderer: RendererInfo,
+    public ctx: RendererContext,
+  ) {
+    this.deviceId = rendererDeviceId(renderer)
+    this.register()
+    this.timer = setInterval(() => {
+      if (this.polling) return
+      this.polling = true
+      void this.run(() => this.poll()).finally(() => {
+        this.polling = false
+      })
+    }, POLL_MS)
+  }
+
+  /** Serialize every renderer operation — UPnP devices hate overlapping calls */
+  exec<T>(fn: () => Promise<T>): Promise<T> {
+    const result = this.chain.then(fn)
+    this.chain = result.catch(() => undefined)
+    return result
+  }
+
+  /** `exec` for background work: logs instead of rejecting */
+  run<T>(fn: () => Promise<T>): Promise<T | undefined> {
+    return this.exec(fn).catch((err) => {
+      console.warn(`[renderer ${this.renderer.name}]`, err instanceof Error ? err.message : err)
+      return undefined
+    })
+  }
+
+  private register() {
+    this.unsubCommands?.()
+    registerDevice({
+      userId: this.ctx.userId,
+      deviceId: this.deviceId,
+      name: this.renderer.name,
+      platform: 'renderer',
+    })
+    this.unsubCommands = subscribeCommands(this.ctx.userId, this.deviceId, (cmd) => {
+      void this.run(() => this.command(cmd))
+    })
+  }
+
+  private av(action: string, args: Record<string, string | number> = {}) {
+    return soap(this.renderer.avTransportUrl, 'AVTransport', action, args)
+  }
+
+  private rc(
+    action: string,
+    args: Record<string, string | number> = {},
+  ): Promise<Record<string, string>> {
+    if (!this.renderer.renderingControlUrl) return Promise.resolve({})
+    return soap(this.renderer.renderingControlUrl, 'RenderingControl', action, args)
+  }
+
+  private nextIndexFor(i: number): number | null {
+    if (!this.queue.length) return null
+    if (i + 1 < this.queue.length) return i + 1
+    return this.repeat === 'all' ? 0 : null
+  }
+
+  private ours(uri: string | undefined, media: RendererMedia | null): boolean {
+    return Boolean(uri && media && uri.includes(media.key))
+  }
+
+  async setQueue(
+    songs: PresenceSong[],
+    index: number,
+    opts: { startTime?: number; playing?: boolean; repeat?: RendererRepeat },
+  ) {
+    const before = this.queue[this.index]
+    this.queue = songs
+    if (opts.repeat) this.repeat = opts.repeat
+    const target = songs[index]
+    if (!target) {
+      await this.stop()
+      return
+    }
+    const sameTrack = Boolean(
+      before && this.current && this.loadedOnRenderer && before.id === target.id,
+    )
+    this.index = index
+    if (sameTrack) {
+      await this.armNext()
+      if (opts.playing === true && !this.isPlaying) await this.play()
+      if (opts.playing === false && this.isPlaying) await this.pause()
+      this.publish()
+      return
+    }
+    await this.load(index, opts.startTime ?? 0, opts.playing ?? true)
+  }
+
+  /** `seeking`: same track reopened at a new position — keep scrobble state */
+  private async load(index: number, startTime: number, play: boolean, seeking = false) {
+    const song = this.queue[index]
+    if (!song) return
+    if (song.duration && startTime > song.duration - MIN_STREAM_TAIL_S) {
+      startTime = Math.max(0, song.duration - MIN_STREAM_TAIL_S)
+    }
+    const offsetMedia = startTime > 1 ? this.ctx.offsetMedia(song, startTime) : null
+    const media = offsetMedia ?? this.ctx.media(song)
+    this.next = null
+    await this.av('SetAVTransportURI', {
+      CurrentURI: media.url,
+      CurrentURIMetaData: didl(song, media),
+    })
+    this.current = media
+    this.loadedOnRenderer = true
+    this.index = index
+    this.loadedAt = Date.now()
+    this.position = startTime
+    this.duration = song.duration || 0
+    if (!seeking) this.scrobbled = false
+    this.wantPlaying = play
+    if (play) {
+      await this.av('Play', { Speed: 1 })
+      this.isPlaying = true
+      this.lastActive = Date.now()
+      if (!seeking) void this.ctx.scrobble(song.id, false).catch(() => {})
+    } else {
+      this.isPlaying = false
+    }
+    if (startTime > 1 && !offsetMedia) await this.seekWhenReady(startTime)
+    await this.armNext()
+    this.publish()
+  }
+
+  /**
+   * Renderers report PLAYING before the stream is open and silently drop
+   * seeks until then — retry until the position actually lands.
+   */
+  private async seekWhenReady(t: number) {
+    const target = formatUpnpTime(t)
+    for (let i = 0; i < 16; i++) {
+      await new Promise((r) => setTimeout(r, i === 0 ? 300 : 500))
+      const pos = await this.av('GetPositionInfo').catch(() => null)
+      const rel = parseUpnpTime(pos?.RelTime)
+      if (rel >= t - 2) {
+        this.position = rel
+        return
+      }
+      if (!this.ours(pos?.TrackURI, this.current)) continue
+      await this.av('Seek', { Unit: 'REL_TIME', Target: target }).catch(() => {})
+    }
+  }
+
+  private async armNext() {
+    const ni = this.nextIndexFor(this.index)
+    if (ni == null || ni === this.index) {
+      if (this.next) {
+        this.next = null
+        await this.av('SetNextAVTransportURI', {
+          NextURI: '',
+          NextURIMetaData: '',
+        }).catch(() => {})
+      }
+      return
+    }
+    const song = this.queue[ni]
+    if (this.next && this.next.index === ni && this.queue[ni]?.id === song.id) return
+    const media = this.ctx.media(song)
+    try {
+      await this.av('SetNextAVTransportURI', {
+        NextURI: media.url,
+        NextURIMetaData: didl(song, media),
+      })
+      this.next = { media, index: ni }
+    } catch {
+      // Renderer without gapless support — poll() advances on track end
+      this.next = null
+    }
+  }
+
+  private onTrackStarted() {
+    const song = this.queue[this.index]
+    this.scrobbled = false
+    this.loadedAt = Date.now()
+    this.position = 0
+    this.duration = song?.duration || 0
+    if (song) void this.ctx.scrobble(song.id, false).catch(() => {})
+  }
+
+  private async poll() {
+    if (this.released) return
+    if (!touchDevice(this.ctx.userId, this.deviceId)) this.register()
+
+    let transport: Record<string, string>
+    let position: Record<string, string>
+    try {
+      transport = await this.av('GetTransportInfo')
+      position = await this.av('GetPositionInfo')
+      if (this.pollCount++ % VOLUME_POLL_EVERY === 0) {
+        const vol = await this.rc('GetVolume', { Channel: 'Master' }).catch(() => null)
+        if (vol?.CurrentVolume) this.volume = Number(vol.CurrentVolume) / 100
+        const mute = await this.rc('GetMute', { Channel: 'Master' }).catch(() => null)
+        if (mute?.CurrentMute) this.muted = mute.CurrentMute === '1'
+      }
+      this.pollFailures = 0
+    } catch {
+      if (++this.pollFailures >= MAX_POLL_FAILURES && this.isPlaying) {
+        this.isPlaying = false
+        this.publish()
+      }
+      return
+    }
+
+    const state = transport.CurrentTransportState
+    const uri = position.TrackURI
+    const rel = parseUpnpTime(position.RelTime)
+    const inGrace = Date.now() - this.loadedAt < LOAD_GRACE_MS
+
+    // Some renderers (Yamaha) switch TrackURI to the pre-armed track a few
+    // seconds early while the old one plays out — wait for RelTime to reset.
+    const onNext = Boolean(this.next && this.ours(uri, this.next.media))
+    const curRel = this.position - (this.current?.offset ?? 0)
+    const nearEnd = this.duration > 0 && this.duration - this.position <= 3
+    const restarted = rel < curRel - 2 || (rel <= 1 && curRel <= 3 && nearEnd)
+    const playingOut = onNext && !restarted
+
+    // Renderer moved on to the pre-armed track by itself (gapless)
+    if (this.next && onNext && restarted) {
+      if (!this.scrobbled) {
+        const prev = this.queue[this.index]
+        if (prev && shouldScrobble(this.position + END_SLOP_S, this.duration)) {
+          void this.ctx.scrobble(prev.id, true).catch(() => {})
+        }
+      }
+      this.index = this.next.index
+      this.current = this.next.media
+      this.next = null
+      this.onTrackStarted()
+      await this.armNext()
+    }
+
+    const ours = this.ours(uri, this.current) || playingOut
+    const stopped = state === 'STOPPED' || state === 'NO_MEDIA_PRESENT'
+    // Stopped renderers zero RelTime — keep the last position to detect a natural end
+    this.loadedOnRenderer = inGrace || (ours && !stopped)
+    if (ours && !stopped) {
+      const offset = this.current?.offset ?? 0
+      this.position = offset + rel
+      const dur = playingOut || offset ? 0 : parseUpnpTime(position.TrackDuration)
+      if (dur > 0) this.duration = dur
+    }
+
+    if (state === 'PLAYING') {
+      if (ours || inGrace) {
+        this.isPlaying = true
+      } else {
+        // Another app / input took over the renderer — stop driving it
+        this.wantPlaying = false
+        this.isPlaying = false
+      }
+    } else if (state === 'PAUSED_PLAYBACK') {
+      if (!inGrace) {
+        this.isPlaying = false
+        this.wantPlaying = false
+      }
+    } else if (stopped) {
+      if (this.wantPlaying && !inGrace) {
+        const ended = this.duration > 0 && this.position >= this.duration - END_SLOP_S
+        if (ended) {
+          await this.advanceAfterEnd()
+          return
+        }
+        this.wantPlaying = false
+      }
+      if (!inGrace) this.isPlaying = false
+    }
+
+    if (this.isPlaying) {
+      this.lastActive = Date.now()
+      const song = this.queue[this.index]
+      if (song && !this.scrobbled && shouldScrobble(this.position, this.duration)) {
+        this.scrobbled = true
+        void this.ctx.scrobble(song.id, true).catch(() => {})
+      }
+    }
+
+    this.publish()
+
+    if (!this.isPlaying && Date.now() - this.lastActive > IDLE_RELEASE_MS) {
+      this.release()
+    }
+  }
+
+  private async advanceAfterEnd() {
+    const song = this.queue[this.index]
+    if (song && !this.scrobbled) {
+      this.scrobbled = true
+      void this.ctx.scrobble(song.id, true).catch(() => {})
+    }
+    if (this.repeat === 'one') {
+      await this.load(this.index, 0, true)
+      return
+    }
+    const ni = this.nextIndexFor(this.index)
+    if (ni == null) {
+      this.wantPlaying = false
+      this.isPlaying = false
+      this.position = 0
+      this.publish()
+      return
+    }
+    await this.load(ni, 0, true)
+  }
+
+  async play() {
+    // Renderers drop the HTTP connection while paused and resume with a bad
+    // byte range — reopen at the paused position instead of trusting Play
+    const reopen = !this.current || !this.loadedOnRenderer || (this.ctx.offsetSeek && !this.isPlaying)
+    if (reopen) {
+      if (this.queue[this.index]) await this.load(this.index, this.position, true, true)
+      return
+    }
+    await this.av('Play', { Speed: 1 })
+    this.wantPlaying = true
+    this.isPlaying = true
+    this.lastActive = Date.now()
+  }
+
+  async pause() {
+    await this.av('Pause')
+    this.wantPlaying = false
+    this.isPlaying = false
+  }
+
+  async seek(t: number) {
+    const target = Math.max(0, this.duration > 0 ? Math.min(t, this.duration - 1) : t)
+    if (this.ctx.offsetSeek && this.queue[this.index]) {
+      await this.load(this.index, target, this.wantPlaying || this.isPlaying, true)
+      return
+    }
+    await this.av('Seek', { Unit: 'REL_TIME', Target: formatUpnpTime(target) })
+    this.position = target
+  }
+
+  private async command(cmd: PresenceCommand) {
+    switch (cmd.type) {
+      case 'play':
+        await this.play()
+        break
+      case 'pause':
+        await this.pause()
+        break
+      case 'toggle':
+        if (this.isPlaying) await this.pause()
+        else await this.play()
+        break
+      case 'next': {
+        const ni =
+          this.index + 1 < this.queue.length
+            ? this.index + 1
+            : this.repeat !== 'off' && this.queue.length
+              ? 0
+              : null
+        if (ni != null) await this.load(ni, 0, true)
+        break
+      }
+      case 'prev': {
+        if (this.position > 3 || !this.queue.length) {
+          await this.seek(0)
+          break
+        }
+        const pi = this.index > 0 ? this.index - 1 : this.queue.length - 1
+        await this.load(pi, 0, true)
+        break
+      }
+      case 'seek':
+        if (typeof cmd.value === 'number') await this.seek(cmd.value)
+        break
+      case 'volume': {
+        if (typeof cmd.value !== 'number') break
+        const current = Math.round(this.volume * 100)
+        const wanted = Math.round(Math.min(1, Math.max(0, cmd.value)) * 100)
+        const target = Math.min(wanted, current + MAX_VOLUME_STEP)
+        await this.rc('SetVolume', { Channel: 'Master', DesiredVolume: target })
+        this.volume = target / 100
+        break
+      }
+      case 'mute':
+        await this.rc('SetMute', { Channel: 'Master', DesiredMute: cmd.value ? 1 : 0 })
+        this.muted = Boolean(cmd.value)
+        break
+      case 'repeat':
+        if (cmd.value === 'off' || cmd.value === 'all' || cmd.value === 'one') {
+          this.repeat = cmd.value
+          await this.armNext()
+        }
+        break
+      case 'shuffle': {
+        this.shuffle = Boolean(cmd.value)
+        if (this.shuffle && this.index >= 0) {
+          const head = this.queue.slice(0, this.index + 1)
+          this.queue = [...head, ...shuffled(this.queue.slice(this.index + 1))]
+          await this.armNext()
+        }
+        break
+      }
+      default:
+        break
+    }
+    this.publish()
+  }
+
+  publish() {
+    if (this.released) return
+    const song = this.queue[this.index] ?? null
+    updateDeviceState(this.ctx.userId, this.deviceId, {
+      song,
+      isPlaying: this.isPlaying,
+      currentTime: this.position,
+      duration: this.duration || song?.duration || 0,
+      volume: this.volume,
+      muted: this.muted,
+      shuffle: this.shuffle,
+      repeat: this.repeat,
+      queueIndex: this.index,
+      queuePreview: this.queue.slice(this.index + 1, this.index + 6),
+    })
+  }
+
+  async stop() {
+    await this.av('Stop').catch(() => {})
+    this.release()
+  }
+
+  release() {
+    if (this.released) return
+    this.released = true
+    clearInterval(this.timer)
+    this.unsubCommands?.()
+    removeDevice(this.ctx.userId, this.deviceId)
+    sessions.delete(this.renderer.id)
+  }
+}
+
+const sessions = new Map<string, RendererSession>()
+
+export function getRendererSession(rendererId: string): RendererSession | null {
+  return sessions.get(rendererId) ?? null
+}
+
+/** One controller per renderer — a new owner replaces the old session */
+export function ensureRendererSession(
+  renderer: RendererInfo,
+  ctx: RendererContext,
+): RendererSession {
+  const existing = sessions.get(renderer.id)
+  if (existing && existing.ctx.userId === ctx.userId) {
+    existing.ctx = ctx
+    return existing
+  }
+  existing?.release()
+  const session = new RendererSession(renderer, ctx)
+  sessions.set(renderer.id, session)
+  return session
+}
+
+export function rendererSessionSummary(rendererId: string, userId: string) {
+  const s = sessions.get(rendererId)
+  if (!s) return null
+  return {
+    mine: s.ctx.userId === userId,
+    isPlaying: s.isPlaying,
+    songId: s.queue[s.index]?.id ?? null,
+  }
+}

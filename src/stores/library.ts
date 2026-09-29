@@ -17,9 +17,11 @@ import {
 import {
   loadBecauseYouPlayed,
   loadDeepCuts,
+  loadQuickPicks,
   loadRediscoverAlbums,
 } from '../lib/discover'
 import { useHistoryStore } from './history'
+import { useLikedStore } from './liked'
 import { usePrefsStore } from './prefs'
 
 export type ViewId =
@@ -180,8 +182,19 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     if (recentAlbumsLoading) return
     // Keep existing tiles visible — only fetch when empty or forced sync
     if (!opts?.force && recentAlbums.length > 0 && frequentAlbums.length > 0) {
-      // Still soft-refresh quick picks occasionally
-      if (quickPicks.length > 0) return
+      if (quickPicks.length > 0) {
+        // Soft-refresh taste-based picks without clearing the home rails
+        const history = useHistoryStore.getState().entries
+        const likedSongs = useLikedStore.getState().songs
+        const influence =
+          usePrefsStore.getState().historyInfluencesDiscover !== false
+        void loadQuickPicks(config, history, likedSongs, { influence })
+          .then((picks) => {
+            if (picks.length) set({ quickPicks: picks })
+          })
+          .catch(() => {})
+        return
+      }
     }
 
     set({
@@ -191,6 +204,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     })
     try {
       const history = useHistoryStore.getState().entries
+      const likedSongs = useLikedStore.getState().songs
       const influence =
         usePrefsStore.getState().historyInfluencesDiscover !== false
 
@@ -198,7 +212,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         getAlbumList2(config, 'newest', 24),
         getAlbumList2(config, 'frequent', 18).catch(() => [] as Album[]),
         getAlbumList2(config, 'random', 18).catch(() => [] as Album[]),
-        getRandomSongs(config, 20).catch(() => [] as Song[]),
+        loadQuickPicks(config, history, likedSongs, { influence }).catch(
+          () => [] as Song[],
+        ),
         influence
           ? loadBecauseYouPlayed(config, history).catch(() => null)
           : Promise.resolve(null),

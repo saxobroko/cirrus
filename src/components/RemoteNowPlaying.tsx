@@ -1,0 +1,945 @@
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react'
+import type { Song } from '../api/types'
+import {
+  listPresenceDevices,
+  openPresenceSse,
+  presenceSongToSong,
+  sendPresenceCommand,
+  type PresenceDevice,
+  type PresencePlaybackState,
+} from '../api/presence'
+import {
+  fetchLyricsBackground,
+  getCachedLyrics,
+  LYRICS_UNAVAILABLE_MSG,
+  updateCachedLyricsLines,
+  type LyricLine,
+} from '../lib/lyrics'
+import { attachWordTimings } from '../lib/lyric-words'
+import {
+  applyTranslations,
+  preferredLyricsLang,
+  translateLyricTexts,
+} from '../api/translate-lyrics'
+import {
+  publishClock,
+  startClock,
+  usePlaybackTime,
+} from '../lib/playback-clock'
+import { isExplicit } from '../lib/explicit'
+import { formatTime } from '../lib/format'
+import { useConfigStore } from '../stores/config'
+import { useEnrichmentStore } from '../stores/enrichment'
+import { usePrefsStore } from '../stores/prefs'
+import { useConnectionStore } from '../lib/connection-mode'
+import { CoverArt } from './CoverArt'
+import { ExplicitBadge } from './ExplicitBadge'
+import { SyncedLyricText } from './SyncedLyricText'
+import {
+  IconChevronLeft,
+  IconLyrics,
+  IconMonitor,
+  IconPause,
+  IconPhone,
+  IconPlay,
+  IconRepeat,
+  IconShuffle,
+  IconSkipBack,
+  IconSkipForward,
+  IconSpeaker,
+  IconTranslate,
+  IconVolume,
+  IconVolumeMute,
+} from './Icons'
+import { useMediaQuery } from '../lib/use-media-query'
+
+function useActiveLyricIndex(
+  lines: LyricLine[],
+  synced: boolean,
+  offset = 0,
+): number {
+  const time = usePlaybackTime()
+  return useMemo(() => {
+    if (!synced) return -1
+    const t = Math.max(0, time - 0.08 + offset)
+    let idx = -1
+    for (let i = 0; i < lines.length; i++) {
+      const start = lines[i].start
+      if (start == null) continue
+      if (start > t) break
+      idx = i
+    }
+    return idx
+  }, [lines, synced, time, offset])
+}
+
+const LyricPeek = memo(function LyricPeek({
+  lines,
+  synced,
+  offset = 0,
+  showTranslation = true,
+}: {
+  lines: LyricLine[]
+  synced: boolean
+  offset?: number
+  showTranslation?: boolean
+}) {
+  const activeIndex = useActiveLyricIndex(lines, synced, offset)
+  const line = synced && activeIndex >= 0 ? lines[activeIndex] : null
+  const text = line?.text?.trim() || ''
+  const translation =
+    showTranslation && text && line?.translation?.trim()
+      ? line.translation.trim()
+      : ''
+
+  return (
+    <p
+      className={`np-lyric-peek ${text ? '' : 'is-empty'}`}
+      aria-hidden={!text}
+    >
+      <span className="np-lyric-peek-note" aria-hidden>
+        ♪
+      </span>
+      <span className="np-lyric-peek-stack">
+        <span className="np-lyric-peek-main">
+          {line && text ? (
+            <SyncedLyricText line={line} active offset={offset} mode="peek" />
+          ) : (
+            '\u00a0'
+          )}
+        </span>
+        <span className="np-lyric-peek-tr">{translation || '\u00a0'}</span>
+      </span>
+      <span className="np-lyric-peek-note" aria-hidden>
+        ♪
+      </span>
+    </p>
+  )
+})
+
+const FocusLyricsList = memo(function FocusLyricsList({
+  lines,
+  synced,
+  offset = 0,
+  follow,
+  showTranslation = true,
+  onReleaseFollow,
+  onSeekLine,
+}: {
+  lines: LyricLine[]
+  synced: boolean
+  offset?: number
+  follow: boolean
+  showTranslation?: boolean
+  onReleaseFollow: () => void
+  onSeekLine: (line: LyricLine) => void
+}) {
+  const activeIndex = useActiveLyricIndex(lines, synced, offset)
+  const activeRef = useRef<HTMLButtonElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const lastIndexRef = useRef(-1)
+  const programScrollRef = useRef(false)
+
+  useEffect(() => {
+    lastIndexRef.current = -1
+  }, [lines])
+
+  useEffect(() => {
+    if (!follow || !synced) return
+    if (activeIndex < 0 || activeIndex === lastIndexRef.current) return
+    if (!activeRef.current || !scrollRef.current) return
+    lastIndexRef.current = activeIndex
+    const parent = scrollRef.current
+    const el = activeRef.current
+    const parentRect = parent.getBoundingClientRect()
+    const elRect = el.getBoundingClientRect()
+    const elMid =
+      parent.scrollTop + (elRect.top - parentRect.top) + elRect.height / 2
+    const top = Math.max(0, elMid - parent.clientHeight * 0.32)
+    programScrollRef.current = true
+    parent.scrollTo({ top, behavior: 'auto' })
+    window.setTimeout(() => {
+      programScrollRef.current = false
+    }, 80)
+  }, [activeIndex, follow, synced])
+
+  return (
+    <div
+      ref={scrollRef}
+      className={`np-lyrics-rail ${synced ? 'is-synced' : 'is-plain'} ${
+        follow ? 'is-following' : 'is-free'
+      }`}
+      onTouchStart={() => {
+        if (!programScrollRef.current) onReleaseFollow()
+      }}
+      onWheel={() => {
+        if (!programScrollRef.current) onReleaseFollow()
+      }}
+    >
+      <div className="np-lyrics-rail-pad" aria-hidden />
+      {lines.map((line, i) => {
+        const state =
+          !synced || activeIndex < 0
+            ? 'idle'
+            : i === activeIndex
+              ? 'active'
+              : i < activeIndex
+                ? 'passed'
+                : 'upcoming'
+        const dist = activeIndex >= 0 ? Math.abs(i - activeIndex) : 0
+        const translation =
+          showTranslation && line.translation?.trim()
+            ? line.translation.trim()
+            : null
+        return (
+          <button
+            key={i}
+            type="button"
+            ref={i === activeIndex ? activeRef : undefined}
+            className={`np-lyric ${state} ${translation ? 'has-tr' : ''}`}
+            data-dist={Math.min(dist, 4)}
+            onClick={() => onSeekLine(line)}
+            disabled={!synced || line.start == null}
+          >
+            <span className="np-lyric-text">
+              {synced ? (
+                <SyncedLyricText
+                  line={line}
+                  active={state === 'active'}
+                  passed={state === 'passed'}
+                  offset={offset}
+                  mode="focus"
+                />
+              ) : (
+                line.text
+              )}
+            </span>
+            {translation ? (
+              <span className="np-lyric-tr">{translation}</span>
+            ) : null}
+          </button>
+        )
+      })}
+      <div className="np-lyrics-rail-pad np-lyrics-rail-pad--end" aria-hidden />
+    </div>
+  )
+})
+
+const RemoteProgress = memo(function RemoteProgress({
+  duration,
+  onSeek,
+}: {
+  duration: number
+  onSeek: (t: number) => void
+}) {
+  const time = usePlaybackTime()
+  const max = duration > 0 ? duration : 1
+  const pct = Math.min(100, Math.max(0, (time / max) * 100))
+  return (
+    <div className="now-playing-progress">
+      <input
+        type="range"
+        min={0}
+        max={max}
+        step={0.1}
+        value={Math.min(time, max)}
+        onChange={(e) => onSeek(Number(e.target.value))}
+        style={{ '--progress': `${pct}%` } as CSSProperties}
+        aria-label="Seek"
+      />
+      <div className="now-playing-times">
+        <span>{formatTime(time)}</span>
+        <span>{formatTime(duration)}</span>
+      </div>
+    </div>
+  )
+})
+
+function platformLabel(d: PresenceDevice): string {
+  if (d.platform === 'ios') return 'iOS'
+  if (d.platform === 'android') return 'Android'
+  if (d.platform === 'web') return 'Web'
+  if (d.platform === 'renderer') return 'Receiver'
+  return 'Device'
+}
+
+function PlatformIcon({ platform }: { platform: PresenceDevice['platform'] }) {
+  if (platform === 'renderer') return <IconSpeaker size={20} />
+  if (platform === 'web') return <IconMonitor size={20} />
+  return <IconPhone size={20} />
+}
+
+function interpolateTime(state: PresencePlaybackState | null): number {
+  if (!state) return 0
+  const base = state.currentTime || 0
+  if (!state.isPlaying) return base
+  const drift = (Date.now() - state.updatedAt) / 1000
+  const max = state.duration > 0 ? state.duration : Infinity
+  return Math.min(max, Math.max(0, base + Math.max(0, drift)))
+}
+
+export function RemoteNowPlaying() {
+  const server = useConfigStore((s) => s.server)
+  const ensureLyrics = useEnrichmentStore((s) => s.ensureLyrics)
+  const enrichmentEnabled = useEnrichmentStore((s) => s.enabled)
+  const lyricOffset = usePrefsStore((s) => s.lyricOffset)
+  const lyricsFollowPref = usePrefsStore((s) => s.lyricsFollow)
+  const lyricsShowTranslation = usePrefsStore((s) => s.lyricsShowTranslation) ?? true
+  const setLyricsShowTranslation = usePrefsStore((s) => s.setLyricsShowTranslation)
+  const direct = useConnectionStore((s) => s.mode === 'direct')
+  const wide = useMediaQuery('(min-width: 900px)')
+
+  const [devices, setDevices] = useState<PresenceDevice[]>([])
+  const [deviceId, setDeviceId] = useState<string | null>(() =>
+    new URLSearchParams(window.location.search).get('device'),
+  )
+  const [state, setState] = useState<PresencePlaybackState | null>(null)
+  const [loadingDevices, setLoadingDevices] = useState(!direct)
+  const [error, setError] = useState<string | null>(
+    direct
+      ? 'Remote now playing needs a Cirrus account (not direct Navidrome mode).'
+      : null,
+  )
+  const [lyricsFocus, setLyricsFocus] = useState(false)
+  const [followLyrics, setFollowLyrics] = useState(lyricsFollowPref === 'auto')
+  const [lines, setLines] = useState<LyricLine[]>([])
+  const [synced, setSynced] = useState(false)
+  const [lyricsLoading, setLyricsLoading] = useState(false)
+  const [lyricsError, setLyricsError] = useState<string | null>(null)
+  const [translating, setTranslating] = useState(false)
+  const stateRef = useRef<PresencePlaybackState | null>(null)
+
+  useEffect(() => {
+    stateRef.current = state
+  }, [state])
+
+  // Drive the shared playback clock from remote state
+  useEffect(() => {
+    return startClock(() => interpolateTime(stateRef.current))
+  }, [])
+
+  useEffect(() => {
+    publishClock(interpolateTime(state))
+  }, [state])
+
+  const refreshDevices = useCallback(async () => {
+    if (direct) return
+    try {
+      const list = await listPresenceDevices()
+      setDevices(list)
+      setError(null)
+      setDeviceId((cur) => {
+        const playing = list.find((d) => d.state?.isPlaying && d.state.song)
+        const current = cur ? list.find((d) => d.deviceId === cur) : undefined
+        // Stick with the chosen device unless it went idle while another plays
+        if (current && (current.state?.song || !playing)) return current.deviceId
+        if (playing) return playing.deviceId
+        const withSong = list.find((d) => d.state?.song)
+        return withSong?.deviceId ?? list[0]?.deviceId ?? null
+      })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not list devices')
+    } finally {
+      setLoadingDevices(false)
+    }
+  }, [direct])
+
+  useEffect(() => {
+    if (direct) return
+    void refreshDevices()
+    const id = window.setInterval(() => void refreshDevices(), 12_000)
+    return () => window.clearInterval(id)
+  }, [refreshDevices, direct])
+
+  useEffect(() => {
+    if (!deviceId || direct) {
+      setState(null)
+      return
+    }
+    const stop = openPresenceSse('stream', deviceId, {
+      onState: (next) => setState(next),
+      onError: () => {
+        void refreshDevices()
+      },
+    })
+    return stop
+  }, [deviceId, refreshDevices, direct])
+
+  const song: Song | null = state?.song
+    ? presenceSongToSong(state.song)
+    : null
+
+  // Lyrics fetch (same cascade as NowPlaying)
+  useEffect(() => {
+    if (!song) {
+      setLines([])
+      setSynced(false)
+      setLyricsError(null)
+      setLyricsLoading(false)
+      return
+    }
+    let cancelled = false
+    const ac = new AbortController()
+    const songId = song.id
+
+    const apply = (result: {
+      lines: LyricLine[]
+      synced: boolean
+      unavailable: boolean
+    }) => {
+      if (cancelled) return
+      if (result.lines.length) {
+        const next = result.synced
+          ? attachWordTimings(result.lines)
+          : result.lines
+        setLines(next)
+        setSynced(result.synced)
+        setLyricsError(null)
+        if (result.synced) updateCachedLyricsLines(songId, next)
+      } else if (result.unavailable) {
+        setLines([])
+        setSynced(false)
+        setLyricsError(LYRICS_UNAVAILABLE_MSG)
+      }
+      setLyricsLoading(false)
+    }
+
+    const hit = getCachedLyrics(songId)
+    if (hit) {
+      apply(hit)
+      return () => {
+        cancelled = true
+        ac.abort()
+      }
+    }
+
+    setLyricsLoading(true)
+    setLyricsError(null)
+    setLines([])
+    setSynced(false)
+
+    void fetchLyricsBackground({
+      server,
+      song,
+      fetchExternal: enrichmentEnabled ? (sg) => ensureLyrics(sg) : undefined,
+      maxAttempts: 3,
+      timeoutMs: 10_000,
+      signal: ac.signal,
+    }).then(apply)
+
+    return () => {
+      cancelled = true
+      ac.abort()
+    }
+  }, [song?.id, server, enrichmentEnabled, ensureLyrics])
+
+  const cmd = useCallback(
+    async (
+      type: Parameters<typeof sendPresenceCommand>[1],
+      value?: number | boolean | string,
+    ) => {
+      if (!deviceId) return
+      try {
+        await sendPresenceCommand(deviceId, type, value)
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Command failed')
+      }
+    },
+    [deviceId],
+  )
+
+  const seekToLine = useCallback(
+    (line: LyricLine) => {
+      if (line.start == null) return
+      void cmd('seek', line.start)
+      publishClock(line.start)
+    },
+    [cmd],
+  )
+
+  const releaseFollow = useCallback(() => setFollowLyrics(false), [])
+
+  useEffect(() => {
+    if (!wide) return
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+      const s = stateRef.current
+      if (e.code === 'Space') {
+        e.preventDefault()
+        void cmd('toggle')
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        if (!s?.song) return
+        e.preventDefault()
+        const delta = e.key === 'ArrowLeft' ? -10 : 10
+        void cmd('seek', Math.max(0, interpolateTime(s) + delta))
+      } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        if (!s) return
+        e.preventDefault()
+        const v = (s.muted ? 0 : s.volume ?? 0.8) + (e.key === 'ArrowUp' ? 0.05 : -0.05)
+        void cmd('volume', Math.min(1, Math.max(0, Math.round(v * 100) / 100)))
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [wide, cmd])
+
+  const toggleTranslate = useCallback(async () => {
+    if (!song || !lines.length) return
+    if (lyricsShowTranslation) {
+      setLyricsShowTranslation(false)
+      return
+    }
+    setLyricsShowTranslation(true)
+    const needs = lines.some((l) => !l.translation && l.text.trim())
+    if (!needs) return
+    setTranslating(true)
+    try {
+      const result = await translateLyricTexts(
+        song.id,
+        lines.map((l) => l.text),
+        preferredLyricsLang(),
+      )
+      if (result.provider === 'passthrough') return
+      setLines((prev) => {
+        const next = applyTranslations(prev, result.translations)
+        updateCachedLyricsLines(song.id, next)
+        return next
+      })
+    } catch {
+      /* ignore */
+    } finally {
+      setTranslating(false)
+    }
+  }, [song, lines, lyricsShowTranslation, setLyricsShowTranslation])
+
+  const selected = devices.find((d) => d.deviceId === deviceId) ?? null
+  const isPlaying = Boolean(state?.isPlaying)
+  const duration =
+    state?.duration && state.duration > 0
+      ? state.duration
+      : song?.duration && song.duration > 0
+        ? song.duration
+        : 0
+  const volume = state?.volume ?? 0.8
+  const muted = Boolean(state?.muted)
+  const shuffle = Boolean(state?.shuffle)
+  const repeat = state?.repeat ?? 'all'
+  const displayTitle = song?.title || 'Nothing playing'
+  const displayArtist = song?.artist || '—'
+  const albumLine = song?.album
+    ? song.year
+      ? `${song.album} · ${song.year}`
+      : song.album
+    : null
+
+  const lyricsTools = (
+    <div className="remote-np-lyrics-tools">
+      {synced && lines.length > 0 && (
+        <button
+          type="button"
+          className={`lyrics-follow-chip ${followLyrics ? 'on' : ''}`}
+          onClick={() => setFollowLyrics((v) => !v)}
+        >
+          {followLyrics ? 'Following' : 'Follow'}
+        </button>
+      )}
+      {lines.length > 0 && (
+        <button
+          type="button"
+          className={`lyrics-translate-btn ${
+            lyricsShowTranslation ? 'on' : ''
+          } ${translating ? 'is-loading' : ''}`}
+          onClick={() => void toggleTranslate()}
+          title={lyricsShowTranslation ? 'Hide translation' : 'Show translation'}
+        >
+          <IconTranslate size={15} />
+        </button>
+      )}
+    </div>
+  )
+
+  const lyricsBody = (
+    <>
+      {lyricsLoading && <div className="np-lyrics-focus-status">Looking up lyrics…</div>}
+      {lyricsError && !lyricsLoading && (
+        <div className="np-lyrics-focus-status is-error">{lyricsError}</div>
+      )}
+      {!lyricsLoading && !lyricsError && lines.length === 0 && (
+        <div className="np-lyrics-focus-status">
+          {song ? 'No lyrics for this track' : 'Nothing playing'}
+        </div>
+      )}
+      {!lyricsLoading && !lyricsError && lines.length > 0 && (
+        <FocusLyricsList
+          lines={lines}
+          synced={synced}
+          offset={lyricOffset}
+          follow={followLyrics}
+          showTranslation={lyricsShowTranslation}
+          onReleaseFollow={releaseFollow}
+          onSeekLine={seekToLine}
+        />
+      )}
+    </>
+  )
+
+  const transport = (
+    <div className="now-playing-controls">
+      <button
+        type="button"
+        className={`icon-btn touch-44 ${shuffle ? 'on' : ''}`}
+        aria-label="Shuffle"
+        aria-pressed={shuffle}
+        disabled={!deviceId}
+        onClick={() => void cmd('shuffle', !shuffle)}
+      >
+        <IconShuffle size={22} />
+      </button>
+      <button
+        type="button"
+        className="icon-btn touch-44"
+        aria-label="Previous"
+        disabled={!deviceId}
+        onClick={() => void cmd('prev')}
+      >
+        <IconSkipBack size={28} />
+      </button>
+      <button
+        type="button"
+        className="np-play-btn touch-44"
+        aria-label={isPlaying ? 'Pause' : 'Play'}
+        disabled={!deviceId || !song}
+        onClick={() => void cmd('toggle')}
+      >
+        {isPlaying ? <IconPause size={32} /> : <IconPlay size={32} />}
+      </button>
+      <button
+        type="button"
+        className="icon-btn touch-44"
+        aria-label="Next"
+        disabled={!deviceId}
+        onClick={() => void cmd('next')}
+      >
+        <IconSkipForward size={28} />
+      </button>
+      <button
+        type="button"
+        className={`icon-btn touch-44 ${repeat !== 'off' ? 'on' : ''}`}
+        aria-label={`Repeat ${repeat}`}
+        disabled={!deviceId}
+        onClick={() => {
+          const next = repeat === 'off' ? 'all' : repeat === 'all' ? 'one' : 'off'
+          void cmd('repeat', next)
+        }}
+      >
+        <IconRepeat size={22} />
+      </button>
+    </div>
+  )
+
+  const volumeRow = (
+    <div className="np-lyrics-vol">
+      <button
+        type="button"
+        className="icon-btn touch-44"
+        aria-label={muted ? 'Unmute' : 'Mute'}
+        disabled={!deviceId}
+        onClick={() => void cmd('mute', !muted)}
+      >
+        {muted || volume === 0 ? <IconVolumeMute size={15} /> : <IconVolume size={15} />}
+      </button>
+      <input
+        type="range"
+        className="np-lyrics-vol-slider"
+        min={0}
+        max={1}
+        step={0.01}
+        value={muted ? 0 : volume}
+        disabled={!deviceId}
+        onChange={(e) => void cmd('volume', Number(e.target.value))}
+        style={{ '--progress': `${(muted ? 0 : volume) * 100}%` } as CSSProperties}
+        aria-label="Volume"
+      />
+      <IconVolume size={16} className="np-lyrics-vol-end" aria-hidden />
+    </div>
+  )
+
+  const status = (loadingDevices || error || devices.length === 0) && (
+    <div className="remote-np-status" role="status">
+      {loadingDevices && <p>Looking for devices…</p>}
+      {!loadingDevices && devices.length === 0 && !error && (
+        <p>
+          No players online. Open Cirrus on your phone and play something — this
+          page will pick it up live.
+        </p>
+      )}
+      {error && <p className="remote-np-status-error">{error}</p>}
+    </div>
+  )
+
+  if (wide) {
+    const upNext = state?.queuePreview ?? []
+    return (
+      <div className="remote-desk" role="main" aria-label="Remote now playing">
+        <div className="remote-desk-bg" aria-hidden>
+          {song && (
+            <CoverArt
+              song={song}
+              id={song.coverArt || song.albumId}
+              size={300}
+              className="remote-desk-bg-img"
+              alt=""
+            />
+          )}
+        </div>
+
+        <aside className="remote-desk-devices">
+          <a href="/" className="remote-desk-back">
+            <IconChevronLeft size={18} /> Library
+          </a>
+          <h2 className="remote-desk-heading">Devices</h2>
+          <div className="remote-desk-device-list">
+            {devices.map((d) => {
+              const on = d.deviceId === deviceId
+              const devSong = d.state?.song
+              return (
+                <button
+                  key={d.deviceId}
+                  type="button"
+                  className={`remote-desk-device ${on ? 'is-on' : ''}`}
+                  onClick={() => setDeviceId(d.deviceId)}
+                >
+                  <span className="remote-desk-device-icon" aria-hidden>
+                    <PlatformIcon platform={d.platform} />
+                  </span>
+                  <span className="remote-desk-device-text">
+                    <strong>{d.name}</strong>
+                    <small>
+                      {devSong
+                        ? `${d.state?.isPlaying ? 'Playing' : 'Paused'} · ${devSong.title}`
+                        : `${platformLabel(d)} · idle`}
+                    </small>
+                  </span>
+                  {d.state?.isPlaying && <span className="remote-desk-live" aria-label="Playing" />}
+                </button>
+              )
+            })}
+          </div>
+          <p className="remote-desk-keys">
+            <kbd>Space</kbd> play/pause · <kbd>←</kbd>
+            <kbd>→</kbd> seek · <kbd>↑</kbd>
+            <kbd>↓</kbd> volume
+          </p>
+        </aside>
+
+        <main className="remote-desk-player">
+          <div className="remote-desk-cover">
+            {song ? (
+              <CoverArt
+                song={song}
+                id={song.coverArt || song.albumId}
+                size={800}
+                priority
+                className="remote-desk-cover-img"
+                alt={song.album || displayTitle}
+              />
+            ) : (
+              <div className="remote-np-empty-cover" aria-hidden>
+                <IconLyrics size={48} />
+              </div>
+            )}
+          </div>
+          <div className="remote-desk-meta">
+            <span className="remote-desk-kicker">
+              {selected ? `Playing on ${selected.name}` : 'No device'}
+            </span>
+            <h1>
+              {song && isExplicit(song) && <ExplicitBadge className="explicit-badge--sm" />}
+              {displayTitle}
+            </h1>
+            <p className="remote-desk-artist">{displayArtist}</p>
+            {albumLine && <p className="remote-desk-album">{albumLine}</p>}
+          </div>
+          <div className="remote-desk-dock">
+            <RemoteProgress duration={duration} onSeek={(t) => void cmd('seek', t)} />
+            {transport}
+            {volumeRow}
+          </div>
+          {upNext.length > 0 && (
+            <section className="remote-desk-next">
+              <h3>Up next</h3>
+              <ol>
+                {upNext.map((s, i) => (
+                  <li key={`${s.id}-${i}`}>
+                    <CoverArt
+                      song={presenceSongToSong(s)}
+                      id={s.coverArt || s.albumId}
+                      size={80}
+                      className="remote-desk-next-cover"
+                      alt=""
+                    />
+                    <span>
+                      <strong>{s.title}</strong>
+                      <small>{s.artist}</small>
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </section>
+          )}
+        </main>
+
+        <section className="remote-desk-lyrics" aria-label="Lyrics">
+          <header>
+            <h2 className="remote-desk-heading">Lyrics</h2>
+            {lyricsTools}
+          </header>
+          <div className="remote-desk-lyrics-body">{lyricsBody}</div>
+        </section>
+
+        {status}
+      </div>
+    )
+  }
+
+  return (
+    <div
+      className={`now-playing now-playing--open now-playing--settled remote-np ${
+        lyricsFocus ? 'now-playing--lyrics-focus' : ''
+      }`}
+      role="main"
+      aria-label="Remote now playing"
+    >
+      <div className="np-backdrop" aria-hidden>
+        <div className="np-backdrop-veil" />
+      </div>
+
+      <div className="now-playing-panel np-stage">
+        <header className="np-stage-top remote-np-top">
+          <a href="/" className="now-playing-close" title="Back to library">
+            <IconChevronLeft size={20} />
+          </a>
+          <div className="now-playing-heading remote-np-heading">
+            <span className="remote-np-kicker">Remote</span>
+            {devices.length > 1 ? (
+              <select
+                className="remote-np-device-select"
+                value={deviceId ?? ''}
+                onChange={(e) => setDeviceId(e.target.value || null)}
+                aria-label="Device"
+              >
+                {devices.map((d) => (
+                  <option key={d.deviceId} value={d.deviceId}>
+                    {d.name} · {platformLabel(d)}
+                    {d.state?.isPlaying ? ' · playing' : ''}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span>
+                {selected
+                  ? `${selected.name} · ${platformLabel(selected)}`
+                  : 'No devices online'}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            className={`np-lyrics-btn ${lyricsFocus ? 'on' : ''}`}
+            aria-label="Lyrics"
+            aria-pressed={lyricsFocus}
+            onClick={() => setLyricsFocus((v) => !v)}
+            disabled={!song}
+          >
+            <IconLyrics size={18} />
+          </button>
+        </header>
+
+        <div className="now-playing-body now-playing-body--room">
+          <div
+            className={`now-playing-art-col np-stage-art ${
+              lyricsFocus ? 'is-lyrics' : ''
+            }`}
+          >
+            {lyricsFocus ? (
+              <div className="np-stage-lyrics">
+                {lyricsTools}
+                {lyricsBody}
+              </div>
+            ) : (
+              <div className="np-stage-main">
+                <div className="np-cover-frame">
+                  {song ? (
+                    <div className="now-playing-cover-btn">
+                      <CoverArt
+                        song={song}
+                        id={song.coverArt || song.albumId}
+                        size={800}
+                        priority
+                        className="now-playing-cover"
+                        alt={song.album || displayTitle}
+                      />
+                    </div>
+                  ) : (
+                    <div className="remote-np-empty-cover" aria-hidden>
+                      <IconLyrics size={48} />
+                    </div>
+                  )}
+                </div>
+
+                <div className="np-stage-info">
+                  <div className="np-meta-row">
+                    <div className="np-meta-text">
+                      <h2 className="np-meta-title">
+                        {song && isExplicit(song) && (
+                          <ExplicitBadge className="explicit-badge--sm" />
+                        )}
+                        <span>{displayTitle}</span>
+                      </h2>
+                      <p className="np-meta-artist">{displayArtist}</p>
+                      {albumLine ? (
+                        <p className="np-meta-album">{albumLine}</p>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  {song && (
+                    <LyricPeek
+                      lines={lines}
+                      synced={synced}
+                      offset={lyricOffset}
+                      showTranslation={lyricsShowTranslation}
+                    />
+                  )}
+                </div>
+              </div>
+            )}
+
+            <footer className="np-stage-dock">
+              <RemoteProgress
+                duration={duration}
+                onSeek={(t) => void cmd('seek', t)}
+              />
+
+              {transport}
+
+              {volumeRow}
+            </footer>
+          </div>
+        </div>
+
+        {status}
+      </div>
+    </div>
+  )
+}

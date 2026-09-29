@@ -29,8 +29,11 @@ import { Toast } from './components/Toast'
 import { CommandPalette } from './components/CommandPalette'
 import { ShortcutsHelp } from './components/ShortcutsHelp'
 import { DynamicCoverBg } from './components/DynamicCoverBg'
+import { RemoteNowPlaying } from './components/RemoteNowPlaying'
 import { getCurrentSong, usePlayerStore } from './stores/player'
+import { isRemotePath, startPresenceSync } from './lib/presence-sync'
 import { startNowPlayingWidgetSync } from './lib/now-playing-widget'
+import { startCarPlayBridge } from './lib/carplay'
 import './App.css'
 
 function ConnectedShell({
@@ -166,6 +169,7 @@ export default function App() {
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return
     const stopWidgetSync = startNowPlayingWidgetSync()
+    const stopCarPlay = startCarPlayBridge()
     const urlListener = import('@capacitor/app').then(({ App }) =>
       App.addListener('appUrlOpen', ({ url }) => {
         if (url.startsWith('cirrus://now-playing') && getCurrentSong()) {
@@ -181,6 +185,7 @@ export default function App() {
     )
     return () => {
       stopWidgetSync()
+      stopCarPlay()
       void urlListener.then((l) => l.remove()).catch(() => {})
     }
   }, [])
@@ -271,9 +276,23 @@ export default function App() {
     }
   }, [server, connected, warmLibrary])
 
+  // Advertise this player so /remote can control it (iOS included)
+  useEffect(() => {
+    if (!user || !server || !connected || direct || isRemotePath()) return
+    void startPresenceSync()
+  }, [user, server, connected, direct])
+
+  const remoteMode = isRemotePath()
   const appReady = !authBooting && !booting
   const sessionReady = (direct || Boolean(user)) && Boolean(server && connected)
   const needsMusicSetup = (direct || Boolean(user)) && (!server || !connected)
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('overlay-open', remoteMode)
+    return () => {
+      document.documentElement.classList.remove('overlay-open')
+    }
+  }, [remoteMode])
 
   // Global keyboard shortcuts — full desktop control surface
   useEffect(() => {
@@ -442,6 +461,9 @@ export default function App() {
         <Setup initial={server} />
       </div>
     )
+  } else if (remoteMode && sessionReady) {
+    // Remote now-playing display — controls + lyrics for another device
+    body = <RemoteNowPlaying />
   } else if (sessionReady) {
     // 3) Player shell
     body = (
@@ -471,10 +493,12 @@ export default function App() {
         <i className="aurora-stars" />
         <i className="aurora-grid" />
       </div>
-      <DynamicCoverBg />
+      {!remoteMode && <DynamicCoverBg />}
       {body}
       <Toast />
-      {showIntro && <IntroSplash ready={appReady} onDone={dismissIntro} />}
+      {showIntro && !remoteMode && (
+        <IntroSplash ready={appReady} onDone={dismissIntro} />
+      )}
     </>
   )
 }

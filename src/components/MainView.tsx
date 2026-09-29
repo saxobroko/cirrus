@@ -47,6 +47,8 @@ import {
 } from '../stores/prefs'
 import { useEnrichmentStore } from '../stores/enrichment'
 import { setConnectionMode, useConnectionStore } from '../lib/connection-mode'
+import { remotePageUrl } from '../lib/presence-sync'
+import { isNativeShell } from '../lib/api-base'
 import {
   changePassword,
   updateProfile,
@@ -2056,6 +2058,45 @@ export function MainView() {
                 }}
               />
             </label>
+
+            {!direct && (
+              <div className="prefs-row prefs-row--stack">
+                <div className="prefs-label">
+                  <strong>Remote now playing</strong>
+                  <span>
+                    Open this URL on a TV or another screen to see live controls
+                    and lyrics for the device that is playing.
+                  </span>
+                </div>
+                <div className="remote-np-link-row">
+                  <code className="remote-np-link">{remotePageUrl()}</code>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      const url = remotePageUrl()
+                      void navigator.clipboard?.writeText(url).then(
+                        () => toast('Remote URL copied'),
+                        () => {
+                          window.open(url, '_blank', 'noopener')
+                        },
+                      )
+                    }}
+                  >
+                    Copy
+                  </button>
+                  {!isNativeShell() && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => window.open(remotePageUrl(), '_blank', 'noopener')}
+                    >
+                      Open
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             <div className="prefs-row">
               <div className="prefs-label">

@@ -1,0 +1,23 @@
+---
+description: iOS lock-screen Media Session + stream opts (artwork, transcode)
+globs: src/components/PlayerBar.tsx,src/lib/stream-playback.ts,src/api/subsonic.ts,ios/**/*.swift
+alwaysApply: false
+---
+
+# iOS Media Session & streaming
+
+## Artwork on lock screen / Control Center
+- Always set `MediaMetadata.artwork` — title/artist alone leaves a blank cover.
+- On native (`isNativeShell()`), fetch cover bytes (CapacitorHttp + CF Access headers) and pass a **data URL**. System fetch cannot auth Subsonic/CF-gated covers; `blob:` is unreliable.
+- Prefer `resolveStreamOpts()` / `playbackQuality()` from `src/lib/stream-playback.ts` — keep PlayerBar stream URL rules in sync.
+
+## Stream format
+- iOS `<audio>` is unreliable with FLAC/Opus — when quality is “raw”, still request `maxBitRate: 320, format: 'mp3'`.
+- Badge “what you’re hearing”: MP3 + cap when transcoding; source label when pass-through MP3 under the cap.
+- Mark `transcoded` when lossless / non-MP3 / bitrate above cap — not merely because `format=mp3` was requested.
+
+## Audio session
+- Keep `AVAudioSession` playback category + background audio mode; re-activate on scene foreground.
+- Do not rebind Media Session action handlers on every `isPlaying` flip (causes iOS seek-to-0).
+---
+

@@ -26,6 +26,11 @@
 		D0D9869E3A3EB4A68EFFC752 /* NowPlayingWidgetPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38EC7C259888987412559724 /* NowPlayingWidgetPlugin.swift */; };
 		DEB07984F4D16FF861D4A6C6 /* CirrusWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 90E200DEFDC069CCABAE992A /* CirrusWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		EE49536CAC1C81665E488029 /* NowPlayingStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2911E721111A5B7BF6F74F1 /* NowPlayingStore.swift */; };
+		973352F155263BB994B3932F /* CirrusWebHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C99204606002ADF512D562F /* CirrusWebHost.swift */; };
+		DA1E779266F9193E569D8E6D /* CarPlayPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECF751F8D51E7B7F50591A9B /* CarPlayPlugin.swift */; };
+		08D61026630AFBDE2D283E01 /* CarPlayArtwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11902D5A7AC3117BDA363C2 /* CarPlayArtwork.swift */; };
+		A1D0C0DE00000000000000A1 /* AudioRoutePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0DE00000000000000A2 /* AudioRoutePlugin.swift */; };
+		BEF23703E5B0F39F59559A06 /* CarPlaySceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3D0AEE22277F2AEDF4FFD36 /* CarPlaySceneDelegate.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -75,6 +80,12 @@
 		EE754BE0CCFF49FCAA093A44 /* SceneDelegate.swift */ = {isa = PBXFileReference; explicitFileType = undefined; fileEncoding = 4; includeInIndex = 0; lastKnownFileType = sourcecode.swift; name = SceneDelegate.swift; path = SceneDelegate.swift; sourceTree = "<group>"; };
 		FAA1B192238B0427C3FA2A57 /* CirrusWidgetBundle.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CirrusWidgetBundle.swift; sourceTree = "<group>"; };
 		FD0484AE7A10F4BC66F1061C /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
+		3C99204606002ADF512D562F /* CirrusWebHost.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CirrusWebHost.swift; sourceTree = "<group>"; };
+		ECF751F8D51E7B7F50591A9B /* CarPlayPlugin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CarPlayPlugin.swift; sourceTree = "<group>"; };
+		F11902D5A7AC3117BDA363C2 /* CarPlayArtwork.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CarPlayArtwork.swift; sourceTree = "<group>"; };
+		A1D0C0DE00000000000000A2 /* AudioRoutePlugin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AudioRoutePlugin.swift; sourceTree = "<group>"; };
+		A3D0AEE22277F2AEDF4FFD36 /* CarPlaySceneDelegate.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CarPlaySceneDelegate.swift; sourceTree = "<group>"; };
+		DCCCD7878A36A3CA345E85EA /* App-CarPlay.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "App-CarPlay.entitlements"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -133,6 +144,12 @@
 				38EC7C259888987412559724 /* NowPlayingWidgetPlugin.swift */,
 				3A9C700FD79FCA4C7039460C /* CirrusBridgeViewController.swift */,
 				0276FCC7DF226379020BA41D /* App.entitlements */,
+				3C99204606002ADF512D562F /* CirrusWebHost.swift */,
+				ECF751F8D51E7B7F50591A9B /* CarPlayPlugin.swift */,
+				F11902D5A7AC3117BDA363C2 /* CarPlayArtwork.swift */,
+				A1D0C0DE00000000000000A2 /* AudioRoutePlugin.swift */,
+				A3D0AEE22277F2AEDF4FFD36 /* CarPlaySceneDelegate.swift */,
+				DCCCD7878A36A3CA345E85EA /* App-CarPlay.entitlements */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -286,6 +303,11 @@
 				159C8F8406D743789ADB2FDD /* SceneDelegate.swift in Sources */,
 				D0D9869E3A3EB4A68EFFC752 /* NowPlayingWidgetPlugin.swift in Sources */,
 				C19ABDA0635D88F1FE77A76F /* CirrusBridgeViewController.swift in Sources */,
+				973352F155263BB994B3932F /* CirrusWebHost.swift in Sources */,
+				A1D0C0DE00000000000000A1 /* AudioRoutePlugin.swift in Sources */,
+				DA1E779266F9193E569D8E6D /* CarPlayPlugin.swift in Sources */,
+				08D61026630AFBDE2D283E01 /* CarPlayArtwork.swift in Sources */,
+				BEF23703E5B0F39F59559A06 /* CarPlaySceneDelegate.swift in Sources */,
 				4503483FD508F8B835D44F8C /* NowPlayingStore.swift in Sources */,
 				51CC90A08DCADD5396B2F85B /* PlaybackIntents.swift in Sources */,
 			);
@@ -505,6 +527,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "App/App-CarPlay.entitlements";
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 3;
@@ -533,6 +556,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "App/App-CarPlay.entitlements";
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 3;
