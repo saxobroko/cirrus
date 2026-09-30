@@ -550,7 +550,12 @@ export async function setRating(config: ServerConfig, id: string, rating: number
 export function streamUrl(
   config: ServerConfig,
   id: string,
-  opts?: { maxBitRate?: number; format?: 'raw' | 'mp3' | 'aac' },
+  opts?: {
+    maxBitRate?: number
+    format?: 'raw' | 'mp3' | 'aac'
+    /** Start a transcode this many seconds in (ignored by the server for raw files) */
+    timeOffset?: number
+  },
 ): string {
   // `raw` = original file (best quality, may start slower for huge FLACs).
   // With maxBitRate + mp3/aac the server can transcode for snappier mobile start.
@@ -558,6 +563,7 @@ export function streamUrl(
   const format =
     opts?.format ??
     (maxBitRate != null && maxBitRate > 0 ? 'mp3' : 'raw')
+  const timeOffset = Math.floor(opts?.timeOffset ?? 0)
   return buildUrl(
     config,
     'stream.view',
@@ -565,6 +571,7 @@ export function streamUrl(
       id,
       ...(maxBitRate != null && maxBitRate > 0 ? { maxBitRate } : {}),
       format,
+      ...(timeOffset > 0 ? { timeOffset } : {}),
       // NOTE: no `estimateContentLength`. On a transcode Navidrome's estimate
       // never matches the real encoded size; WebKit trusts the first response's
       // Content-Length, and on pause/resume asks for the "missing" tail past the
