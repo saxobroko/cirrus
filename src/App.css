@@ -8468,7 +8468,7 @@ html.reduce-motion .intro-splash--exit {
     padding-bottom: 0.15rem;
   }
 
-  .now-playing--mobile .np-lyrics-volume {
+  .now-playing--mobile .np-lyrics-volume:not(.is-remote) {
     display: none !important;
   }
 

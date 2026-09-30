@@ -6,6 +6,8 @@
  * A silent looping track keeps the app "playing" for as long as the receiver
  * is, so the Media Session keeps following it. Skipped when the phone's own
  * output is AirPlay: local audio would pull that receiver onto AirPlay.
+ *
+ * The hardware volume buttons are redirected to the receiver while casting.
  */
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import { usePlayerStore } from '../stores/player'
@@ -21,6 +23,20 @@ interface AudioRoutePlugin {
 
 const AudioRoute = registerPlugin<AudioRoutePlugin>('AudioRoute')
 
+interface VolumeButtonsPlugin {
+  start(): Promise<void>
+  stop(): Promise<void>
+  addListener(
+    event: 'press',
+    cb: (e: { direction: 'up' | 'down' }) => void,
+  ): Promise<PluginListenerHandle>
+}
+
+const VolumeButtons = registerPlugin<VolumeButtonsPlugin>('VolumeButtons')
+
+/** Receiver volume change per hardware button press (0–1 scale) */
+const BUTTON_STEP = 0.02
+
 /** Long enough for WebKit to treat it as main content on the lock screen */
 const SILENCE_SECONDS = 30
 const SAMPLE_RATE = 8000
@@ -28,7 +44,24 @@ const SAMPLE_RATE = 8000
 let el: HTMLAudioElement | null = null
 let airplay = false
 let routeKnown = false
+let buttonsOn = false
 let initialized = false
+
+/** Over AirPlay the buttons already reach the receiver through iOS */
+function syncButtons(casting: boolean) {
+  const want = casting && routeKnown && !airplay
+  if (want === buttonsOn) return
+  buttonsOn = want
+  void (want ? VolumeButtons.start() : VolumeButtons.stop()).catch(() => {})
+}
+
+function onVolumeButton({ direction }: { direction: 'up' | 'down' }) {
+  if (!buttonsOn) return
+  const s = usePlayerStore.getState()
+  const base = s.muted ? 0 : s.volume
+  const next = Math.min(1, Math.max(0, base + (direction === 'up' ? BUTTON_STEP : -BUTTON_STEP)))
+  s.setVolume(Math.round(next * 100) / 100)
+}
 
 function silentWav(): string {
   const n = SILENCE_SECONDS * SAMPLE_RATE
@@ -73,6 +106,7 @@ function element(): HTMLAudioElement {
 
 function sync() {
   const casting = Boolean(useOutputStore.getState().renderer)
+  syncButtons(casting)
   if (!casting) {
     if (el) {
       el.pause()
@@ -112,4 +146,5 @@ export function initCastKeepalive() {
     .then(onRoute)
     .catch(() => onRoute({ airplay: false }))
   void AudioRoute.addListener('change', onRoute).catch(() => {})
+  void VolumeButtons.addListener('press', onVolumeButton).catch(() => {})
 }

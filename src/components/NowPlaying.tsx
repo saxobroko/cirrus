@@ -1562,7 +1562,7 @@ export function NowPlaying({
           {repeat === 'one' && <span className="np-repeat-1">1</span>}
         </button>
       </div>
-      <div className="np-lyrics-volume">
+      <div className={`np-lyrics-volume ${castTarget ? 'is-remote' : ''}`}>
         <button
           type="button"
           className="np-ctl np-ctl-sm touch-44"

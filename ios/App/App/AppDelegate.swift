@@ -10,14 +10,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         // Playback category keeps HTML5 <audio> running under lock screen / app switcher.
-        // .defaultToSpeaker avoids silent-switch muting surprises for music.
+        // AirPlay and Bluetooth come with .playback; the allow* options are only valid
+        // for .playAndRecord and make setCategory throw.
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(
-                .playback,
-                mode: .default,
-                options: [.allowAirPlay, .allowBluetoothA2DP]
-            )
+            try session.setCategory(.playback, mode: .default)
             try session.setActive(true)
         } catch {
             print("[Cirrus] AVAudioSession setup failed: \(error)")
