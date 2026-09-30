@@ -100,6 +100,12 @@ export async function fetchCoverBlob(
   url: string,
   extraHeaders?: Record<string, string>,
 ): Promise<Blob> {
+  // On-device cover (capacitor:// file URL) — served by the web view itself
+  if (!/^https?:/i.test(url)) {
+    const res = await fetch(url)
+    if (!res.ok) throw new Error(`cover fetch ${res.status}`)
+    return res.blob()
+  }
   const headers = { ...getHostAccessHeaders(), ...extraHeaders }
   if (isNativeShell()) {
     const res = await CapacitorHttp.get({

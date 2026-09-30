@@ -9,6 +9,7 @@ import {
 } from '../lib/api-base'
 import { cirrusFetch } from '../lib/cirrus-fetch'
 import { activeHostLanBase, reportLanFailure } from '../lib/lan-route'
+import { NetworkError } from '../lib/network'
 
 const TOKEN_KEY = 'cirrus-auth-token'
 
@@ -53,7 +54,7 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
       return api<T>(path, init)
     }
     const detail = err instanceof Error ? err.message : String(err)
-    throw new Error(
+    throw new NetworkError(
       `Could not reach Cirrus at ${url}. ` +
         `If this host is behind Cloudflare Access, turn on “Cirrus is behind Cloudflare Access” and paste a Service Token. ` +
         `(${detail})`,

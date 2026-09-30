@@ -17,6 +17,14 @@ import {
 } from './lib/sw-bridge'
 import { probeHostLan, probeMusicLan, startLanRouteWatch } from './lib/lan-route'
 import { setConnectionMode, useConnectionStore } from './lib/connection-mode'
+import {
+  isNetworkError,
+  isOffline,
+  markServerUnreachable,
+  OfflineError,
+  onReconnect,
+  startNetworkWatch,
+} from './lib/network'
 import { Login } from './components/Login'
 import { Setup } from './components/Setup'
 import { Sidebar } from './components/Sidebar'
@@ -34,6 +42,8 @@ import { getCurrentSong, usePlayerStore } from './stores/player'
 import { isRemotePath, startPresenceSync } from './lib/presence-sync'
 import { startNowPlayingWidgetSync } from './lib/now-playing-widget'
 import { startCarPlayBridge } from './lib/carplay'
+import { initCoverCache } from './lib/cover-cache'
+import { useDownloadsStore } from './stores/downloads'
 import './App.css'
 
 function ConnectedShell({
@@ -162,12 +172,38 @@ export default function App() {
     }
     void registerServiceWorker()
     startLanRouteWatch(() => useConfigStore.getState().server)
+    startNetworkWatch(async () => {
+      const cfg = useConfigStore.getState().server
+      if (!cfg) return false
+      try {
+        await probeMusicLan(cfg)
+        const info = await ping(cfg)
+        useConfigStore.getState().setConnected(true, {
+          type: info.type,
+          version: info.version,
+          serverVersion: info.serverVersion,
+        })
+        return true
+      } catch {
+        return false
+      }
+    })
+    const stopReconnect = onReconnect(() => {
+      const cfg = useConfigStore.getState().server
+      if (!cfg) return
+      void useLikedStore.getState().hydrate(cfg)
+      useLibraryStore.getState().refreshAfterReconnect(cfg)
+      if (useAuthStore.getState().user) void usePrefsStore.getState().pullFromCloud()
+    })
     void probeHostLan().finally(() => bootstrapAuth())
+    return stopReconnect
   }, [bootstrapAuth])
 
   // iOS widget: mirror now playing, run its buttons, open NP from a widget tap
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return
+    void initCoverCache()
+    void useDownloadsStore.getState().init()
     const stopWidgetSync = startNowPlayingWidgetSync()
     const stopCarPlay = startCarPlayBridge()
     const urlListener = import('@capacitor/app').then(({ App }) =>
@@ -229,8 +265,9 @@ export default function App() {
         const cfg = useConfigStore.getState().server
         if (cfg) {
           await syncServiceWorkerAuth(cfg)
-          await probeMusicLan(cfg)
+          if (!isOffline()) await probeMusicLan(cfg)
           try {
+            if (isOffline()) throw new OfflineError()
             const info = await ping(cfg)
             if (!cancelled) {
               setConnected(true, {
@@ -241,8 +278,15 @@ export default function App() {
             }
           } catch (e) {
             if (!cancelled) {
-              setConnected(false)
-              setBootError(e instanceof Error ? e.message : String(e))
+              if (isNetworkError(e)) {
+                // Unreachable, not misconfigured: open the player on the
+                // on-device library and reconnect in the background
+                markServerUnreachable()
+                setConnected(true)
+              } else {
+                setConnected(false)
+                setBootError(e instanceof Error ? e.message : String(e))
+              }
             }
           }
         }

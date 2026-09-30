@@ -23,6 +23,8 @@ import {
 import { useHistoryStore } from './history'
 import { useLikedStore } from './liked'
 import { usePrefsStore } from './prefs'
+import { isNetworkError, isOffline } from '../lib/network'
+import { downloadedSongs, useDownloadsStore } from './downloads'
 
 export type ViewId =
   | 'home'
@@ -39,6 +41,7 @@ export type ViewId =
   | 'genre'
   | 'history'
   | 'libraryHealth'
+  | 'downloads'
 
 export type AlbumSortId =
   | 'alphabeticalByName'
@@ -130,6 +133,8 @@ interface LibraryState {
   shuffleAll: (config: ServerConfig) => Promise<Song[]>
   /** Warm caches after connect without blocking UI */
   warmLibrary: (config: ServerConfig) => void
+  /** Re-fetch the lists already on screen once the server is back */
+  refreshAfterReconnect: (config: ServerConfig) => void
   clearError: () => void
 }
 
@@ -250,7 +255,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       set({
         recentAlbumsLoading: false,
         homeExtrasLoading: false,
-        error: String(e),
+        error: loadError(e),
       })
     }
   },
@@ -266,7 +271,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       const list = await getAlbumList2(config, sort as AlbumListType, 300)
       set({ albums: list, albumsLoading: false, albumsSyncedAt: Date.now() })
     } catch (e) {
-      set({ albumsLoading: false, error: String(e) })
+      set({ albumsLoading: false, error: loadError(e) })
     }
   },
 
@@ -284,7 +289,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       const list = await getArtists(config)
       set({ artists: list, artistsLoading: false, artistsSyncedAt: Date.now() })
     } catch (e) {
-      set({ artistsLoading: false, error: String(e) })
+      set({ artistsLoading: false, error: loadError(e) })
     }
   },
 
@@ -302,7 +307,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         playlistsSyncedAt: Date.now(),
       })
     } catch (e) {
-      set({ playlistsLoading: false, error: String(e) })
+      set({ playlistsLoading: false, error: loadError(e) })
     }
   },
 
@@ -319,7 +324,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         detailLoading: false,
       })
     } catch (e) {
-      set({ detailLoading: false, error: String(e) })
+      set({ detailLoading: false, error: loadError(e) })
     }
   },
 
@@ -341,8 +346,9 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         return
       }
       set({ detailAlbum: album, detailLoading: false, error: null })
+      useDownloadsStore.getState().syncCollection(config, 'album', id, album.song ?? [])
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e)
+      const msg = loadError(e)
       set({
         detailLoading: false,
         error: msg.includes('JSON')
@@ -372,7 +378,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
           .catch(() => {})
       }
     } catch (e) {
-      set({ detailLoading: false, error: String(e) })
+      set({ detailLoading: false, error: loadError(e) })
     }
   },
 
@@ -387,8 +393,11 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     try {
       const playlist = await getPlaylist(config, id)
       set({ detailPlaylist: playlist ?? null, detailLoading: false })
+      if (playlist) {
+        useDownloadsStore.getState().syncCollection(config, 'playlist', id, playlist.entry ?? [])
+      }
     } catch (e) {
-      set({ detailLoading: false, error: String(e) })
+      set({ detailLoading: false, error: loadError(e) })
     }
   },
 
@@ -427,7 +436,27 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         searchLoading: false,
       })
     } catch (e) {
-      set({ searchLoading: false, error: String(e) })
+      if (isNetworkError(e)) {
+        // Offline: search what's on the device instead
+        const q = query.trim().toLowerCase()
+        const has = (...vals: (string | undefined)[]) =>
+          vals.some((v) => v?.toLowerCase().includes(q))
+        const st = get()
+        set({
+          searchResults: {
+            song: downloadedSongs()
+              .filter((s) => has(s.title, s.artist, s.album))
+              .slice(0, 40),
+            album: st.albums.filter((a) => has(a.name, a.artist)).slice(0, 40),
+            artist: st.artists.filter((a) => has(a.name)).slice(0, 40),
+            playlist: st.playlists.filter((p) => has(p.name)).slice(0, 20),
+          },
+          searchLoading: false,
+          error: null,
+        })
+        return
+      }
+      set({ searchLoading: false, error: loadError(e) })
     }
   },
 
@@ -440,7 +469,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       const list = await getGenres(config)
       set({ genres: list, genresLoading: false })
     } catch (e) {
-      set({ genresLoading: false, error: String(e) })
+      set({ genresLoading: false, error: loadError(e) })
     }
   },
 
@@ -457,12 +486,26 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       const albums = await getAlbumList2(config, 'byGenre', 100, 0, { genre })
       set({ genreAlbums: albums, detailLoading: false })
     } catch (e) {
-      set({ detailLoading: false, error: String(e) })
+      set({ detailLoading: false, error: loadError(e) })
     }
   },
 
   shuffleAll: async (config) => {
-    return getRandomSongs(config, 100)
+    const shuffledDownloads = () => {
+      const songs = downloadedSongs()
+      for (let i = songs.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1))
+        ;[songs[i], songs[j]] = [songs[j], songs[i]]
+      }
+      return songs.slice(0, 100)
+    }
+    if (isOffline()) return shuffledDownloads()
+    try {
+      return await getRandomSongs(config, 100)
+    } catch (e) {
+      if (isNetworkError(e)) return shuffledDownloads()
+      throw e
+    }
   },
 
   warmLibrary: (config) => {
@@ -490,5 +533,23 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     }, 3500)
   },
 
+  refreshAfterReconnect: (config) => {
+    const st = get()
+    void st.loadHome(config, { force: true })
+    if (st.albums.length) void st.loadAlbums(config, { force: true })
+    if (st.artists.length) void st.loadArtists(config, { force: true })
+    if (st.playlists.length) void st.loadPlaylists(config, { force: true })
+    if (st.genres.length) void st.loadGenres(config, { force: true })
+  },
+
   clearError: () => set({ error: null }),
 }))
+
+function loadError(e: unknown): string {
+  if (isNetworkError(e)) {
+    return isOffline()
+      ? "You're offline and this hasn't been saved on this device yet."
+      : "Couldn't reach your music server."
+  }
+  return e instanceof Error ? e.message : String(e)
+}

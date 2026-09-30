@@ -19,6 +19,13 @@ import { getApiBase, getHostAccessHeaders } from '../lib/api-base'
 import { cirrusFetch } from '../lib/cirrus-fetch'
 import { activeHostLanBase, activeMusicLanUrl, reportLanFailure } from '../lib/lan-route'
 import { getToken } from './account'
+import { idbGet, idbSet } from '../lib/idb'
+import {
+  isNetworkError,
+  isOffline,
+  OfflineError,
+  reportNetworkFailure,
+} from '../lib/network'
 
 const CLIENT_NAME = 'Cirrus'
 const API_VERSION = '1.16.1'
@@ -240,12 +247,65 @@ async function readSubsonicJson<T>(res: Response): Promise<T> {
   return body as T
 }
 
+/** Read-only endpoints whose last response is kept on-device for offline use */
+const OFFLINE_CACHEABLE = new Set([
+  'getAlbumList2.view',
+  'getAlbum.view',
+  'getArtist.view',
+  'getArtists.view',
+  'getPlaylists.view',
+  'getPlaylist.view',
+  'getStarred2.view',
+  'getGenres.view',
+  'getSong.view',
+  'getLyrics.view',
+  'getLyricsBySongId.view',
+  'getTopSongs.view',
+  'search3.view',
+])
+
+function offlineCacheKey(
+  config: ServerConfig,
+  endpoint: string,
+  params: Record<string, string | number | boolean | undefined>,
+): string {
+  const query = Object.entries(params)
+    .filter(([, v]) => v !== undefined && v !== '')
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${v}`)
+    .join('&')
+  return `${config.url}|${config.username}|${endpoint}?${query}`
+}
+
 export async function subsonicFetch<T>(
   config: ServerConfig,
   endpoint: string,
   params: Record<string, string | number | boolean | undefined> = {},
 ): Promise<T> {
-  const res = await musicGet(config, () => buildUrl(config, endpoint, params))
+  const cacheKey = OFFLINE_CACHEABLE.has(endpoint)
+    ? offlineCacheKey(config, endpoint, params)
+    : null
+  const fromCache = async () =>
+    cacheKey ? idbGet<T>('api', cacheKey) : undefined
+
+  // ping is how the reconnect loop finds out we're back
+  if (isOffline() && endpoint !== 'ping.view') {
+    const hit = await fromCache()
+    if (hit !== undefined) return hit
+    throw new OfflineError()
+  }
+
+  let res: Response
+  try {
+    res = await musicGet(config, () => buildUrl(config, endpoint, params))
+  } catch (err) {
+    if (isNetworkError(err)) {
+      if (endpoint !== 'ping.view') reportNetworkFailure()
+      const hit = await fromCache()
+      if (hit !== undefined) return hit
+    }
+    throw err
+  }
 
   if (res.status === 302 || res.status === 401 || res.status === 403) {
     const text = await res.text().catch(() => '')
@@ -273,7 +333,9 @@ export async function subsonicFetch<T>(
     throw new Error(detail ? `HTTP ${res.status}: ${detail}` : `HTTP ${res.status}`)
   }
 
-  return readSubsonicJson<T>(res)
+  const body = await readSubsonicJson<T>(res)
+  if (cacheKey) void idbSet('api', cacheKey, body)
+  return body
 }
 
 /** Like subsonicFetch but supports repeated query keys (songId, songIdToAdd, …). */
@@ -682,4 +744,40 @@ export function coverArtUrl(
 
 export function downloadUrl(config: ServerConfig, id: string): string {
   return buildUrl(config, 'download.view', { id }, { stableAuth: true })
+}
+
+/**
+ * Headers a native request (outside the web view) needs on the current route:
+ * Cirrus bearer + host Access when going through Cirrus, music-server Access
+ * headers when talking to Navidrome directly.
+ */
+export function nativeMediaHeaders(config: ServerConfig): Record<string, string> {
+  if (needsAccessToken(config)) {
+    const headers: Record<string, string> = { ...getHostAccessHeaders() }
+    const token = getToken()
+    if (token) headers.Authorization = `Bearer ${token}`
+    return headers
+  }
+  return musicDirectHeaders(config)
+}
+
+export type DownloadQuality = 'mp3-320' | 'mp3-192' | 'original'
+
+/** URL + file extension for saving a track to the device */
+export function offlineTrackSource(
+  config: ServerConfig,
+  song: Pick<Song, 'id' | 'suffix'>,
+  quality: DownloadQuality,
+): { url: string; ext: string } {
+  if (quality === 'original') {
+    const ext = (song.suffix || 'mp3').toLowerCase().replace(/[^a-z0-9]/g, '') || 'mp3'
+    return { url: downloadUrl(config, song.id), ext }
+  }
+  return {
+    url: streamUrl(config, song.id, {
+      maxBitRate: quality === 'mp3-192' ? 192 : 320,
+      format: 'mp3',
+    }),
+    ext: 'mp3',
+  }
 }

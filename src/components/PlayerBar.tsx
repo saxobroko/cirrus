@@ -21,6 +21,10 @@ import {
   musicDirectHeaders,
 } from '../api/subsonic'
 import { recheckLanRoutes } from '../lib/lan-route'
+import { cachedCoverSrc } from '../lib/cover-cache'
+import { isOffline, useNetworkStore } from '../lib/network'
+import { isDownloaded, localTrackSrc, markLocalTrackBroken } from '../stores/downloads'
+import { useToastStore } from '../stores/toast'
 import { CoverArt } from './CoverArt'
 import { ExplicitBadge } from './ExplicitBadge'
 import { isExplicit } from '../lib/explicit'
@@ -154,6 +158,8 @@ function sameStream(a: string, b: string): boolean {
  */
 function seeksViaOffset(song: Song | null): boolean {
   if (!song) return false
+  // Downloaded files are complete and range-served — the element seeks natively
+  if (localTrackSrc(song.id)) return false
   return playbackQuality(
     song,
     usePrefsStore.getState().streamQuality,
@@ -210,6 +216,10 @@ export function PlayerBar() {
   const seekMediaRef = useRef<(audio: HTMLAudioElement, t: number, fast?: boolean) => void>(
     () => {},
   )
+  /** Song that couldn't load because we're offline and it isn't downloaded */
+  const heldBackRef = useRef<string | null>(null)
+  const [heldBackRetry, setHeldBackRetry] = useState(0)
+  const offline = useNetworkStore((s) => s.offline)
   const [uiDuration, setUiDuration] = useState(0)
   const [eqOpen, setEqOpen] = useState(false)
   const [outputOpen, setOutputOpen] = useState(false)
@@ -349,6 +359,7 @@ export function PlayerBar() {
       if (!healthy) return
       const nextSong = st.queue[st.queueIndex + 1]
       if (!nextSong || warmedNextRef.current === nextSong.id) return
+      if (isDownloaded(nextSong.id) || isOffline()) return
       warmedNextRef.current = nextSong.id
       const opts = streamOpts(nextSong.id)
       prefetchStream(server, nextSong.id, opts)
@@ -457,12 +468,13 @@ export function PlayerBar() {
     const cfg = useConfigStore.getState().server
     const s = songRef.current
     if (!cfg || !s || loadedSongIdRef.current !== s.id) return
-    const offset = t > 1 && seeksViaOffset(s) ? Math.floor(t) : 0
-    const fresh = streamUrl(cfg, s.id, { ...streamOpts(s.id), timeOffset: offset })
+    const local = localTrackSrc(s.id)
+    const offset = !local && t > 1 && seeksViaOffset(s) ? Math.floor(t) : 0
+    const fresh = local ?? streamUrl(cfg, s.id, { ...streamOpts(s.id), timeOffset: offset })
     // Re-use the same stable stream URL (do not regenerate auth mid-play)
     // unless the route, format or offset changed
     const prev = streamUrlRef.current
-    const src = prev && sameStream(prev, fresh) ? prev : fresh
+    const src = !local && prev && sameStream(prev, fresh) ? prev : fresh
     streamUrlRef.current = src
     baseOffsetRef.current = offset
     loadTokenRef.current += 1
@@ -632,6 +644,41 @@ export function PlayerBar() {
       return
     }
 
+    const local = localTrackSrc(songId)
+    if (!local && offline) {
+      loadedSongIdRef.current = null
+      streamUrlRef.current = null
+      const st = usePlayerStore.getState()
+      // Paused (e.g. restored session): wait until play is pressed
+      heldBackRef.current = songId
+      if (!st.isPlaying) return
+      // Can't stream: move on to the next downloaded track in the queue
+      const q = st.queue
+      let target = -1
+      for (let k = 1; k < q.length; k++) {
+        const idx = (st.queueIndex + k) % q.length
+        if (isDownloaded(q[idx].id)) {
+          target = idx
+          break
+        }
+      }
+      if (target >= 0 && target !== st.queueIndex) {
+        usePlayerStore.setState({
+          queueIndex: target,
+          currentTime: 0,
+          duration: q[target].duration ?? 0,
+          scrobbled: false,
+        })
+        useToastStore.getState().show("Offline — skipped songs that aren't downloaded")
+      } else {
+        pauseIntentionally(audio)
+        setPlaying(false)
+        useToastStore.getState().show("You're offline and this song isn't downloaded")
+      }
+      return
+    }
+
+    heldBackRef.current = null
     const generation = ++playGenerationRef.current
     loadedSongIdRef.current = songId
     lastSeekTokenRef.current = usePlayerStore.getState().seekToken
@@ -644,10 +691,11 @@ export function PlayerBar() {
     // Reload restore: put the needle back where the last session left off
     const resumeAt = consumeRestoredTime(songId)
     const startAt = resumeAt && resumeAt > 3 ? resumeAt : 0
-    const offset = startAt && seeksViaOffset(songRef.current) ? Math.floor(startAt) : 0
+    const offset =
+      !local && startAt && seeksViaOffset(songRef.current) ? Math.floor(startAt) : 0
 
     const opts = streamOpts(songId)
-    const src = streamUrl(cfg, songId, { ...opts, timeOffset: offset })
+    const src = local ?? streamUrl(cfg, songId, { ...opts, timeOffset: offset })
     streamUrlRef.current = src
     baseOffsetRef.current = offset
     loadTokenRef.current += 1
@@ -707,9 +755,26 @@ export function PlayerBar() {
     return () => {
       ac.abort()
     }
-    // Intentionally only songId — quality changes apply on next track
+    // Intentionally only songId — quality changes apply on next track.
+    // `offline` / `heldBackRetry` re-run it for a track held back while offline.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [songId, casting, safePlay, pauseIntentionally, setCurrentTime, streamOpts])
+  }, [
+    songId,
+    casting,
+    offline,
+    heldBackRetry,
+    safePlay,
+    pauseIntentionally,
+    setCurrentTime,
+    streamOpts,
+  ])
+
+  // Play pressed on a track that was held back while offline — try it again
+  useEffect(() => {
+    if (isPlaying && heldBackRef.current && heldBackRef.current === songId) {
+      setHeldBackRetry((n) => n + 1)
+    }
+  }, [isPlaying, songId])
 
   /**
    * Server-side "now playing" + local history. Driven by the 'playing' event
@@ -850,7 +915,7 @@ export function PlayerBar() {
     }
 
     let cancelled = false
-    const url = coverArtUrl(cfg, coverId, 200)
+    const url = cachedCoverSrc(coverId, 200) ?? coverArtUrl(cfg, coverId, 200)
     if (!url) {
       applyCoverPalette(null)
       applyAccent(accent)
@@ -1129,7 +1194,10 @@ export function PlayerBar() {
     const coverId = song.coverArt || song.albumId
     const enriched = useEnrichmentStore.getState().cache[song.id]?.cover?.url
     const remote =
-      (cfg && coverId ? coverArtUrl(cfg, coverId, 600) : null) || enriched || null
+      cachedCoverSrc(coverId, 600) ||
+      (cfg && coverId ? coverArtUrl(cfg, coverId, 600) : null) ||
+      enriched ||
+      null
     if (!remote) return
 
     const cfHeaders = cfg ? musicDirectHeaders(cfg) : undefined
@@ -1204,6 +1272,20 @@ export function PlayerBar() {
     if (decodeFailed && streamUrlRef.current?.includes('format=raw')) {
       markRawFailed(songId)
       recoverStream(`raw decode failed (code ${code})`)
+      return
+    }
+    // Downloaded file that won't play (corrupt / unsupported codec) → stream it
+    const playingLocal = Boolean(streamUrlRef.current && !/^https?:/i.test(streamUrlRef.current))
+    if (playingLocal) {
+      markLocalTrackBroken(songId)
+      if (!isOffline()) {
+        recoverStream(`downloaded file failed (code ${code})`)
+        return
+      }
+    }
+    // Offline and the stream dropped: carry on with the next downloaded track
+    if (isOffline() && usePlayerStore.getState().isPlaying) {
+      usePlayerStore.getState().next()
       return
     }
     // Keep trying while backgrounded — iOS often errors mid-buffer then recovers

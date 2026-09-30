@@ -8,6 +8,12 @@ import {
 } from '../api/account'
 import { isDirectMode } from '../lib/connection-mode'
 import { syncServiceWorkerAuth } from '../lib/sw-bridge'
+import {
+  isNetworkError,
+  isOffline,
+  markServerUnreachable,
+  OfflineError,
+} from '../lib/network'
 
 const LOCAL_SERVER_KEY = 'cirrus-direct-server'
 
@@ -30,6 +36,27 @@ function saveLocalServer(server: ServerConfig | null) {
       return
     }
     localStorage.setItem(LOCAL_SERVER_KEY, JSON.stringify(server))
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Last server config fetched from the Cirrus account, for offline launches */
+const CACHED_ACCOUNT_SERVER_KEY = 'cirrus-cached-account-server'
+
+function loadCachedAccountServer(): ServerConfig | null {
+  try {
+    const raw = localStorage.getItem(CACHED_ACCOUNT_SERVER_KEY)
+    return raw ? (JSON.parse(raw) as ServerConfig) : null
+  } catch {
+    return null
+  }
+}
+
+function saveCachedAccountServer(server: ServerConfig | null) {
+  try {
+    if (server) localStorage.setItem(CACHED_ACCOUNT_SERVER_KEY, JSON.stringify(server))
+    else localStorage.removeItem(CACHED_ACCOUNT_SERVER_KEY)
   } catch {
     /* ignore */
   }
@@ -63,13 +90,20 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
       await syncServiceWorkerAuth(server)
       return
     }
+    const cached = loadCachedAccountServer()
     try {
+      if (cached && isOffline()) throw new OfflineError()
       const { server } = await fetchServerConfig()
+      saveCachedAccountServer(server)
       set({ server, connected: false, serverInfo: null })
       await syncServiceWorkerAuth(server)
-    } catch {
-      set({ server: null, connected: false, serverInfo: null })
-      await syncServiceWorkerAuth(null)
+    } catch (err) {
+      // Cirrus host unreachable — keep going with the last config we saw so the
+      // offline library and downloads still work
+      const fallback = cached && isNetworkError(err) ? cached : null
+      if (fallback) markServerUnreachable()
+      set({ server: fallback, connected: false, serverInfo: null })
+      await syncServiceWorkerAuth(fallback)
     }
   },
 
@@ -81,6 +115,7 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
       return
     }
     const { server: saved } = await saveServerConfig(server)
+    saveCachedAccountServer(saved)
     set({ server: saved, connected: false, serverInfo: null })
     await syncServiceWorkerAuth(saved)
   },
@@ -95,6 +130,7 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
         /* ignore */
       }
     }
+    saveCachedAccountServer(null)
     set({ server: null, connected: false, serverInfo: null })
     await syncServiceWorkerAuth(null)
   },
@@ -103,10 +139,10 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
     set({ connected, serverInfo: info ?? get().serverInfo }),
 
   resetLocal: () => {
-    if (isDirectMode()) {
-      // Keep stored credentials so reconnect works after soft reset;
-      // full disconnect uses clearServer().
-    }
+    // Direct mode keeps stored credentials so reconnect works after a soft
+    // reset; full disconnect uses clearServer(). A signed-out account must not
+    // leave its music server behind for the next offline launch.
+    if (!isDirectMode()) saveCachedAccountServer(null)
     set({ server: null, connected: false, serverInfo: null })
     void syncServiceWorkerAuth(null)
   },

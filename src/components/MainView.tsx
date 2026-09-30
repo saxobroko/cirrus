@@ -56,6 +56,14 @@ import {
 import { clearLyricsSessionCache } from '../lib/lyrics'
 import { clearTranslationCache } from '../api/translate-lyrics'
 import { AdminPanel } from './AdminPanel'
+import {
+  CollectionDownloadButton,
+  DownloadsView,
+  OfflineBanner,
+  OfflineSettingsCard,
+} from './Downloads'
+import { offlineSupported } from '../lib/offline-media'
+import { LIKED_KEY } from '../stores/downloads'
 import { ImportNavidrome } from './ImportNavidrome'
 import {
   IconPlay,
@@ -78,6 +86,7 @@ import {
   IconList,
   IconDisc,
   IconUsers,
+  IconDownload,
 } from './Icons'
 
 function greetingForHour(h: number): string {
@@ -291,6 +300,7 @@ export function MainView() {
       'home',
       'stars',
       'search',
+      'downloads',
     ])
     let dir: 'forward' | 'back' = 'forward'
     if (detailViews.has(prev) && listViews.has(view)) dir = 'back'
@@ -372,7 +382,8 @@ export function MainView() {
     view === 'genre' ||
     view === 'album' ||
     view === 'artist' ||
-    view === 'playlist'
+    view === 'playlist' ||
+    view === 'downloads'
 
   return (
     <main className={`main-view page-anim page-anim--${pageAnim}`}>
@@ -443,6 +454,11 @@ export function MainView() {
             <h1>Genres</h1>
           </div>
         )}
+        {view === 'downloads' && (
+          <div className="mobile-page-title">
+            <h1>Downloads</h1>
+          </div>
+        )}
         {headerSearch}
         {view === 'home' && (
           <div className="header-actions desktop-only">
@@ -487,6 +503,8 @@ export function MainView() {
         </button>
       </header>
 
+      <OfflineBanner />
+
       {/* Mobile library segmented control */}
       {libraryTab &&
         view !== 'album' &&
@@ -500,6 +518,7 @@ export function MainView() {
               ['artists', 'Artists'],
               ['playlists', 'Playlists'],
               ['genres', 'Genres'],
+              ...(offlineSupported() ? ([['downloads', 'Downloads']] as const) : []),
             ] as const
           ).map(([id, label]) => (
             <button
@@ -621,7 +640,7 @@ export function MainView() {
               if (sec.id === 'hero') {
                 return (
                   <section key="hero" className="home-hero">
-                    <div className="home-tiles">
+                    <div className={`home-tiles ${offlineSupported() ? 'home-tiles--5' : ''}`}>
                       <button type="button" className="home-tile" onClick={() => navigate('albums')}>
                         <IconDisc size={22} />
                         <span>Albums</span>
@@ -638,6 +657,12 @@ export function MainView() {
                         <IconHeart size={22} filled />
                         <span>Liked</span>
                       </button>
+                      {offlineSupported() && (
+                        <button type="button" className="home-tile" onClick={() => navigate('downloads')}>
+                          <IconDownload size={22} />
+                          <span>Downloads</span>
+                        </button>
+                      )}
                     </div>
                     <div className="home-greeting">
                       <h1>
@@ -685,6 +710,16 @@ export function MainView() {
                         <IconList size={20} />
                         <span>History</span>
                       </button>
+                      {offlineSupported() && (
+                        <button
+                          type="button"
+                          className="home-qa"
+                          onClick={() => navigate('downloads')}
+                        >
+                          <IconDownload size={20} />
+                          <span>Downloads</span>
+                        </button>
+                      )}
                     </div>
                     <div className="home-stats">
                       <button type="button" className="home-stat" onClick={() => navigate('albums')}>
@@ -1105,13 +1140,22 @@ export function MainView() {
               <IconHeart size={22} filled /> Liked Songs
             </h2>
             {likedSongs.length > 0 && (
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => playQueue(likedSongs, 0)}
-              >
-                <IconPlay size={14} /> Play all
-              </button>
+              <div className="detail-actions liked-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => playQueue(likedSongs, 0)}
+                >
+                  <IconPlay size={14} /> Play all
+                </button>
+                <CollectionDownloadButton
+                  kind="liked"
+                  id={LIKED_KEY}
+                  name="Liked songs"
+                  songs={likedSongs}
+                  compact
+                />
+              </div>
             )}
           </div>
           <p className="hint section-hint">
@@ -1141,6 +1185,8 @@ export function MainView() {
       {view === 'search' && (
         <SearchView query={query} onQueryChange={setQuery} />
       )}
+
+      {view === 'downloads' && <DownloadsView />}
 
       {view === 'history' && (
         <section className="content-section">
@@ -1417,6 +1463,14 @@ export function MainView() {
                     >
                       Play next
                     </button>
+                    <CollectionDownloadButton
+                      kind="album"
+                      id={detailAlbum.id}
+                      name={detailAlbum.name}
+                      subtitle={detailAlbum.artist}
+                      coverArt={detailAlbum.coverArt || detailAlbum.id}
+                      songs={detailAlbum.song ?? []}
+                    />
                   </div>
                 </div>
               </div>
@@ -1596,6 +1650,14 @@ export function MainView() {
                     >
                       <IconQueue size={16} /> Queue
                     </button>
+                    <CollectionDownloadButton
+                      kind="playlist"
+                      id={detailPlaylist.id}
+                      name={detailPlaylist.name}
+                      subtitle={detailPlaylist.owner}
+                      coverArt={detailPlaylist.coverArt || detailPlaylist.id}
+                      songs={detailPlaylist.entry ?? []}
+                    />
                   </div>
                 </div>
               </div>
@@ -2230,6 +2292,8 @@ export function MainView() {
               </select>
             </div>
           </div>
+
+          <OfflineSettingsCard />
 
           <div className="prefs-card">
             <div className="prefs-card-head">

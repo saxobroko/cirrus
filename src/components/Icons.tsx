@@ -199,6 +199,33 @@ export function IconCloud(p: IconProps) {
   )
 }
 
+export function IconCloudOff(p: IconProps) {
+  return (
+    <svg {...base(p)}>
+      <path d="M9.5 6.3A6 6 0 0 1 17.5 10a4 4 0 0 1 2.4 7.1M15 18H7a3.5 3.5 0 0 1-1-6.9 6 6 0 0 1 .6-2.4" />
+      <path d="m3 3 18 18" />
+    </svg>
+  )
+}
+
+export function IconDownload(p: IconProps) {
+  return (
+    <svg {...base(p)}>
+      <path d="M12 4v11M7 10.5l5 5 5-5" />
+      <path d="M5 20h14" />
+    </svg>
+  )
+}
+
+export function IconDownloaded(p: IconProps) {
+  return (
+    <svg {...base(p)}>
+      <circle cx="12" cy="12" r="9" fill="currentColor" stroke="none" />
+      <path d="M12 7.5v7M9 11.8l3 3 3-3" stroke="var(--downloaded-glyph, #0b0d12)" strokeWidth={2} />
+    </svg>
+  )
+}
+
 export function IconLogout(p: IconProps) {
   return (
     <svg {...base(p)}>

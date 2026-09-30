@@ -17,6 +17,7 @@ export type MobileNavSlotId =
   | 'stars'
   | 'genres'
   | 'history'
+  | 'downloads'
   | 'queue'
   | 'settings'
 
@@ -40,6 +41,7 @@ export const MOBILE_NAV_OPTIONS: {
   { id: 'stars', label: 'Liked' },
   { id: 'genres', label: 'Genres' },
   { id: 'history', label: 'History' },
+  { id: 'downloads', label: 'Downloads' },
   { id: 'queue', label: 'Queue' },
   { id: 'settings', label: 'You / Settings' },
 ]

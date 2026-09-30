@@ -16,6 +16,7 @@ import {
   IconList,
   IconClock,
   IconGrid,
+  IconDownload,
 } from './Icons'
 
 const SLOT_META: Record<
@@ -30,6 +31,7 @@ const SLOT_META: Record<
   stars: { label: 'Liked', icon: IconHeart, view: 'stars' },
   genres: { label: 'Genres', icon: IconGrid, view: 'genres' },
   history: { label: 'History', icon: IconClock, view: 'history' },
+  downloads: { label: 'Downloads', icon: IconDownload, view: 'downloads' },
   queue: { label: 'Queue', icon: IconQueue },
   settings: { label: 'You', icon: IconSettings, view: 'settings' },
 }
@@ -73,6 +75,7 @@ function isSlotActive(
   }
   if (slot === 'stars') return view === 'stars'
   if (slot === 'history') return view === 'history'
+  if (slot === 'downloads') return view === 'downloads'
   if (slot === 'home') return view === 'home'
   if (slot === 'search') return view === 'search'
   if (slot === 'settings') return view === 'settings'

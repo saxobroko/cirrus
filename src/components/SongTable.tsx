@@ -13,7 +13,10 @@ import {
   IconMore,
   IconSearch,
   IconX,
+  IconDownloaded,
 } from './Icons'
+import { useDownloadsStore } from '../stores/downloads'
+import { useNetworkStore } from '../lib/network'
 import { PlaylistEditor } from './PlaylistEditor'
 import { SongContextMenu } from './SongContextMenu'
 import { CoverArt } from './CoverArt'
@@ -55,6 +58,9 @@ export function SongTable({
   const likedIds = useLikedStore((s) => s.ids)
   const loadArtist = useLibraryStore((s) => s.loadArtist)
   const loadAlbum = useLibraryStore((s) => s.loadAlbum)
+  const downloaded = useDownloadsStore((s) => s.tracks)
+  const downloadJobs = useDownloadsStore((s) => s.jobs)
+  const offline = useNetworkStore((s) => s.offline)
 
   const [filterText, setFilterText] = useState('')
   const [sortCol, setSortCol] = useState<SortColumn | null>(null)
@@ -213,10 +219,14 @@ export function SongTable({
             const identity = resolveSearchIdentity(song)
             const liked =
               Boolean(likedIds[song.id]) || isLiked(song.id) || Boolean(song.starred)
+            const isLocal = Boolean(downloaded[song.id])
+            const job = downloadJobs[song.id]
             return (
               <div
                 key={`${song.id}-${i}`}
-                className={`song-row-wrap ${currentId === song.id ? 'playing' : ''}`}
+                className={`song-row-wrap ${currentId === song.id ? 'playing' : ''} ${
+                  offline && !isLocal ? 'unavailable' : ''
+                }`}
               >
                 <button
                   type="button"
@@ -269,6 +279,18 @@ export function SongTable({
                       {isExplicit(song) && (
                         <ExplicitBadge className="explicit-badge--sm" />
                       )}
+                      {isLocal ? (
+                        <IconDownloaded
+                          size={13}
+                          className="dl-glyph"
+                          aria-label="Downloaded"
+                        />
+                      ) : job ? (
+                        <span
+                          className={`dl-glyph dl-glyph--${job.status === 'failed' ? 'failed' : 'pending'}`}
+                          aria-label={job.status === 'failed' ? 'Download failed' : 'Downloading'}
+                        />
+                      ) : null}
                     </span>
                     <span className="song-artist">
                       {song.artistId ? (

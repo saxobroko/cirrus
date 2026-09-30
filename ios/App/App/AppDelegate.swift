@@ -51,6 +51,18 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // Called when the application is about to terminate. Save data if appropriate. See also applicationDidEnterBackground:.
     }
 
+    func application(_ application: UIApplication,
+                     handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        guard identifier == OfflineDownloadManager.sessionIdentifier else {
+            completionHandler()
+            return
+        }
+        // Recreating the session reattaches the delegate so finished downloads get moved into place
+        OfflineDownloadManager.shared.backgroundCompletionHandler = completionHandler
+        _ = OfflineDownloadManager.shared.session
+    }
+
     func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
         // Called when the app was launched with a url. Feel free to add additional processing here,
         // but if you want the App API to support tracking app url opens, make sure to keep this call

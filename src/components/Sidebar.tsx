@@ -13,7 +13,9 @@ import {
   IconShield,
   IconRadio,
   IconCirrusMark,
+  IconDownload,
 } from './Icons'
+import { offlineSupported } from '../lib/offline-media'
 import { cloudflareModeLabel } from '../lib/sw-bridge'
 import { isCloudflareEnabled } from '../lib/cloudflare'
 import { setConnectionMode, useConnectionStore } from '../lib/connection-mode'
@@ -57,7 +59,10 @@ export function Sidebar() {
       </div>
 
       <nav className="sidebar-nav">
-        {nav.map((item) => {
+        {(offlineSupported()
+          ? [...nav.slice(0, -1), { id: 'downloads' as ViewId, label: 'Downloads', icon: IconDownload }, ...nav.slice(-1)]
+          : nav
+        ).map((item) => {
           const active =
             view === item.id ||
             (item.id === 'albums' && view === 'album') ||
