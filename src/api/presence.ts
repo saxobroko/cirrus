@@ -67,6 +67,8 @@ export type PresenceCommandType =
   | 'mute'
   | 'shuffle'
   | 'repeat'
+  /** value: `${songId}:${rating}` — already saved to Navidrome by the sender */
+  | 'rate'
 
 export type PresenceCommand = {
   id: string
@@ -129,6 +131,21 @@ export function songToPresence(song: Song | null | undefined): PresenceSong | nu
 
 export function presenceSongToSong(song: PresenceSong): Song {
   return { ...song }
+}
+
+export function encodeRateCommand(songId: string, rating: number): string {
+  return `${songId}:${rating}`
+}
+
+export function parseRateCommand(
+  value: PresenceCommand['value'],
+): { songId: string; rating: number } | null {
+  if (typeof value !== 'string') return null
+  const sep = value.lastIndexOf(':')
+  if (sep <= 0) return null
+  const rating = Number(value.slice(sep + 1))
+  if (!Number.isInteger(rating) || rating < 0 || rating > 5) return null
+  return { songId: value.slice(0, sep), rating }
 }
 
 export async function registerPresence(input: {

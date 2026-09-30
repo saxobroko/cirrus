@@ -70,6 +70,7 @@ export type PresenceCommandType =
   | 'mute'
   | 'shuffle'
   | 'repeat'
+  | 'rate'
 
 export type PresenceCommand = {
   id: string

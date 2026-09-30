@@ -6,6 +6,7 @@
 
 import { Capacitor } from '@capacitor/core'
 import {
+  parseRateCommand,
   pollPresenceCommands,
   publishPresenceState,
   registerPresence,
@@ -206,6 +207,11 @@ function applyCommand(cmd: PresenceCommand) {
       } else {
         player.cycleRepeat()
       }
+      break
+    }
+    case 'rate': {
+      const rate = parseRateCommand(cmd.value)
+      if (rate) player.patchSongInQueue(rate.songId, { userRating: rate.rating })
       break
     }
     default:

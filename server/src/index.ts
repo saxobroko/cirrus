@@ -645,6 +645,7 @@ async function main() {
           'mute',
           'shuffle',
           'repeat',
+          'rate',
         ]),
         value: z.union([z.number(), z.boolean(), z.string()]).optional(),
       })

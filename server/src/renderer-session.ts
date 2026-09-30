@@ -545,6 +545,17 @@ class RendererSession {
         }
         break
       }
+      case 'rate': {
+        if (typeof cmd.value !== 'string') break
+        const sep = cmd.value.lastIndexOf(':')
+        const rating = Number(cmd.value.slice(sep + 1))
+        if (sep <= 0 || !Number.isInteger(rating) || rating < 0 || rating > 5) break
+        const songId = cmd.value.slice(0, sep)
+        this.queue = this.queue.map((s) =>
+          s.id === songId ? { ...s, userRating: rating } : s,
+        )
+        break
+      }
       default:
         break
     }

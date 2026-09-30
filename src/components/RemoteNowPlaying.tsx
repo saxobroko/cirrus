@@ -8,7 +8,9 @@ import {
   type CSSProperties,
 } from 'react'
 import type { Song } from '../api/types'
+import { setRating } from '../api/subsonic'
 import {
+  encodeRateCommand,
   listPresenceDevices,
   openPresenceSse,
   presenceSongToSong,
@@ -263,6 +265,40 @@ const RemoteProgress = memo(function RemoteProgress({
   )
 })
 
+function StarRow({
+  rating,
+  busy,
+  disabled,
+  onRate,
+}: {
+  rating: number
+  busy: boolean
+  disabled: boolean
+  onRate: (n: number) => void
+}) {
+  return (
+    <div
+      className={`np-star-row ${busy ? 'is-busy' : ''}`}
+      role="group"
+      aria-label={`Rating ${rating} of 5`}
+    >
+      {[1, 2, 3, 4, 5].map((n) => (
+        <button
+          key={n}
+          type="button"
+          className={`np-star ${n <= rating ? 'is-on' : ''}`}
+          aria-label={n === rating ? `Clear rating (${n} stars)` : `Rate ${n} stars`}
+          aria-pressed={n <= rating}
+          disabled={busy || disabled}
+          onClick={() => onRate(n)}
+        >
+          ★
+        </button>
+      ))}
+    </div>
+  )
+}
+
 function platformLabel(d: PresenceDevice): string {
   if (d.platform === 'ios') return 'iOS'
   if (d.platform === 'android') return 'Android'
@@ -466,6 +502,49 @@ export function RemoteNowPlaying() {
   )
 
   const releaseFollow = useCallback(() => setFollowLyrics(false), [])
+
+  // Optimistic ratings until the device republishes the patched song
+  const [ratingOverrides, setRatingOverrides] = useState<Record<string, number>>({})
+  const [ratingBusy, setRatingBusy] = useState(false)
+  const songRating = song?.userRating
+  const userRating =
+    (song && ratingOverrides[song.id]) ??
+    (typeof songRating === 'number' ? songRating : 0)
+
+  useEffect(() => {
+    if (!song || !(song.id in ratingOverrides)) return
+    if ((songRating ?? 0) !== ratingOverrides[song.id]) return
+    setRatingOverrides(({ [song.id]: _, ...rest }) => rest)
+  }, [song?.id, songRating, ratingOverrides])
+
+  const rateSong = useCallback(
+    async (value: number) => {
+      if (!song || !server || ratingBusy) return
+      const songId = song.id
+      const next = value === userRating ? 0 : value
+      setRatingBusy(true)
+      setRatingOverrides((o) => ({ ...o, [songId]: next }))
+      try {
+        await setRating(server, songId, next)
+        if (deviceId) void cmd('rate', encodeRateCommand(songId, next))
+      } catch {
+        setRatingOverrides(({ [songId]: _, ...rest }) => rest)
+        setError('Could not save rating')
+      } finally {
+        setRatingBusy(false)
+      }
+    },
+    [song, server, ratingBusy, userRating, deviceId, cmd],
+  )
+
+  const stars = song ? (
+    <StarRow
+      rating={userRating}
+      busy={ratingBusy}
+      disabled={!server}
+      onRate={(n) => void rateSong(n)}
+    />
+  ) : null
 
   useEffect(() => {
     if (!wide) return
@@ -769,6 +848,7 @@ export function RemoteNowPlaying() {
             </h1>
             <p className="remote-desk-artist">{displayArtist}</p>
             {albumLine && <p className="remote-desk-album">{albumLine}</p>}
+            {stars}
           </div>
           <div className="remote-desk-dock">
             <RemoteProgress duration={duration} onSeek={(t) => void cmd('seek', t)} />
@@ -921,6 +1001,8 @@ export function RemoteNowPlaying() {
                       showTranslation={lyricsShowTranslation}
                     />
                   )}
+
+                  {stars}
                 </div>
               </div>
             )}
