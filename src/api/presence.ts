@@ -180,12 +180,23 @@ export async function publishPresenceState(
     shuffle: boolean
     repeat: 'off' | 'all' | 'one'
     queuePreview?: PresenceSong[]
+    /** Server-clock ms when `currentTime` was read */
+    sampledAt?: number
   },
-): Promise<void> {
-  await presenceApi(`/api/presence/${encodeURIComponent(deviceId)}/state`, {
-    method: 'PUT',
-    body: JSON.stringify(state),
-  })
+): Promise<{ now?: number }> {
+  return presenceApi<{ now?: number }>(
+    `/api/presence/${encodeURIComponent(deviceId)}/state`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(state),
+    },
+  )
+}
+
+/** Server `Date.now()` for clock-offset sampling. */
+export async function fetchPresenceServerTime(): Promise<number> {
+  const res = await presenceApi<{ now: number }>('/api/presence/time')
+  return res.now
 }
 
 export async function sendPresenceCommand(

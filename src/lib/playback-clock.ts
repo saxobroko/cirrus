@@ -23,6 +23,7 @@ const TICK_MS = 100
 const EPSILON = 0.05
 
 let time = 0
+let timeAt = 0
 /** Bumped on every published tick; the snapshot React compares against. */
 let version = 0
 const listeners = new Set<() => void>()
@@ -51,12 +52,18 @@ export function getClockTime(): number {
   return time
 }
 
+/** Current position plus the `Date.now()` it was read at. */
+export function getClockSample(): { time: number; at: number } {
+  return { time, at: timeAt }
+}
+
 /**
  * Publish a position immediately — used after a seek so the UI and the
  * lyric highlight snap to the new spot instead of waiting for the next tick.
  */
 export function publishClock(t: number) {
   time = Number.isFinite(t) ? Math.max(0, t) : 0
+  timeAt = Date.now()
   emit()
 }
 
@@ -69,8 +76,13 @@ export function startClock(read: () => number | null): () => void {
   readPosition = read
   intervalId ??= window.setInterval(() => {
     const next = readPosition?.()
-    if (next == null || Math.abs(next - time) < EPSILON) return
+    if (next == null) return
+    if (Math.abs(next - time) < EPSILON) {
+      timeAt = Date.now()
+      return
+    }
     time = next
+    timeAt = Date.now()
     emit()
   }, TICK_MS)
   return () => {

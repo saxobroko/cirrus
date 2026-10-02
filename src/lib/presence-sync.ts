@@ -16,7 +16,8 @@ import {
   type PresencePlatform,
 } from '../api/presence'
 import { getToken } from '../api/account'
-import { getClockTime } from './playback-clock'
+import { getClockSample } from './playback-clock'
+import { recordServerTimeSample, serverClockOffset } from './server-clock'
 import { isDirectMode } from './connection-mode'
 import { getBuildApiBase, getStoredApiBase, isNativeShell } from './api-base'
 import { activeHostLanBase } from './lan-route'
@@ -108,10 +109,27 @@ function platform(): PresencePlatform {
   return 'web'
 }
 
+/** When playback last (re)started — clock reads from before then predate the resume */
+let playingSince = 0
+let lastPlaying = false
+let lastSongId: string | null = null
+
 function buildPayload() {
   const s = usePlayerStore.getState()
   const song = s.queue[s.queueIndex] ?? null
-  const currentTime = getClockTime() || s.currentTime
+  const clock = getClockSample()
+  const now = Date.now()
+  if ((s.isPlaying && !lastPlaying) || (song?.id ?? null) !== lastSongId) {
+    playingSince = now
+  }
+  lastPlaying = s.isPlaying
+  lastSongId = song?.id ?? null
+  const currentTime = clock.time || s.currentTime
+  // Background throttling spaces clock reads out, but each read is still
+  // paired with its own timestamp, so the remote can extrapolate from it
+  const sampledLocal =
+    s.isPlaying && clock.time && clock.at >= playingSince ? clock.at : now
+  const offset = serverClockOffset()
   const duration =
     s.duration > 0
       ? s.duration
@@ -133,6 +151,7 @@ function buildPayload() {
     shuffle: s.shuffle,
     repeat: s.repeat,
     queuePreview,
+    sampledAt: offset == null ? undefined : Math.round(sampledLocal + offset),
   }
 }
 
@@ -158,7 +177,11 @@ async function publish(force = false) {
   lastPayload = fingerprint
   lastForceAt = now
   try {
-    await publishPresenceState(deviceId, payload)
+    const sentAt = Date.now()
+    const res = await publishPresenceState(deviceId, payload)
+    if (typeof res.now === 'number') {
+      recordServerTimeSample(sentAt, Date.now(), res.now)
+    }
   } catch (err) {
     console.warn('[cirrus] presence publish failed', err)
   }

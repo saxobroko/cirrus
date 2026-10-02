@@ -580,6 +580,9 @@ async function main() {
     return { devices: listDevices(user.id) }
   })
 
+  /** Clock probe — clients estimate their offset to the server clock from the round trip */
+  app.get('/api/presence/time', async () => ({ now: Date.now() }))
+
   app.get('/api/presence/:deviceId', async (req, reply) => {
     const user = authUser(req)
     if (!user) return reply.code(401).send({ error: 'Unauthorized' })
@@ -605,10 +608,24 @@ async function main() {
         shuffle: z.boolean(),
         repeat: z.enum(['off', 'all', 'one']),
         queuePreview: z.array(presenceSongSchema).max(8).optional(),
+        /** When `currentTime` was sampled, already converted to the server clock */
+        sampledAt: z.number().optional(),
       })
       .safeParse(req.body)
     if (!parsed.success) {
       return reply.code(400).send({ error: 'Invalid playback state' })
+    }
+    const now = Date.now()
+    const { sampledAt, ...state } = parsed.data
+    // Bound a bad offset estimate; never stamp a sample in the future
+    const updatedAt =
+      sampledAt != null && Number.isFinite(sampledAt)
+        ? Math.min(now, Math.max(now - 10_000, Math.round(sampledAt)))
+        : now
+    const previous = getDevice(user.id, deviceId)?.state
+    // Separate requests can arrive out of order over a flaky uplink
+    if (previous && updatedAt < previous.updatedAt) {
+      return { ok: true, updatedAt: previous.updatedAt, now, stale: true }
     }
     // Auto-register if the player forgot (e.g. after server restart)
     if (!getDevice(user.id, deviceId)) {
@@ -620,12 +637,13 @@ async function main() {
       })
     }
     const device = updateDeviceState(user.id, deviceId, {
-      ...parsed.data,
-      song: parsed.data.song as PresenceSong | null,
-      queuePreview: parsed.data.queuePreview as PresenceSong[] | undefined,
+      ...state,
+      song: state.song as PresenceSong | null,
+      queuePreview: state.queuePreview as PresenceSong[] | undefined,
+      updatedAt,
     })
     if (!device) return reply.code(404).send({ error: 'Device offline' })
-    return { ok: true, updatedAt: device.state?.updatedAt }
+    return { ok: true, updatedAt: device.state?.updatedAt, now }
   })
 
   app.post('/api/presence/:deviceId/command', async (req, reply) => {

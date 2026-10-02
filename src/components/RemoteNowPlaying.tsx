@@ -11,6 +11,7 @@ import type { Song } from '../api/types'
 import { setRating } from '../api/subsonic'
 import {
   encodeRateCommand,
+  fetchPresenceServerTime,
   listPresenceDevices,
   openPresenceSse,
   presenceSongToSong,
@@ -36,6 +37,7 @@ import {
   startClock,
   usePlaybackTime,
 } from '../lib/playback-clock'
+import { recordServerTimeSample, serverNow } from '../lib/server-clock'
 import { isExplicit } from '../lib/explicit'
 import { formatTime } from '../lib/format'
 import { useConfigStore } from '../stores/config'
@@ -313,11 +315,17 @@ function PlatformIcon({ platform }: { platform: PresenceDevice['platform'] }) {
   return <IconPhone size={20} />
 }
 
+/** Corrections smaller than this ease in; larger ones (seek, stall) jump */
+const SNAP_THRESHOLD_S = 0.3
+const SLEW_TAU_MS = 800
+const CLOCK_RESAMPLE_MS = 30_000
+
+/** `updatedAt` is on the server clock — age it with `serverNow()`, not `Date.now()` */
 function interpolateTime(state: PresencePlaybackState | null): number {
   if (!state) return 0
   const base = state.currentTime || 0
   if (!state.isPlaying) return base
-  const drift = (Date.now() - state.updatedAt) / 1000
+  const drift = (serverNow() - state.updatedAt) / 1000
   const max = state.duration > 0 ? state.duration : Infinity
   return Math.min(max, Math.max(0, base + Math.max(0, drift)))
 }
@@ -352,19 +360,73 @@ export function RemoteNowPlaying() {
   const [lyricsError, setLyricsError] = useState<string | null>(null)
   const [translating, setTranslating] = useState(false)
   const stateRef = useRef<PresencePlaybackState | null>(null)
+  /** Gap between the previous display position and a new snapshot, decaying to 0 */
+  const slewRef = useRef({ residual: 0, at: 0 })
 
-  useEffect(() => {
-    stateRef.current = state
-  }, [state])
-
-  // Drive the shared playback clock from remote state
-  useEffect(() => {
-    return startClock(() => interpolateTime(stateRef.current))
+  const displayTime = useCallback(() => {
+    const raw = interpolateTime(stateRef.current)
+    const { residual, at } = slewRef.current
+    if (!residual) return raw
+    const left = residual * Math.exp(-(Date.now() - at) / SLEW_TAU_MS)
+    if (Math.abs(left) < 0.005) {
+      slewRef.current = { residual: 0, at: 0 }
+      return raw
+    }
+    return Math.max(0, raw - left)
   }, [])
 
+  const applyState = useCallback(
+    (next: PresencePlaybackState | null) => {
+      const prev = stateRef.current
+      if (prev && next && next.updatedAt < prev.updatedAt) return
+      const before = displayTime()
+      stateRef.current = next
+      const after = interpolateTime(next)
+      const snap =
+        !prev ||
+        !next ||
+        !next.isPlaying ||
+        prev.isPlaying !== next.isPlaying ||
+        prev.song?.id !== next.song?.id ||
+        Math.abs(after - before) > SNAP_THRESHOLD_S
+      if (snap) {
+        slewRef.current = { residual: 0, at: 0 }
+        publishClock(after)
+      } else {
+        slewRef.current = { residual: after - before, at: Date.now() }
+      }
+      setState(next)
+    },
+    [displayTime],
+  )
+
+  // Drive the shared playback clock from remote state
+  useEffect(() => startClock(displayTime), [displayTime])
+
   useEffect(() => {
-    publishClock(interpolateTime(state))
-  }, [state])
+    if (direct) return
+    let cancelled = false
+    const sample = async () => {
+      const sentAt = Date.now()
+      try {
+        const now = await fetchPresenceServerTime()
+        if (!cancelled) recordServerTimeSample(sentAt, Date.now(), now)
+      } catch {
+        /* keep the previous estimate */
+      }
+    }
+    void (async () => {
+      for (let i = 0; i < 4 && !cancelled; i++) {
+        await sample()
+        await new Promise((r) => setTimeout(r, 250))
+      }
+    })()
+    const id = window.setInterval(() => void sample(), CLOCK_RESAMPLE_MS)
+    return () => {
+      cancelled = true
+      window.clearInterval(id)
+    }
+  }, [direct])
 
   const refreshDevices = useCallback(async () => {
     if (direct) return
@@ -396,18 +458,16 @@ export function RemoteNowPlaying() {
   }, [refreshDevices, direct])
 
   useEffect(() => {
-    if (!deviceId || direct) {
-      setState(null)
-      return
-    }
+    applyState(null)
+    if (!deviceId || direct) return
     const stop = openPresenceSse('stream', deviceId, {
-      onState: (next) => setState(next),
+      onState: applyState,
       onError: () => {
         void refreshDevices()
       },
     })
     return stop
-  }, [deviceId, refreshDevices, direct])
+  }, [deviceId, refreshDevices, direct, applyState])
 
   const song: Song | null = state?.song
     ? presenceSongToSong(state.song)
@@ -492,13 +552,24 @@ export function RemoteNowPlaying() {
     [deviceId],
   )
 
-  const seekToLine = useCallback(
-    (line: LyricLine) => {
-      if (line.start == null) return
-      void cmd('seek', line.start)
-      publishClock(line.start)
+  const seekTo = useCallback(
+    (t: number) => {
+      void cmd('seek', t)
+      const s = stateRef.current
+      if (s) {
+        stateRef.current = { ...s, currentTime: t, updatedAt: serverNow() }
+        slewRef.current = { residual: 0, at: 0 }
+      }
+      publishClock(t)
     },
     [cmd],
+  )
+
+  const seekToLine = useCallback(
+    (line: LyricLine) => {
+      if (line.start != null) seekTo(line.start)
+    },
+    [seekTo],
   )
 
   const releaseFollow = useCallback(() => setFollowLyrics(false), [])
@@ -560,7 +631,7 @@ export function RemoteNowPlaying() {
         if (!s?.song) return
         e.preventDefault()
         const delta = e.key === 'ArrowLeft' ? -10 : 10
-        void cmd('seek', Math.max(0, interpolateTime(s) + delta))
+        seekTo(Math.max(0, displayTime() + delta))
       } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
         if (!s) return
         e.preventDefault()
@@ -570,7 +641,7 @@ export function RemoteNowPlaying() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [wide, cmd])
+  }, [wide, cmd, seekTo, displayTime])
 
   const toggleTranslate = useCallback(async () => {
     if (!song || !lines.length) return
@@ -851,7 +922,7 @@ export function RemoteNowPlaying() {
             {stars}
           </div>
           <div className="remote-desk-dock">
-            <RemoteProgress duration={duration} onSeek={(t) => void cmd('seek', t)} />
+            <RemoteProgress duration={duration} onSeek={seekTo} />
             {transport}
             {volumeRow}
           </div>
@@ -1010,7 +1081,7 @@ export function RemoteNowPlaying() {
             <footer className="np-stage-dock">
               <RemoteProgress
                 duration={duration}
-                onSeek={(t) => void cmd('seek', t)}
+                onSeek={seekTo}
               />
 
               {transport}
