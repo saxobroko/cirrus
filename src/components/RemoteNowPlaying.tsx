@@ -56,12 +56,14 @@ import {
   IconPlay,
   IconRepeat,
   IconShuffle,
+  IconSidebar,
   IconSkipBack,
   IconSkipForward,
   IconSpeaker,
   IconTranslate,
   IconVolume,
   IconVolumeMute,
+  IconX,
 } from './Icons'
 import { useMediaQuery } from '../lib/use-media-query'
 
@@ -330,6 +332,9 @@ function interpolateTime(state: PresencePlaybackState | null): number {
   return Math.min(max, Math.max(0, base + Math.max(0, drift)))
 }
 
+const DEVICES_HIDDEN_KEY = 'cirrus.remote.devicesHidden'
+const LYRICS_HIDDEN_KEY = 'cirrus.remote.lyricsHidden'
+
 export function RemoteNowPlaying() {
   const server = useConfigStore((s) => s.server)
   const ensureLyrics = useEnrichmentStore((s) => s.ensureLyrics)
@@ -352,6 +357,24 @@ export function RemoteNowPlaying() {
       ? 'Remote now playing needs a Cirrus account (not direct Navidrome mode).'
       : null,
   )
+  const [devicesHidden, setDevicesHidden] = useState(
+    () => localStorage.getItem(DEVICES_HIDDEN_KEY) === '1',
+  )
+  const toggleDevices = useCallback(() => {
+    setDevicesHidden((v) => {
+      localStorage.setItem(DEVICES_HIDDEN_KEY, v ? '0' : '1')
+      return !v
+    })
+  }, [])
+  const [lyricsHidden, setLyricsHidden] = useState(
+    () => localStorage.getItem(LYRICS_HIDDEN_KEY) === '1',
+  )
+  const toggleLyricsPanel = useCallback(() => {
+    setLyricsHidden((v) => {
+      localStorage.setItem(LYRICS_HIDDEN_KEY, v ? '0' : '1')
+      return !v
+    })
+  }, [])
   const [lyricsFocus, setLyricsFocus] = useState(false)
   const [followLyrics, setFollowLyrics] = useState(lyricsFollowPref === 'auto')
   const [lines, setLines] = useState<LyricLine[]>([])
@@ -624,7 +647,13 @@ export function RemoteNowPlaying() {
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return
       if (e.metaKey || e.ctrlKey || e.altKey) return
       const s = stateRef.current
-      if (e.code === 'Space') {
+      if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault()
+        toggleDevices()
+      } else if (e.key === 'l' || e.key === 'L') {
+        e.preventDefault()
+        toggleLyricsPanel()
+      } else if (e.code === 'Space') {
         e.preventDefault()
         void cmd('toggle')
       } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
@@ -641,7 +670,7 @@ export function RemoteNowPlaying() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [wide, cmd, seekTo, displayTime])
+  }, [wide, cmd, seekTo, displayTime, toggleDevices, toggleLyricsPanel])
 
   const toggleTranslate = useCallback(async () => {
     if (!song || !lines.length) return
@@ -840,7 +869,13 @@ export function RemoteNowPlaying() {
   if (wide) {
     const upNext = state?.queuePreview ?? []
     return (
-      <div className="remote-desk" role="main" aria-label="Remote now playing">
+      <div
+        className={`remote-desk ${devicesHidden ? 'remote-desk--no-devices' : ''} ${
+          lyricsHidden ? 'remote-desk--no-lyrics' : ''
+        }`}
+        role="main"
+        aria-label="Remote now playing"
+      >
         <div className="remote-desk-bg" aria-hidden>
           {song && (
             <CoverArt
@@ -853,44 +888,67 @@ export function RemoteNowPlaying() {
           )}
         </div>
 
-        <aside className="remote-desk-devices">
-          <a href="/" className="remote-desk-back">
-            <IconChevronLeft size={18} /> Library
-          </a>
-          <h2 className="remote-desk-heading">Devices</h2>
-          <div className="remote-desk-device-list">
-            {devices.map((d) => {
-              const on = d.deviceId === deviceId
-              const devSong = d.state?.song
-              return (
-                <button
-                  key={d.deviceId}
-                  type="button"
-                  className={`remote-desk-device ${on ? 'is-on' : ''}`}
-                  onClick={() => setDeviceId(d.deviceId)}
-                >
-                  <span className="remote-desk-device-icon" aria-hidden>
-                    <PlatformIcon platform={d.platform} />
-                  </span>
-                  <span className="remote-desk-device-text">
-                    <strong>{d.name}</strong>
-                    <small>
-                      {devSong
-                        ? `${d.state?.isPlaying ? 'Playing' : 'Paused'} · ${devSong.title}`
-                        : `${platformLabel(d)} · idle`}
-                    </small>
-                  </span>
-                  {d.state?.isPlaying && <span className="remote-desk-live" aria-label="Playing" />}
-                </button>
-              )
-            })}
-          </div>
-          <p className="remote-desk-keys">
-            <kbd>Space</kbd> play/pause · <kbd>←</kbd>
-            <kbd>→</kbd> seek · <kbd>↑</kbd>
-            <kbd>↓</kbd> volume
-          </p>
-        </aside>
+        {devicesHidden ? (
+          <button
+            type="button"
+            className="remote-desk-reveal"
+            onClick={toggleDevices}
+            title="Show devices (F)"
+            aria-label="Show devices"
+          >
+            <IconSidebar size={18} />
+          </button>
+        ) : (
+          <aside className="remote-desk-devices">
+            <div className="remote-desk-devices-top">
+              <a href="/" className="remote-desk-back">
+                <IconChevronLeft size={18} /> Library
+              </a>
+              <button
+                type="button"
+                className="remote-desk-collapse"
+                onClick={toggleDevices}
+                title="Hide devices (F)"
+                aria-label="Hide devices"
+              >
+                <IconSidebar size={18} />
+              </button>
+            </div>
+            <h2 className="remote-desk-heading">Devices</h2>
+            <div className="remote-desk-device-list">
+              {devices.map((d) => {
+                const on = d.deviceId === deviceId
+                const devSong = d.state?.song
+                return (
+                  <button
+                    key={d.deviceId}
+                    type="button"
+                    className={`remote-desk-device ${on ? 'is-on' : ''}`}
+                    onClick={() => setDeviceId(d.deviceId)}
+                  >
+                    <span className="remote-desk-device-icon" aria-hidden>
+                      <PlatformIcon platform={d.platform} />
+                    </span>
+                    <span className="remote-desk-device-text">
+                      <strong>{d.name}</strong>
+                      <small>
+                        {devSong
+                          ? `${d.state?.isPlaying ? 'Playing' : 'Paused'} · ${devSong.title}`
+                          : `${platformLabel(d)} · idle`}
+                      </small>
+                    </span>
+                    {d.state?.isPlaying && <span className="remote-desk-live" aria-label="Playing" />}
+                  </button>
+                )
+              })}
+            </div>
+            <p className="remote-desk-keys">
+              <kbd>Space</kbd> play/pause · <kbd>←</kbd>
+              <kbd>→</kbd> seek · <kbd>↑</kbd>
+              <kbd>↓</kbd> volume · <kbd>F</kbd> devices · <kbd>L</kbd> lyrics
+            </p>
+          </aside>
+        )}
 
         <main className="remote-desk-player">
           <div className="remote-desk-cover">
@@ -950,13 +1008,36 @@ export function RemoteNowPlaying() {
           )}
         </main>
 
-        <section className="remote-desk-lyrics" aria-label="Lyrics">
-          <header>
-            <h2 className="remote-desk-heading">Lyrics</h2>
-            {lyricsTools}
-          </header>
-          <div className="remote-desk-lyrics-body">{lyricsBody}</div>
-        </section>
+        {lyricsHidden ? (
+          <button
+            type="button"
+            className="remote-desk-reveal remote-desk-reveal--lyrics"
+            onClick={toggleLyricsPanel}
+            title="Show lyrics (L)"
+            aria-label="Show lyrics"
+          >
+            <IconLyrics size={18} />
+          </button>
+        ) : (
+          <section className="remote-desk-lyrics" aria-label="Lyrics">
+            <header>
+              <h2 className="remote-desk-heading">Lyrics</h2>
+              <div className="remote-desk-lyrics-actions">
+                {lyricsTools}
+                <button
+                  type="button"
+                  className="remote-desk-collapse"
+                  onClick={toggleLyricsPanel}
+                  title="Hide lyrics (L)"
+                  aria-label="Hide lyrics"
+                >
+                  <IconX size={16} />
+                </button>
+              </div>
+            </header>
+            <div className="remote-desk-lyrics-body">{lyricsBody}</div>
+          </section>
+        )}
 
         {status}
       </div>

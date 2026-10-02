@@ -14,6 +14,7 @@ import {
   IconRadio,
   IconCirrusMark,
   IconDownload,
+  IconSpeaker,
 } from './Icons'
 import { offlineSupported } from '../lib/offline-media'
 import { cloudflareModeLabel } from '../lib/sw-bridge'
@@ -99,6 +100,12 @@ export function Sidebar() {
             <IconRadio size={18} />
             <span>{autoplay ? 'Autoplay on' : 'Autoplay'}</span>
           </button>
+        )}
+        {!direct && (
+          <a href="/remote" className="nav-item" title="Control playback on another device">
+            <IconSpeaker size={18} />
+            <span>Remote</span>
+          </a>
         )}
       </nav>
 
