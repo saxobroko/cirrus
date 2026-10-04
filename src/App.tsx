@@ -196,7 +196,7 @@ export default function App() {
     const stopReconnect = onReconnect(() => {
       const cfg = useConfigStore.getState().server
       if (!cfg) return
-      void useLikedStore.getState().hydrate(cfg)
+      void useLikedStore.getState().hydrate(cfg, { force: true })
       useLibraryStore.getState().refreshAfterReconnect(cfg)
       if (useAuthStore.getState().user) void usePrefsStore.getState().pullFromCloud()
     })

@@ -16,15 +16,21 @@ function sortNewestFirst(songs: Song[]): Song[] {
   })
 }
 
+/** Saved likes are trusted for this long before re-syncing (this device's own likes apply instantly) */
+const SYNC_FRESH_MS = 10 * 60_000
+
 interface LikedState {
   /** song id → true */
   ids: Record<string, true>
   songs: Song[]
   loading: boolean
   hydrated: boolean
+  /** Last successful sync with the server (persisted) */
+  syncedAt: number | null
 
   isLiked: (id: string) => boolean
-  hydrate: (config: ServerConfig) => Promise<void>
+  /** Sync from the server unless the saved list is recent enough (or `force`) */
+  hydrate: (config: ServerConfig, opts?: { force?: boolean }) => Promise<void>
   toggle: (config: ServerConfig, song: Song) => Promise<void>
   setFromSongs: (songs: Song[]) => void
 }
@@ -36,6 +42,7 @@ export const useLikedStore = create<LikedState>()(
       songs: [],
       loading: false,
       hydrated: false,
+      syncedAt: null,
 
       isLiked: (id) => Boolean(get().ids[id]),
 
@@ -46,14 +53,20 @@ export const useLikedStore = create<LikedState>()(
         set({ ids, songs: sorted, hydrated: true })
       },
 
-      hydrate: async (config) => {
+      hydrate: async (config, opts) => {
+        const { syncedAt, loading } = get()
+        if (loading) return
+        if (!opts?.force && syncedAt !== null && Date.now() - syncedAt < SYNC_FRESH_MS) {
+          set({ hydrated: true })
+          return
+        }
         set({ loading: true })
         try {
           const s = await getStarred2(config)
           const songs = sortNewestFirst(s.song ?? [])
           const ids: Record<string, true> = {}
           for (const song of songs) ids[song.id] = true
-          set({ ids, songs, loading: false, hydrated: true })
+          set({ ids, songs, loading: false, hydrated: true, syncedAt: Date.now() })
         } catch {
           set({ loading: false })
         }
@@ -110,7 +123,7 @@ export const useLikedStore = create<LikedState>()(
     }),
     {
       name: 'cirrus-liked',
-      partialize: (s) => ({ ids: s.ids, songs: s.songs }),
+      partialize: (s) => ({ ids: s.ids, songs: s.songs, syncedAt: s.syncedAt }),
       onRehydrateStorage: () => (state) => {
         if (state?.songs?.length) {
           state.songs = sortNewestFirst(state.songs)

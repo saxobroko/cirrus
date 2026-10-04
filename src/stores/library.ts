@@ -12,8 +12,12 @@ import {
   getRandomSongs,
   getStarred2,
   getTopSongs,
+  peekAlbum,
+  peekArtist,
+  peekPlaylist,
   search3,
 } from '../api/subsonic'
+import { idbGet, idbSet } from '../lib/idb'
 import {
   loadBecauseYouPlayed,
   loadDeepCuts,
@@ -80,6 +84,7 @@ interface LibraryState {
 
   genres: Genre[]
   genresLoading: boolean
+  genresSyncedAt: number | null
   genreAlbums: Album[]
   genreName: string | null
 
@@ -138,6 +143,91 @@ interface LibraryState {
   clearError: () => void
 }
 
+/** Home rails and the browse lists are reused from the last launch while this fresh */
+const HOME_FRESH_MS = 30 * 60_000
+const LIST_FRESH_MS = 6 * 60 * 60_000
+/** Song counts change whenever anything is added from a song menu */
+const PLAYLISTS_FRESH_MS = 10 * 60_000
+/** Re-opening the same album / artist within this window doesn't hit the server again */
+const DETAIL_FRESH_MS = 2 * 60_000
+
+const SNAPSHOT_KEYS = [
+  'recentAlbums',
+  'recentAlbumsSyncedAt',
+  'frequentAlbums',
+  'randomAlbums',
+  'quickPicks',
+  'becauseSongs',
+  'becauseReason',
+  'deepCutSongs',
+  'deepCutReason',
+  'rediscoverAlbums',
+  'rediscoverReason',
+  'albums',
+  'albumSort',
+  'albumsSyncedAt',
+  'artists',
+  'artistsSyncedAt',
+  'playlists',
+  'playlistsSyncedAt',
+  'genres',
+  'genresSyncedAt',
+  'libraryStats',
+] as const satisfies readonly (keyof LibraryState)[]
+
+type LibrarySnapshot = Partial<Pick<LibraryState, (typeof SNAPSHOT_KEYS)[number]>>
+
+const inflight = new Set<string>()
+const fetchedAt = new Map<string, number>()
+
+function isFresh(syncedAt: number | null, ttl: number): boolean {
+  return syncedAt !== null && Date.now() - syncedAt < ttl
+}
+
+function recentlyFetched(key: string): boolean {
+  return isFresh(fetchedAt.get(key) ?? null, DETAIL_FRESH_MS)
+}
+
+function markFetched(key: string) {
+  fetchedAt.set(key, Date.now())
+}
+
+function snapshotKey(config: ServerConfig): string {
+  return `library-snapshot|${config.url}|${config.username}`
+}
+
+let restoredKey: string | null = null
+let restoring: Promise<void> = Promise.resolve()
+
+/** Paint the last session's library from disk (once per server) before any fetch */
+function restoreSnapshot(config: ServerConfig): Promise<void> {
+  const key = snapshotKey(config)
+  if (restoredKey === key) return restoring
+  restoredKey = key
+  restoring = idbGet<LibrarySnapshot>('kv', key).then((snap) => {
+    if (snap && restoredKey === key) useLibraryStore.setState(snap)
+  })
+  return restoring
+}
+
+let saveTimer: ReturnType<typeof setTimeout> | null = null
+
+function saveSnapshot(config: ServerConfig) {
+  if (saveTimer) clearTimeout(saveTimer)
+  saveTimer = setTimeout(() => {
+    saveTimer = null
+    const st = useLibraryStore.getState()
+    const snap: Record<string, unknown> = {}
+    for (const k of SNAPSHOT_KEYS) snap[k] = st[k]
+    void idbSet('kv', snapshotKey(config), snap)
+  }, 1000)
+}
+
+/** Start reading the saved library early so Home can paint from it on first render */
+export function preloadLibrarySnapshot(config: ServerConfig): Promise<void> {
+  return restoreSnapshot(config)
+}
+
 export const useLibraryStore = create<LibraryState>((set, get) => ({
   view: 'home',
   viewParam: null,
@@ -160,6 +250,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   playlistsSyncedAt: null,
   genres: [],
   genresLoading: false,
+  genresSyncedAt: null,
   genreAlbums: [],
   genreName: null,
   starred: { album: [], artist: [], song: [] },
@@ -183,28 +274,19 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   navigate: (view, param = null) => set({ view, viewParam: param, error: null }),
 
   loadHome: async (config, opts) => {
-    const { recentAlbums, recentAlbumsLoading, frequentAlbums, quickPicks } = get()
-    if (recentAlbumsLoading) return
-    // Keep existing tiles visible — only fetch when empty or forced sync
-    if (!opts?.force && recentAlbums.length > 0 && frequentAlbums.length > 0) {
-      if (quickPicks.length > 0) {
-        // Soft-refresh taste-based picks without clearing the home rails
-        const history = useHistoryStore.getState().entries
-        const likedSongs = useLikedStore.getState().songs
-        const influence =
-          usePrefsStore.getState().historyInfluencesDiscover !== false
-        void loadQuickPicks(config, history, likedSongs, { influence })
-          .then((picks) => {
-            if (picks.length) set({ quickPicks: picks })
-          })
-          .catch(() => {})
-        return
-      }
+    await restoreSnapshot(config)
+    const { recentAlbums, recentAlbumsSyncedAt } = get()
+    const cached = recentAlbums.length > 0
+    if (!opts?.force && cached && (isFresh(recentAlbumsSyncedAt, HOME_FRESH_MS) || isOffline())) {
+      return
     }
+    if (inflight.has('home')) return
+    inflight.add('home')
 
+    // Cached rails stay on screen while a stale snapshot refreshes
     set({
-      recentAlbumsLoading: true,
-      homeExtrasLoading: true,
+      recentAlbumsLoading: !cached,
+      homeExtrasLoading: !cached,
       error: null,
     })
     try {
@@ -236,42 +318,54 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         ? loadRediscoverAlbums(history, recentIds)
         : null
 
+      // A failed side request comes back empty — keep the cached rail rather than blank it
+      const prev = get()
+      const keep = <T,>(next: T[], old: T[]) => (next.length || !cached ? next : old)
       set({
         recentAlbums: newest,
-        frequentAlbums: frequent,
-        randomAlbums: random,
-        quickPicks: picks,
-        becauseSongs: because?.items ?? [],
-        becauseReason: because?.reason ?? null,
-        deepCutSongs: deep?.items ?? [],
-        deepCutReason: deep?.reason ?? null,
+        frequentAlbums: keep(frequent, prev.frequentAlbums),
+        randomAlbums: keep(random, prev.randomAlbums),
+        quickPicks: keep(picks, prev.quickPicks),
+        becauseSongs: because?.items ?? (cached ? prev.becauseSongs : []),
+        becauseReason: because ? because.reason : cached ? prev.becauseReason : null,
+        deepCutSongs: deep?.items ?? (cached ? prev.deepCutSongs : []),
+        deepCutReason: deep ? deep.reason : cached ? prev.deepCutReason : null,
         rediscoverAlbums: rediscover?.items ?? [],
         rediscoverReason: rediscover?.reason ?? null,
         recentAlbumsLoading: false,
         homeExtrasLoading: false,
         recentAlbumsSyncedAt: Date.now(),
       })
+      saveSnapshot(config)
     } catch (e) {
       set({
         recentAlbumsLoading: false,
         homeExtrasLoading: false,
-        error: loadError(e),
+        error: cached ? null : loadError(e),
       })
+    } finally {
+      inflight.delete('home')
     }
   },
 
   loadAlbums: async (config, opts) => {
+    await restoreSnapshot(config)
     const sort = opts?.sort ?? get().albumSort
-    const { albums, albumsLoading, albumSort } = get()
-    if (albumsLoading) return
-    if (!opts?.force && albums.length > 0 && sort === albumSort && !opts?.sort) return
+    const { albums, albumSort, albumsSyncedAt } = get()
+    const cached = albums.length > 0 && sort === albumSort
+    if (!opts?.force && cached && (isFresh(albumsSyncedAt, LIST_FRESH_MS) || isOffline())) return
+    if (inflight.has('albums')) return
+    inflight.add('albums')
 
-    set({ albumsLoading: true, error: null, albumSort: sort })
+    set({ albumsLoading: !cached, error: null, albumSort: sort })
     try {
       const list = await getAlbumList2(config, sort as AlbumListType, 300)
       set({ albums: list, albumsLoading: false, albumsSyncedAt: Date.now() })
+      saveSnapshot(config)
     } catch (e) {
-      set({ albumsLoading: false, error: loadError(e) })
+      set({ albumsLoading: false, error: cached ? null : loadError(e) })
+    } finally {
+      inflight.delete('albums')
     }
   },
 
@@ -280,25 +374,36 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
 
   loadArtists: async (config, opts) => {
-    const { artists, artistsLoading } = get()
-    if (artistsLoading) return
-    if (!opts?.force && artists.length > 0) return
+    await restoreSnapshot(config)
+    const { artists, artistsSyncedAt } = get()
+    const cached = artists.length > 0
+    if (!opts?.force && cached && (isFresh(artistsSyncedAt, LIST_FRESH_MS) || isOffline())) return
+    if (inflight.has('artists')) return
+    inflight.add('artists')
 
-    set({ artistsLoading: true, error: null })
+    set({ artistsLoading: !cached, error: null })
     try {
       const list = await getArtists(config)
       set({ artists: list, artistsLoading: false, artistsSyncedAt: Date.now() })
+      saveSnapshot(config)
     } catch (e) {
-      set({ artistsLoading: false, error: loadError(e) })
+      set({ artistsLoading: false, error: cached ? null : loadError(e) })
+    } finally {
+      inflight.delete('artists')
     }
   },
 
   loadPlaylists: async (config, opts) => {
-    const { playlists, playlistsLoading } = get()
-    if (playlistsLoading) return
-    if (!opts?.force && playlists.length > 0) return
+    await restoreSnapshot(config)
+    const { playlists, playlistsSyncedAt } = get()
+    const cached = playlists.length > 0
+    if (!opts?.force && cached && (isFresh(playlistsSyncedAt, PLAYLISTS_FRESH_MS) || isOffline())) {
+      return
+    }
+    if (inflight.has('playlists')) return
+    inflight.add('playlists')
 
-    set({ playlistsLoading: true, error: null })
+    set({ playlistsLoading: !cached, error: null })
     try {
       const list = await getPlaylists(config)
       set({
@@ -306,8 +411,11 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         playlistsLoading: false,
         playlistsSyncedAt: Date.now(),
       })
+      saveSnapshot(config)
     } catch (e) {
-      set({ playlistsLoading: false, error: loadError(e) })
+      set({ playlistsLoading: false, error: cached ? null : loadError(e) })
+    } finally {
+      inflight.delete('playlists')
     }
   },
 
@@ -329,15 +437,28 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
 
   loadAlbum: async (config, id) => {
+    const current = get().detailAlbum?.id === id ? get().detailAlbum : null
     set({
-      detailLoading: true,
-      detailAlbum: null,
+      detailLoading: !current,
+      detailAlbum: current,
       error: null,
       view: 'album',
       viewParam: id,
     })
+    const stillHere = () => get().view === 'album' && get().viewParam === id
+    let shown = Boolean(current)
+    if (!shown) {
+      const hit = await peekAlbum(config, id)
+      if (hit && stillHere()) {
+        set({ detailAlbum: hit.value, detailLoading: false })
+        shown = true
+      }
+    }
+    if (shown && (recentlyFetched(`album:${id}`) || isOffline())) return
     try {
       const album = await getAlbum(config, id)
+      markFetched(`album:${id}`)
+      if (!stillHere()) return
       if (!album) {
         set({
           detailLoading: false,
@@ -348,6 +469,11 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       set({ detailAlbum: album, detailLoading: false, error: null })
       useDownloadsStore.getState().syncCollection(config, 'album', id, album.song ?? [])
     } catch (e) {
+      if (!stillHere()) return
+      if (shown) {
+        set({ detailLoading: false })
+        return
+      }
       const msg = loadError(e)
       set({
         detailLoading: false,
@@ -359,45 +485,75 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
 
   loadArtist: async (config, id) => {
+    const current = get().detailArtist?.id === id ? get().detailArtist : null
     set({
-      detailLoading: true,
-      detailArtist: null,
-      artistTopSongs: [],
+      detailLoading: !current,
+      detailArtist: current,
+      artistTopSongs: current ? get().artistTopSongs : [],
       error: null,
       view: 'artist',
       viewParam: id,
     })
+    const stillHere = () => get().view === 'artist' && get().viewParam === id
+    const loadTopSongs = (name: string) => {
+      void getTopSongs(config, name, 15)
+        .then((songs) => {
+          if (stillHere()) set({ artistTopSongs: songs })
+        })
+        .catch(() => {})
+    }
+    let shown = Boolean(current)
+    if (!shown) {
+      const hit = await peekArtist(config, id)
+      if (hit && stillHere()) {
+        set({ detailArtist: hit.value, detailLoading: false })
+        if (hit.value.name) loadTopSongs(hit.value.name)
+        shown = true
+      }
+    }
+    if (shown && (recentlyFetched(`artist:${id}`) || isOffline())) return
     try {
       const artist = await getArtist(config, id)
+      markFetched(`artist:${id}`)
+      if (!stillHere()) return
       set({ detailArtist: artist ?? null, detailLoading: false })
-      if (artist?.name) {
-        void getTopSongs(config, artist.name, 15)
-          .then((songs) => {
-            if (get().viewParam === id) set({ artistTopSongs: songs })
-          })
-          .catch(() => {})
-      }
+      if (artist?.name && !shown) loadTopSongs(artist.name)
     } catch (e) {
-      set({ detailLoading: false, error: loadError(e) })
+      if (!stillHere()) return
+      set({ detailLoading: false, error: shown ? null : loadError(e) })
     }
   },
 
   loadPlaylist: async (config, id) => {
+    const current = get().detailPlaylist?.id === id ? get().detailPlaylist : null
     set({
-      detailLoading: true,
-      detailPlaylist: null,
+      detailLoading: !current,
+      detailPlaylist: current,
       error: null,
       view: 'playlist',
       viewParam: id,
     })
+    const stillHere = () => get().view === 'playlist' && get().viewParam === id
+    let shown = Boolean(current)
+    if (!shown) {
+      const hit = await peekPlaylist(config, id)
+      if (hit && stillHere()) {
+        set({ detailPlaylist: hit.value, detailLoading: false })
+        shown = true
+      }
+    }
+    // Playlists are edited in-app and reloaded right after, so always revalidate
+    if (shown && isOffline()) return
     try {
       const playlist = await getPlaylist(config, id)
+      if (!stillHere()) return
       set({ detailPlaylist: playlist ?? null, detailLoading: false })
       if (playlist) {
         useDownloadsStore.getState().syncCollection(config, 'playlist', id, playlist.entry ?? [])
       }
     } catch (e) {
-      set({ detailLoading: false, error: loadError(e) })
+      if (!stillHere()) return
+      set({ detailLoading: false, error: shown ? null : loadError(e) })
     }
   },
 
@@ -461,15 +617,22 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
 
   loadGenres: async (config, opts) => {
-    const { genres, genresLoading } = get()
-    if (genresLoading) return
-    if (!opts?.force && genres.length > 0) return
-    set({ genresLoading: true, error: null })
+    await restoreSnapshot(config)
+    const { genres, genresSyncedAt } = get()
+    const cached = genres.length > 0
+    if (!opts?.force && cached && (isFresh(genresSyncedAt, LIST_FRESH_MS) || isOffline())) return
+    if (inflight.has('genres')) return
+    inflight.add('genres')
+
+    set({ genresLoading: !cached, error: null })
     try {
       const list = await getGenres(config)
-      set({ genres: list, genresLoading: false })
+      set({ genres: list, genresLoading: false, genresSyncedAt: Date.now() })
+      saveSnapshot(config)
     } catch (e) {
-      set({ genresLoading: false, error: loadError(e) })
+      set({ genresLoading: false, error: cached ? null : loadError(e) })
+    } finally {
+      inflight.delete('genres')
     }
   },
 
@@ -530,6 +693,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
           genres: st.genres.length,
         },
       })
+      saveSnapshot(config)
     }, 3500)
   },
 

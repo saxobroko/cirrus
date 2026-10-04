@@ -277,6 +277,31 @@ function offlineCacheKey(
   return `${config.url}|${config.username}|${endpoint}?${query}`
 }
 
+/** Entries written before timestamps were added are bare bodies (`at` = 0) */
+interface CachedEntry<T> {
+  cachedAt: number
+  body: T
+}
+
+function unwrapCached<T>(raw: unknown): { body: T; at: number } | undefined {
+  if (raw === undefined) return undefined
+  if (raw && typeof raw === 'object' && 'cachedAt' in raw && 'body' in raw) {
+    const entry = raw as CachedEntry<T>
+    return { body: entry.body, at: entry.cachedAt }
+  }
+  return { body: raw as T, at: 0 }
+}
+
+/** Last stored response for a read-only call, without touching the network */
+async function peekCached<T>(
+  config: ServerConfig,
+  endpoint: string,
+  params: Record<string, string | number | boolean | undefined> = {},
+): Promise<{ body: T; at: number } | undefined> {
+  if (!OFFLINE_CACHEABLE.has(endpoint)) return undefined
+  return unwrapCached<T>(await idbGet('api', offlineCacheKey(config, endpoint, params)))
+}
+
 export async function subsonicFetch<T>(
   config: ServerConfig,
   endpoint: string,
@@ -286,7 +311,7 @@ export async function subsonicFetch<T>(
     ? offlineCacheKey(config, endpoint, params)
     : null
   const fromCache = async () =>
-    cacheKey ? idbGet<T>('api', cacheKey) : undefined
+    cacheKey ? unwrapCached<T>(await idbGet('api', cacheKey))?.body : undefined
 
   // ping is how the reconnect loop finds out we're back
   if (isOffline() && endpoint !== 'ping.view') {
@@ -334,7 +359,9 @@ export async function subsonicFetch<T>(
   }
 
   const body = await readSubsonicJson<T>(res)
-  if (cacheKey) void idbSet('api', cacheKey, body)
+  if (cacheKey) {
+    void idbSet('api', cacheKey, { cachedAt: Date.now(), body } satisfies CachedEntry<T>)
+  }
   return body
 }
 
@@ -405,11 +432,25 @@ export async function getAlbum(config: ServerConfig, id: string) {
   return body.album
 }
 
+export async function peekAlbum(config: ServerConfig, id: string) {
+  const hit = await peekCached<{ album?: Album }>(config, 'getAlbum.view', { id })
+  return hit?.body.album ? { value: hit.body.album, at: hit.at } : undefined
+}
+
 export async function getArtist(config: ServerConfig, id: string) {
   const body = await subsonicFetch<{
     artist?: Artist & { album?: Album[] }
   }>(config, 'getArtist.view', { id })
   return body.artist
+}
+
+export async function peekArtist(config: ServerConfig, id: string) {
+  const hit = await peekCached<{ artist?: Artist & { album?: Album[] } }>(
+    config,
+    'getArtist.view',
+    { id },
+  )
+  return hit?.body.artist ? { value: hit.body.artist, at: hit.at } : undefined
 }
 
 export async function getArtists(config: ServerConfig) {
@@ -450,6 +491,11 @@ export async function getPlaylist(config: ServerConfig, id: string) {
     id,
   })
   return body.playlist
+}
+
+export async function peekPlaylist(config: ServerConfig, id: string) {
+  const hit = await peekCached<{ playlist?: Playlist }>(config, 'getPlaylist.view', { id })
+  return hit?.body.playlist ? { value: hit.body.playlist, at: hit.at } : undefined
 }
 
 /** Create a playlist. Optionally seed with song IDs. */

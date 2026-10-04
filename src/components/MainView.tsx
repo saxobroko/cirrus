@@ -271,7 +271,8 @@ export function MainView() {
     if (view === 'playlists') void loadPlaylists(server)
     if (view === 'genres') void loadGenres(server)
     if (view === 'stars') {
-      void loadStarred(server)
+      // Liked store already holds getStarred2's songs; only fetch when it has none
+      if (!useLikedStore.getState().songs.length) void loadStarred(server)
       void hydrateLiked(server)
     }
   }, [
@@ -1162,10 +1163,18 @@ export function MainView() {
             Heart any track in your library to add it here. Likes sync with Navidrome
             stars on your server.
           </p>
-          {(detailLoading || likedLoading) && <div className="loading">Loading…</div>}
-          {!detailLoading && !likedLoading && (
+          {likedSongs.length > 0 ? (
             <SongTable
-              songs={likedSongs.length ? likedSongs : starred.song}
+              songs={likedSongs}
+              showAlbum
+              numberByPosition
+              numberOldestAtBottom
+            />
+          ) : detailLoading || likedLoading ? (
+            <div className="loading">Loading…</div>
+          ) : (
+            <SongTable
+              songs={starred.song}
               showAlbum
               numberByPosition
               numberOldestAtBottom
@@ -2369,7 +2378,7 @@ export function MainView() {
           onClose={() => setShowCreatePlaylist(false)}
           onSaved={(pl) => {
             setShowCreatePlaylist(false)
-            void loadPlaylists(server)
+            void loadPlaylists(server, { force: true })
             void loadPlaylist(server, pl.id)
           }}
         />
@@ -2384,7 +2393,7 @@ export function MainView() {
           onSaved={() => {
             setAddSongs(null)
             void loadPlaylist(server, detailPlaylist.id)
-            void loadPlaylists(server)
+            void loadPlaylists(server, { force: true })
           }}
         />
       )}

@@ -6,8 +6,10 @@ import {
   loadLocalServer,
   useConfigStore,
 } from '../stores/config'
+import { preloadLibrarySnapshot } from '../stores/library'
 import { needsApiBaseSetup } from './api-base'
 import { isDirectMode } from './connection-mode'
+import { initCoverCache } from './cover-cache'
 
 /**
  * Returning launch: open straight into the last session (account + music
@@ -28,6 +30,9 @@ function hydrateCachedSession(): boolean {
     useAuthStore.setState({ user, token, booting: false })
   }
   useConfigStore.setState({ server, connected: true, serverInfo: loadCachedServerInfo() })
+  // Disk reads for the last library + cover index, in parallel with React's first render
+  void preloadLibrarySnapshot(server)
+  void initCoverCache()
   return true
 }
 

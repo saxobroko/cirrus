@@ -51,19 +51,85 @@ export function initCoverCache(): Promise<void> {
         useCoverCacheStore.setState({ ready: true })
         return
       }
+      // The native listing queues behind other launch file work, so start from the
+      // index saved last session (only valid while the container path is unchanged)
+      const saved = loadIndex()
+      const fromIndex = saved?.coversDir === dirs.coversDir
+      if (saved && fromIndex) {
+        for (const f of saved.cached) cached.add(f)
+        for (const f of saved.pinned) pinned.add(f)
+        useCoverCacheStore.setState({ ready: true })
+      }
       try {
-        const { removed } = await OfflineMedia.trimCoverCache({ max: CACHE_MAX_FILES })
         const list = await OfflineMedia.listCovers()
-        const drop = new Set(removed)
-        for (const f of list.cached) if (!drop.has(f)) cached.add(f)
+        const onDisk = new Set([...list.cached, ...list.pinned])
+        if (saved && fromIndex) {
+          for (const f of saved.cached) if (!onDisk.has(f)) cached.delete(f)
+          for (const f of saved.pinned) if (!onDisk.has(f)) pinned.delete(f)
+        }
+        for (const f of list.cached) cached.add(f)
         for (const f of list.pinned) pinned.add(f)
+        saveIndex()
       } catch (err) {
         console.warn('[cirrus] cover cache init failed', err)
       }
       useCoverCacheStore.setState({ ready: true })
+      // Trimming re-scans and sorts the whole folder — keep it off the launch path
+      window.setTimeout(trimCache, TRIM_DELAY_MS)
     })()
   }
   return initPromise
+}
+
+const TRIM_DELAY_MS = 30_000
+
+function trimCache() {
+  void OfflineMedia.trimCoverCache({ max: CACHE_MAX_FILES })
+    .then(({ removed }) => {
+      for (const f of removed) cached.delete(f)
+      if (removed.length) saveIndex()
+    })
+    .catch(() => {})
+}
+
+/* ── Saved index ─────────────────────────────────────────────── */
+
+const INDEX_KEY = 'cirrus-cover-index'
+
+interface CoverIndex {
+  coversDir: string
+  cached: string[]
+  pinned: string[]
+}
+
+function loadIndex(): CoverIndex | null {
+  try {
+    const raw = localStorage.getItem(INDEX_KEY)
+    return raw ? (JSON.parse(raw) as CoverIndex) : null
+  } catch {
+    return null
+  }
+}
+
+let indexTimer: ReturnType<typeof setTimeout> | null = null
+
+function saveIndex() {
+  if (indexTimer) clearTimeout(indexTimer)
+  indexTimer = setTimeout(() => {
+    indexTimer = null
+    const dirs = offlineDirs()
+    if (!dirs) return
+    try {
+      const index: CoverIndex = {
+        coversDir: dirs.coversDir,
+        cached: [...cached],
+        pinned: [...pinned],
+      }
+      localStorage.setItem(INDEX_KEY, JSON.stringify(index))
+    } catch {
+      /* quota — the native listing still works, just later */
+    }
+  }, 2000)
 }
 
 function srcFor(file: string): string | null {
@@ -95,6 +161,20 @@ export function cachedCoverSrc(id: string | undefined, size: number): string | n
     }
   }
   return null
+}
+
+/** A cached file failed to load (iOS can purge Caches) — forget it so it's fetched again */
+export function forgetCachedCoverSrc(src: string): boolean {
+  const dirs = offlineDirs()
+  if (!dirs) return false
+  for (const f of cached) {
+    if (offlineFileSrc(dirs.coversDir, f) === src) {
+      cached.delete(f)
+      saveIndex()
+      return true
+    }
+  }
+  return false
 }
 
 /* ── Fetch queue ─────────────────────────────────────────────── */
@@ -147,6 +227,7 @@ export function ensureCoverCached(
         pinned: want,
       })
       ;(want ? pinned : cached).add(file)
+      saveIndex()
       return srcFor(file)
     } finally {
       release()
@@ -164,14 +245,17 @@ export async function unpinCovers(ids: string[]): Promise<void> {
   if (!files.length) return
   await OfflineMedia.removePinnedCovers({ files }).catch(() => {})
   for (const f of files) pinned.delete(f)
+  saveIndex()
 }
 
 export function forgetAllPinnedCovers() {
   pinned.clear()
+  saveIndex()
 }
 
 export async function clearCoverCache(): Promise<void> {
   if (!coverCacheEnabled()) return
   await OfflineMedia.clearCoverCache().catch(() => {})
   cached.clear()
+  saveIndex()
 }

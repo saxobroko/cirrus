@@ -7,6 +7,7 @@ import {
   cachedCoverSrc,
   coverCacheEnabled,
   ensureCoverCached,
+  forgetCachedCoverSrc,
   useCoverCacheStore,
 } from '../lib/cover-cache'
 import { useNetworkStore } from '../lib/network'
@@ -85,6 +86,8 @@ export function CoverArt({
   const nativeCache = coverCacheEnabled()
   const cacheReady = useCoverCacheStore((s) => s.ready)
   const offline = useNetworkStore((s) => s.offline)
+  // Bumped when a purged disk file is forgotten so diskSrc is recomputed
+  const [, setDiskRetry] = useState(0)
   const diskSrc =
     nativeCache && cacheReady && id ? cachedCoverSrc(id, requestSize) : null
   const [fetchedSrc, setFetchedSrc] = useState<string | null>(null)
@@ -202,7 +205,8 @@ export function CoverArt({
     rootRef.current = node
   }
 
-  if (!src || !visible) {
+  // On-disk covers are local reads — no need to wait for the viewport check
+  if (!src || (!visible && src !== diskSrc)) {
     return (
       <div
         ref={setRef as Ref<HTMLDivElement>}
@@ -228,6 +232,10 @@ export function CoverArt({
       height={size}
       draggable={false}
       onError={() => {
+        if (diskSrc && src === diskSrc && forgetCachedCoverSrc(diskSrc)) {
+          setDiskRetry((n) => n + 1)
+          return
+        }
         if (src === serverDisplay && !localFailed) {
           setLocalFailed(true)
         }
