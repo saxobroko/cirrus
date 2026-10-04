@@ -34,7 +34,7 @@ interface AuthState {
   logout: () => void
 }
 
-export const useAuthStore = create<AuthState>((set) => ({
+export const useAuthStore = create<AuthState>((set, get) => ({
   user: null,
   token: getToken(),
   booting: true,
@@ -100,7 +100,7 @@ export const useAuthStore = create<AuthState>((set) => ({
           ])
         : await me()
       saveCachedUser(user)
-      set({ user, token, booting: false })
+      set({ user: sameUser(get().user, user), token, booting: false })
       void usePrefsStore.getState().pullFromCloud()
     } catch (err) {
       // Cirrus host unreachable (offline, away from home) — stay signed in with
@@ -108,7 +108,7 @@ export const useAuthStore = create<AuthState>((set) => ({
       const cached = getToken() ? loadCachedUser() : null
       if (cached && isNetworkError(err)) {
         markServerUnreachable()
-        set({ user: cached, token: getToken(), booting: false })
+        set({ user: sameUser(get().user, cached), token: getToken(), booting: false })
         return
       }
       apiLogout()
@@ -138,9 +138,14 @@ export const useAuthStore = create<AuthState>((set) => ({
   },
 }))
 
+/** Keep the current object when unchanged so a background re-check doesn't re-run boot effects */
+function sameUser(prev: AccountUser | null, next: AccountUser): AccountUser {
+  return prev && JSON.stringify(prev) === JSON.stringify(next) ? prev : next
+}
+
 const CACHED_USER_KEY = 'cirrus-cached-user'
 
-function loadCachedUser(): AccountUser | null {
+export function loadCachedUser(): AccountUser | null {
   try {
     const raw = localStorage.getItem(CACHED_USER_KEY)
     return raw ? (JSON.parse(raw) as AccountUser) : null

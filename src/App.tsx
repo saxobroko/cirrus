@@ -44,6 +44,7 @@ import { startNowPlayingWidgetSync } from './lib/now-playing-widget'
 import { startCarPlayBridge } from './lib/carplay'
 import { initCoverCache } from './lib/cover-cache'
 import { useDownloadsStore } from './stores/downloads'
+import { warmStart } from './lib/warm-start'
 import './App.css'
 
 function ConnectedShell({
@@ -139,9 +140,13 @@ export default function App() {
   const loadFromAccount = useConfigStore((s) => s.loadFromAccount)
   const resetLocal = useConfigStore((s) => s.resetLocal)
 
-  const [booting, setBooting] = useState(true)
+  const [booting, setBooting] = useState(!warmStart)
   const [bootError, setBootError] = useState<string | null>(null)
-  const [showIntro, setShowIntro] = useState(true)
+  // Brand intro only when we actually have to wait (first launch, signed out, setup)
+  const [showIntro, setShowIntro] = useState(!warmStart)
+  // Cached session on screen — boot re-checks it in the background
+  const revalidateRef = useRef(warmStart)
+  const authCheckRef = useRef<Promise<unknown>>(Promise.resolve())
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
   const dismissIntro = useCallback(() => setShowIntro(false), [])
@@ -195,7 +200,7 @@ export default function App() {
       useLibraryStore.getState().refreshAfterReconnect(cfg)
       if (useAuthStore.getState().user) void usePrefsStore.getState().pullFromCloud()
     })
-    void probeHostLan().finally(() => bootstrapAuth())
+    authCheckRef.current = probeHostLan().finally(() => bootstrapAuth())
     return stopReconnect
   }, [bootstrapAuth])
 
@@ -251,17 +256,24 @@ export default function App() {
     if (authBooting) return
 
     if (!direct && !user) {
+      revalidateRef.current = false
       resetLocal()
       setBooting(false)
       return
     }
 
     let cancelled = false
+    const revalidate = revalidateRef.current
     ;(async () => {
-      setBooting(true)
+      if (!revalidate) setBooting(true)
       setBootError(null)
       try {
-        await loadFromAccount()
+        if (revalidate) {
+          // Same order as a cold boot: host LAN route + account first
+          await authCheckRef.current
+          if (cancelled) return
+        }
+        await loadFromAccount({ revalidate })
         const cfg = useConfigStore.getState().server
         if (cfg) {
           await syncServiceWorkerAuth(cfg)
@@ -291,7 +303,10 @@ export default function App() {
           }
         }
       } finally {
-        if (!cancelled) setBooting(false)
+        if (!cancelled) {
+          revalidateRef.current = false
+          setBooting(false)
+        }
       }
     })()
 
