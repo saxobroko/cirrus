@@ -6,6 +6,7 @@ import { useLibraryStore, type AlbumSortId } from '../stores/library'
 import { usePlayerStore } from '../stores/player'
 import { AlbumGrid } from './AlbumGrid'
 import { AlbumRail, SongRail } from './HorizontalRail'
+import { MoreByArtistRow } from './MoreByArtistRow'
 import { SongTable } from './SongTable'
 import { CoverArt } from './CoverArt'
 import { ExplicitBadge } from './ExplicitBadge'
@@ -19,6 +20,7 @@ import { analyzeLibraryHealth } from '../lib/library-health'
 import {
   DEFAULT_HOME_SECTIONS,
   HOME_SECTION_LABELS,
+  lyricsProvidersSummary,
   type HomeSectionConfig,
   type HomeSectionId,
 } from '../stores/prefs'
@@ -55,6 +57,7 @@ import {
 } from '../api/account'
 import { clearLyricsSessionCache } from '../lib/lyrics'
 import { clearTranslationCache } from '../api/translate-lyrics'
+import { LyricsProvidersSheet } from './LyricsProvidersSheet'
 import { AdminPanel } from './AdminPanel'
 import {
   CollectionDownloadButton,
@@ -65,6 +68,7 @@ import {
 import { offlineSupported } from '../lib/offline-media'
 import { LIKED_KEY } from '../stores/downloads'
 import { ImportNavidrome } from './ImportNavidrome'
+import type { ReplayGainMode } from '../lib/replay-gain'
 import {
   IconPlay,
   IconSearch,
@@ -107,6 +111,12 @@ const ALBUM_SORTS: { id: AlbumSortId; label: string }[] = [
 ]
 
 const SLEEP_OPTIONS: SleepMinutes[] = [0, 5, 15, 30, 45, 60, 90]
+
+const REPLAY_GAIN_DB_STEPS = Array.from({ length: 31 }, (_, i) => 15 - i)
+
+function formatDb(db: number): string {
+  return `${db > 0 ? '+' : ''}${db} dB`
+}
 
 export function MainView() {
   const server = useConfigStore((s) => s.server)
@@ -217,6 +227,7 @@ export function MainView() {
   const [accountErr, setAccountErr] = useState<string | null>(null)
   const [accountBusy, setAccountBusy] = useState(false)
   const [customizeHome, setCustomizeHome] = useState(false)
+  const [lyricsProvidersOpen, setLyricsProvidersOpen] = useState(false)
   const [albumFavOnly, setAlbumFavOnly] = useState(false)
   const [albumMissingArt, setAlbumMissingArt] = useState(false)
   const [albumYearSort, setAlbumYearSort] = useState(false)
@@ -1488,6 +1499,7 @@ export function MainView() {
                 showAlbum={false}
                 emptyMessage="This album has no playable tracks."
               />
+              <MoreByArtistRow album={detailAlbum} />
             </>
           )}
         </section>
@@ -2173,7 +2185,7 @@ export function MainView() {
               <div className="prefs-label">
                 <strong>LRCLIB server</strong>
                 <span>
-                  Optional self-hosted URL — tried first, then public lrclib.net
+                  Optional self-hosted URL for the Self-hosted LRCLIB provider
                 </span>
               </div>
               <input
@@ -2194,6 +2206,22 @@ export function MainView() {
                 }}
               />
             </div>
+
+            <button
+              type="button"
+              className="prefs-row lyrics-providers-row"
+              onClick={() => setLyricsProvidersOpen(true)}
+            >
+              <div className="prefs-label">
+                <strong>Lyrics providers</strong>
+                <span>{lyricsProvidersSummary(prefs.lyricsProviders)}</span>
+              </div>
+              <IconChevronLeft size={16} style={{ transform: 'rotate(180deg)' }} />
+            </button>
+            <LyricsProvidersSheet
+              open={lyricsProvidersOpen}
+              onClose={() => setLyricsProvidersOpen(false)}
+            />
 
             <h3 className="subhead" style={{ marginTop: '1.25rem' }}>
               Listening privacy
@@ -2269,6 +2297,68 @@ export function MainView() {
                 onChange={(e) => prefs.setSoftCrossfade(e.target.checked)}
               />
             </label>
+
+            <div className="prefs-row">
+              <div className="prefs-label">
+                <strong>ReplayGain</strong>
+                <span>
+                  Even out loudness using ReplayGain tags. Auto uses album gain when an
+                  album plays in order, track gain otherwise
+                </span>
+              </div>
+              <select
+                className="prefs-select"
+                value={prefs.replayGainMode}
+                onChange={(e) =>
+                  prefs.setReplayGainMode(e.target.value as ReplayGainMode)
+                }
+              >
+                <option value="off">Off</option>
+                <option value="auto">Auto</option>
+                <option value="track">Track</option>
+                <option value="album">Album</option>
+              </select>
+            </div>
+
+            {prefs.replayGainMode !== 'off' && (
+              <>
+                <div className="prefs-row">
+                  <div className="prefs-label">
+                    <strong>Pre-amp</strong>
+                    <span>Added to the tag gain; peaks still prevent clipping</span>
+                  </div>
+                  <select
+                    className="prefs-select"
+                    value={prefs.replayGainPreamp}
+                    onChange={(e) => prefs.setReplayGainPreamp(Number(e.target.value))}
+                  >
+                    {REPLAY_GAIN_DB_STEPS.map((db) => (
+                      <option key={db} value={db}>
+                        {formatDb(db)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="prefs-row">
+                  <div className="prefs-label">
+                    <strong>Untagged tracks</strong>
+                    <span>Gain for songs without ReplayGain info</span>
+                  </div>
+                  <select
+                    className="prefs-select"
+                    value={prefs.replayGainFallback}
+                    onChange={(e) => prefs.setReplayGainFallback(Number(e.target.value))}
+                  >
+                    {REPLAY_GAIN_DB_STEPS.map((db) => (
+                      <option key={db} value={db}>
+                        {formatDb(db)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            )}
 
             <div className="prefs-row">
               <div className="prefs-label">

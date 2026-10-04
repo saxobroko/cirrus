@@ -31,6 +31,7 @@ import { isExplicit } from '../lib/explicit'
 import { formatTime } from '../lib/format'
 import { prefetchLyrics } from '../lib/lyrics'
 import { audioEngine } from '../lib/audio-engine'
+import { replayGainLinear } from '../lib/replay-gain'
 import {
   applyCoverPalette,
   coverBlobToDataUrl,
@@ -267,6 +268,16 @@ export function PlayerBar() {
 
   const song = queue[queueIndex] ?? null
   const songId = song?.id ?? null
+  const queueSource = usePlayerStore((s) => s.queueSource)
+  const replayGainMode = usePrefsStore((s) => s.replayGainMode)
+  const replayGainPreamp = usePrefsStore((s) => s.replayGainPreamp)
+  const replayGainFallback = usePrefsStore((s) => s.replayGainFallback)
+  const replayGain = replayGainLinear(
+    song,
+    { mode: replayGainMode, preampDb: replayGainPreamp, fallbackDb: replayGainFallback },
+    { queue, queueIndex, shuffle, queueSource },
+  )
+  const [webAudioActive, setWebAudioActive] = useState(() => audioEngine.isGraphActive())
   const enrichmentEnabled = useEnrichmentStore((s) => s.enabled)
   const autoplay = usePlayerStore((s) => s.autoplay)
   const autoplayFilling = usePlayerStore((s) => s.autoplayFilling)
@@ -317,9 +328,8 @@ export function PlayerBar() {
       prefetchLyrics({
         server,
         song: s,
-        fetchExternal: (sg) => useEnrichmentStore.getState().ensureLyrics(sg),
-        // Must include external LRCLIB after empty local-library lyrics stubs
-        maxAttempts: 3,
+        fetchExternal: (sg, sources) =>
+          useEnrichmentStore.getState().ensureLyrics(sg, sources),
         timeoutMs: 10_000,
       })
     }
@@ -846,15 +856,22 @@ export function PlayerBar() {
     initCastKeepalive()
   }, [])
 
+  useEffect(
+    () => audioEngine.onGraphChange(() => setWebAudioActive(audioEngine.isGraphActive())),
+    [],
+  )
+
   // Volume + iOS background-friendly attributes
   useEffect(() => {
     const audio = audioRef.current
     if (!audio) return
-    audio.volume = muted ? 0 : volume
+    const base = muted ? 0 : volume
+    audioEngine.setReplayGain(webAudioActive ? replayGain : 1)
+    audio.volume = webAudioActive ? base : Math.max(0, Math.min(1, base * replayGain))
     audio.setAttribute('playsinline', 'true')
     audio.setAttribute('webkit-playsinline', 'true')
     audio.setAttribute('x-webkit-airplay', 'allow')
-  }, [volume, muted])
+  }, [volume, muted, replayGain, webAudioActive])
 
   // Global keyboard bridge: arrow seek + queue toggle come from App shortcuts
   useEffect(() => {

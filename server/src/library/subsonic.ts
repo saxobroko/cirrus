@@ -168,6 +168,10 @@ function songXml(s: SongRow, starred?: string | null) {
     suffix: s.suffix || undefined,
     duration: s.duration || undefined,
     bitRate: s.bit_rate ?? undefined,
+    samplingRate: s.sample_rate ?? undefined,
+    bitDepth: s.bit_depth ?? undefined,
+    channelCount: s.channels ?? undefined,
+    replayGain: replayGainXml(s),
     path: s.path,
     coverArt: s.cover_art_id || s.album_id || s.id,
     playCount: s.play_count,
@@ -176,6 +180,23 @@ function songXml(s: SongRow, starred?: string | null) {
     type: 'music',
     isDir: false,
     starred: starred || undefined,
+  }
+}
+
+function replayGainXml(s: SongRow) {
+  if (
+    s.rg_track_gain == null &&
+    s.rg_album_gain == null &&
+    s.rg_track_peak == null &&
+    s.rg_album_peak == null
+  ) {
+    return undefined
+  }
+  return {
+    trackGain: s.rg_track_gain ?? undefined,
+    albumGain: s.rg_album_gain ?? undefined,
+    trackPeak: s.rg_track_peak ?? undefined,
+    albumPeak: s.rg_album_peak ?? undefined,
   }
 }
 

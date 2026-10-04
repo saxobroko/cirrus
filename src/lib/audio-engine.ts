@@ -44,6 +44,9 @@ class WebAudioEngine {
   private filters: BiquadFilterNode[] = []
   private analyser: AnalyserNode | null = null
   private gainNode: GainNode | null = null
+  private replayGainNode: GainNode | null = null
+  private replayGain = 1
+  private graphListeners = new Set<() => void>()
   private enabled = true
   private boundElement: HTMLAudioElement | null = null
   /** Pending element waiting for a running AudioContext before graph attach */
@@ -162,6 +165,8 @@ class WebAudioEngine {
         this.analyser.smoothingTimeConstant = 0.8
 
         this.gainNode = ctx.createGain()
+        this.replayGainNode = ctx.createGain()
+        this.replayGainNode.gain.value = this.replayGain
 
         this.filters = EQ_FREQUENCIES.map((freq, idx) => {
           const filter = ctx.createBiquadFilter()
@@ -178,16 +183,18 @@ class WebAudioEngine {
           return filter
         })
 
-        // source -> filters -> gain -> analyser -> destination
+        // source -> filters -> replayGain -> gain -> analyser -> destination
         let node: AudioNode = this.source
         for (const filter of this.filters) {
           node.connect(filter)
           node = filter
         }
-        node.connect(this.gainNode)
+        node.connect(this.replayGainNode)
+        this.replayGainNode.connect(this.gainNode)
         this.gainNode.connect(this.analyser)
         this.analyser.connect(ctx.destination)
         this.applyBypassState()
+        this.graphListeners.forEach((cb) => cb())
       }
     } catch (err) {
       console.warn('[audio-engine] Web Audio API init warning:', err)
@@ -245,6 +252,27 @@ class WebAudioEngine {
 
   public getFrequencyBinCount(): number {
     return this.analyser ? this.analyser.frequencyBinCount : 32
+  }
+
+  /** True when the bound element plays through the Web Audio graph */
+  public isGraphActive(): boolean {
+    return Boolean(this.source && this.replayGainNode)
+  }
+
+  public onGraphChange(cb: () => void): () => void {
+    this.graphListeners.add(cb)
+    return () => {
+      this.graphListeners.delete(cb)
+    }
+  }
+
+  /** Linear ReplayGain multiplier (may exceed 1; caller limits by peak) */
+  public setReplayGain(linear: number) {
+    const v = Number.isFinite(linear) ? Math.max(0, Math.min(16, linear)) : 1
+    this.replayGain = v
+    if (this.replayGainNode && this.ctx) {
+      this.replayGainNode.gain.setTargetAtTime(v, this.ctx.currentTime, 0.05)
+    }
   }
 
   /** Set output gain / volume multiplier for fade-out effects */

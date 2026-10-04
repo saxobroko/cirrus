@@ -1,21 +1,33 @@
 /**
  * Background lyrics lookup — never blocks the audio main path.
  *
- * Strategy:
+ * Strategy: walk the user's ordered provider list (prefs.lyricsProviders).
+ * Default order:
  * 1. Server structured lyrics (OpenSubsonic)
- * 2. Server plain lyrics
- * 3. External LRCLIB via enrichment store
+ * 2. Self-hosted LRCLIB via enrichment store (when configured)
+ * 3. Public LRCLIB via enrichment store
+ * 4. Server plain lyrics
  *
- * Bounded by maxAttempts (default 3 — one per source) and overall timeout (~10s).
- * Empty server stubs (e.g. Cirrus local library) still count as attempts, so
- * maxAttempts must be >= number of sources or external lookup never runs.
- * Failures are cached so we don't thrash the network on every open.
+ * With lyricsPreferSynced, the first synced result wins and plain results are
+ * held as fallback; otherwise the first provider with any lyrics wins.
+ * Bounded by maxAttempts (default: one per enabled provider) and overall
+ * timeout (~10s). Empty server stubs (e.g. Cirrus local library) still count
+ * as attempts. Failures are cached so we don't thrash the network on every open.
  */
 
 import type { Song, ServerConfig } from '../api/types'
 import { getLyrics, getLyricsBySongId } from '../api/subsonic'
 import { resolveSearchIdentity } from './metadata'
-import type { EnrichedLyrics } from '../api/enrichment'
+import {
+  hasSelfHostedLrclib,
+  type EnrichedLyrics,
+  type LrclibSource,
+} from '../api/enrichment'
+import {
+  normalizeLyricsProviders,
+  usePrefsStore,
+  type LyricsProviderConfig,
+} from '../stores/prefs'
 import { attachWordTimings, type LyricWord } from './lyric-words'
 
 export interface LyricLine {
@@ -201,13 +213,14 @@ function mapStructuredLines(entry: StructuredEntry): LyricLine[] {
 export const LYRICS_UNAVAILABLE_MSG =
   'Unable to find lyrics for this track.'
 
-const DEFAULT_MAX_ATTEMPTS = 3
 const DEFAULT_TIMEOUT_MS = 10_000
 
 /** In-flight lookups so concurrent callers share one promise */
 const inflight = new Map<string, Promise<LyricsResult>>()
 /** Session cache for completed lookups (including failures) */
 const sessionCache = new Map<string, LyricsResult>()
+/** Bumped on clear so lookups started under old settings don't repopulate */
+let cacheGeneration = 0
 
 function emptyResult(unavailable = false): LyricsResult {
   return {
@@ -350,13 +363,49 @@ async function tryServerPlain(
 export interface FetchLyricsOptions {
   server: ServerConfig | null
   song: Song
-  /** External enrichment callback (LRCLIB etc.) */
-  fetchExternal?: (song: Song) => Promise<EnrichedLyrics | null>
+  /** External enrichment callback (LRCLIB), limited to the given sources */
+  fetchExternal?: (
+    song: Song,
+    sources: LrclibSource[],
+  ) => Promise<EnrichedLyrics | null>
+  /** Defaults to prefs.lyricsProviders */
+  providers?: LyricsProviderConfig[]
+  /** Defaults to prefs.lyricsPreferSynced */
+  preferSynced?: boolean
   maxAttempts?: number
   timeoutMs?: number
   /** Skip session cache (force re-lookup) */
   force?: boolean
   signal?: AbortSignal
+}
+
+function externalResult(
+  external: EnrichedLyrics | null,
+): LyricsResult | null {
+  if (!external?.lines?.length) return null
+  const lines = mergePairedTranslations(
+    external.lines.map((l) => ({
+      start: l.start,
+      text: l.text,
+      translation: l.translation,
+    })),
+  )
+  const synced = external.synced || lines.some((l) => l.start != null)
+  return {
+    lines: synced ? finalizeLines(lines) : lines,
+    synced,
+    source:
+      external.source === 'lrclib-self'
+        ? 'LRCLIB (your server)'
+        : external.source === 'lrclib'
+          ? 'LRCLIB (online)'
+          : external.source,
+    matchHint:
+      external.matchedArtist || external.matchedTitle
+        ? `Matched “${external.matchedTitle ?? ''}” — ${external.matchedArtist ?? ''}`
+        : null,
+    unavailable: false,
+  }
 }
 
 /**
@@ -370,11 +419,16 @@ export async function fetchLyricsBackground(
     server,
     song,
     fetchExternal,
-    maxAttempts = DEFAULT_MAX_ATTEMPTS,
     timeoutMs = DEFAULT_TIMEOUT_MS,
     force = false,
     signal,
   } = opts
+  const prefs = usePrefsStore.getState()
+  const providers = normalizeLyricsProviders(
+    opts.providers ?? prefs.lyricsProviders,
+  )
+  const preferSynced = opts.preferSynced ?? prefs.lyricsPreferSynced !== false
+  const generation = cacheGeneration
 
   if (!force) {
     const cached = sessionCache.get(song.id)
@@ -391,46 +445,38 @@ export async function fetchLyricsBackground(
     const remaining = () => Math.max(0, deadline - Date.now())
     const aborted = () => signal?.aborted === true
 
-    // Prefer timed lyrics. Plain server stubs used to short-circuit before
-    // LRCLIB could return a synced LRC — keep searching until we get sync
-    // or exhaust sources.
-    const steps: Array<() => Promise<LyricsResult | null>> = []
+    const remember = (result: LyricsResult) => {
+      if (generation === cacheGeneration) sessionCache.set(song.id, result)
+      return result
+    }
 
-    if (server) {
-      steps.push(() => tryServerStructured(server, song))
+    const steps: Array<() => Promise<LyricsResult | null>> = []
+    for (const p of providers) {
+      if (!p.enabled) continue
+      switch (p.id) {
+        case 'server':
+          if (server) steps.push(() => tryServerStructured(server, song))
+          break
+        case 'server-plain':
+          if (server) steps.push(() => tryServerPlain(server, song))
+          break
+        case 'lrclib-self':
+          if (fetchExternal && hasSelfHostedLrclib(prefs.lrclibBaseUrl)) {
+            steps.push(async () =>
+              externalResult(await fetchExternal(song, ['lrclib-self'])),
+            )
+          }
+          break
+        case 'lrclib':
+          if (fetchExternal) {
+            steps.push(async () =>
+              externalResult(await fetchExternal(song, ['lrclib'])),
+            )
+          }
+          break
+      }
     }
-    if (fetchExternal) {
-      steps.push(async () => {
-        const external = await fetchExternal(song)
-        if (!external?.lines?.length) return null
-        const lines = mergePairedTranslations(
-          external.lines.map((l) => ({
-            start: l.start,
-            text: l.text,
-            translation: l.translation,
-          })),
-        )
-        const synced = external.synced || lines.some((l) => l.start != null)
-        return {
-          lines: synced ? finalizeLines(lines) : lines,
-          synced,
-          source:
-            external.source === 'lrclib-self'
-              ? 'LRCLIB (your server)'
-              : external.source === 'lrclib'
-                ? 'LRCLIB (online)'
-                : external.source,
-          matchHint:
-            external.matchedArtist || external.matchedTitle
-              ? `Matched “${external.matchedTitle ?? ''}” — ${external.matchedArtist ?? ''}`
-              : null,
-          unavailable: false,
-        }
-      })
-    }
-    if (server) {
-      steps.push(() => tryServerPlain(server, song))
-    }
+    const maxAttempts = opts.maxAttempts ?? steps.length
 
     for (const step of steps) {
       if (aborted()) return bestUnsynced ?? emptyResult(true)
@@ -446,24 +492,19 @@ export async function fetchLyricsBackground(
         return bestUnsynced ?? emptyResult(true)
       }
       if (result && result.lines.length) {
-        if (result.synced) {
-          sessionCache.set(song.id, result)
-          return result
-        }
+        if (result.synced || !preferSynced) return remember(result)
         if (!bestUnsynced) bestUnsynced = result
       }
     }
 
-    const final = bestUnsynced ?? emptyResult(true)
-    sessionCache.set(song.id, final)
-    return final
+    return remember(bestUnsynced ?? emptyResult(true))
   })()
 
   inflight.set(song.id, work)
   try {
     return await work
   } finally {
-    inflight.delete(song.id)
+    if (inflight.get(song.id) === work) inflight.delete(song.id)
   }
 }
 
@@ -495,6 +536,17 @@ export function updateCachedLyricsLines(
 }
 
 export function clearLyricsSessionCache(): void {
+  cacheGeneration += 1
   sessionCache.clear()
   inflight.clear()
 }
+
+usePrefsStore.subscribe((s, prev) => {
+  if (
+    s.lyricsProviders !== prev.lyricsProviders ||
+    s.lyricsPreferSynced !== prev.lyricsPreferSynced ||
+    s.lrclibBaseUrl !== prev.lrclibBaseUrl
+  ) {
+    clearLyricsSessionCache()
+  }
+})

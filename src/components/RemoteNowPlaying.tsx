@@ -548,8 +548,9 @@ export function RemoteNowPlaying() {
     void fetchLyricsBackground({
       server,
       song,
-      fetchExternal: enrichmentEnabled ? (sg) => ensureLyrics(sg) : undefined,
-      maxAttempts: 3,
+      fetchExternal: enrichmentEnabled
+        ? (sg, sources) => ensureLyrics(sg, sources)
+        : undefined,
       timeoutMs: 10_000,
       signal: ac.signal,
     }).then(apply)

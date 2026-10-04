@@ -2,10 +2,13 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from 'react'
 import { createPortal } from 'react-dom'
 import type { Album, Song } from '../api/types'
@@ -195,6 +198,234 @@ function formatBytes(n?: number): string {
   if (n < 1024) return `${n} B`
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`
   return `${(n / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function audioSpecLine(song: Song): string {
+  const parts: string[] = []
+  const res: string[] = []
+  if (song.bitDepth) res.push(`${song.bitDepth}-bit`)
+  if (song.samplingRate) res.push(`${Math.round(song.samplingRate / 100) / 10} kHz`)
+  if (res.length) parts.push(res.join(' / '))
+  if (song.channelCount) {
+    parts.push(
+      song.channelCount === 1
+        ? 'Mono'
+        : song.channelCount === 2
+          ? 'Stereo'
+          : `${song.channelCount}ch`,
+    )
+  }
+  return parts.join(' · ')
+}
+
+const PAGER_GAP = 24
+
+function pagerReducedMotion(): boolean {
+  if (usePrefsStore.getState().reduceMotion) return true
+  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
+}
+
+type PagerDrag = {
+  id: number
+  x0: number
+  y0: number
+  dx: number
+  axis: 'x' | null
+  lastX: number
+  lastT: number
+  v: number
+  width: number
+}
+
+type CoverPagerOpts = {
+  hasPrev: boolean
+  hasNext: boolean
+  onPrev: () => void
+  onNext: () => void
+  landKey: string
+  readLandKey: () => string
+  onLockX: () => boolean
+}
+
+function useCoverPager(opts: CoverPagerOpts) {
+  const optsRef = useRef(opts)
+  useLayoutEffect(() => {
+    optsRef.current = opts
+  })
+  const frameRef = useRef<HTMLDivElement>(null)
+  const trackRef = useRef<HTMLDivElement>(null)
+  const drag = useRef<PagerDrag | null>(null)
+  const pendingLand = useRef(false)
+  const timer = useRef<number | null>(null)
+  const suppressClick = useRef(false)
+
+  const clearTimer = useCallback(() => {
+    if (timer.current != null) {
+      window.clearTimeout(timer.current)
+      timer.current = null
+    }
+  }, [])
+
+  const land = useCallback(() => {
+    clearTimer()
+    pendingLand.current = false
+    const track = trackRef.current
+    if (track) {
+      track.style.transition = 'none'
+      track.style.transform = ''
+    }
+    frameRef.current?.classList.remove('is-paging')
+  }, [clearTimer])
+
+  useLayoutEffect(() => {
+    if (pendingLand.current) land()
+  }, [opts.landKey, land])
+
+  useEffect(() => clearTimer, [clearTimer])
+
+  const animateTo = (x: number, ms: number, ease: string, done: () => void) => {
+    const track = trackRef.current
+    if (!track) {
+      done()
+      return
+    }
+    let finished = false
+    const run = () => {
+      if (finished) return
+      finished = true
+      track.removeEventListener('transitionend', onEnd)
+      clearTimer()
+      done()
+    }
+    const onEnd = (e: TransitionEvent) => {
+      if (e.target === track && e.propertyName === 'transform') run()
+    }
+    track.addEventListener('transitionend', onEnd)
+    track.style.transition = `transform ${ms}ms ${ease}`
+    track.style.transform = `translate3d(${x}px, 0, 0)`
+    clearTimer()
+    timer.current = window.setTimeout(run, ms + 60)
+  }
+
+  const commit = (dir: 'prev' | 'next') => {
+    const o = optsRef.current
+    const before = o.readLandKey()
+    pendingLand.current = true
+    if (dir === 'next') o.onNext()
+    else o.onPrev()
+    if (o.readLandKey() === before) {
+      land()
+      return
+    }
+    clearTimer()
+    timer.current = window.setTimeout(land, 500)
+  }
+
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    suppressClick.current = false
+    if (timer.current != null || e.pointerType === 'mouse' || !e.isPrimary) return
+    const frame = frameRef.current
+    if (!frame) return
+    drag.current = {
+      id: e.pointerId,
+      x0: e.clientX,
+      y0: e.clientY,
+      dx: 0,
+      axis: null,
+      lastX: e.clientX,
+      lastT: e.timeStamp,
+      v: 0,
+      width: frame.offsetWidth,
+    }
+  }
+
+  const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const d = drag.current
+    if (!d || e.pointerId !== d.id) return
+    const dx = e.clientX - d.x0
+    const dy = e.clientY - d.y0
+    if (!d.axis) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return
+      if (Math.abs(dx) <= Math.abs(dy) || !optsRef.current.onLockX()) {
+        drag.current = null
+        return
+      }
+      d.axis = 'x'
+      const frame = frameRef.current
+      try {
+        frame?.setPointerCapture(e.pointerId)
+      } catch {
+        /* pointer already gone */
+      }
+      frame?.classList.add('is-paging')
+    }
+    const dt = e.timeStamp - d.lastT
+    if (dt > 0) d.v = 0.7 * ((e.clientX - d.lastX) / dt) + 0.3 * d.v
+    d.lastX = e.clientX
+    d.lastT = e.timeStamp
+    const { hasPrev, hasNext } = optsRef.current
+    d.dx = (dx < 0 ? hasNext : hasPrev) ? dx : dx * 0.25
+    const track = trackRef.current
+    if (track) {
+      track.style.transition = 'none'
+      track.style.transform = `translate3d(${d.dx}px, 0, 0)`
+    }
+  }
+
+  const onPointerEnd = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const d = drag.current
+    if (!d || e.pointerId !== d.id) return
+    drag.current = null
+    if (d.axis !== 'x') return
+    suppressClick.current = true
+    window.setTimeout(() => {
+      suppressClick.current = false
+    }, 400)
+    const { hasPrev, hasNext } = optsRef.current
+    const v = e.timeStamp - d.lastT > 80 ? 0 : d.v
+    const dir = d.dx < 0 ? 'next' : 'prev'
+    const dist = Math.abs(d.dx)
+    const flick = Math.abs(v) > 0.45 && Math.sign(v) === Math.sign(d.dx) && dist > 16
+    const go =
+      e.type !== 'pointercancel' &&
+      (dir === 'next' ? hasNext : hasPrev) &&
+      (dist > d.width * 0.25 || flick)
+    const reduced = pagerReducedMotion()
+    if (!go) {
+      if (reduced) land()
+      else animateTo(0, 320, 'cubic-bezier(0.32, 0.72, 0, 1)', land)
+      return
+    }
+    if (reduced) {
+      commit(dir)
+      return
+    }
+    const target = (dir === 'next' ? -1 : 1) * (d.width + PAGER_GAP)
+    const remaining = Math.abs(target - d.dx)
+    const ms = Math.round(
+      Math.min(320, Math.max(160, remaining / Math.max(Math.abs(v), 1.1))),
+    )
+    animateTo(target, ms, 'cubic-bezier(0.22, 0.61, 0.36, 1)', () => commit(dir))
+  }
+
+  const onClickCapture = (e: ReactMouseEvent) => {
+    if (!suppressClick.current) return
+    suppressClick.current = false
+    e.preventDefault()
+    e.stopPropagation()
+  }
+
+  return {
+    frameRef,
+    trackRef,
+    handlers: {
+      onPointerDown,
+      onPointerMove,
+      onPointerUp: onPointerEnd,
+      onPointerCancel: onPointerEnd,
+      onClickCapture,
+    },
+  }
 }
 
 function ordinal(n: number): string {
@@ -870,6 +1101,58 @@ export function NowPlaying({
   closingRef.current = closing
   coverExpandedRef.current = coverExpanded
 
+  const pagerSlides = useMemo(() => {
+    const current = { key: song.id, song, role: 'current' as const }
+    if (queue[queueIndex]?.id !== song.id) return [current]
+    const last = queue.length - 1
+    const nextIdx =
+      repeat === 'one' && !autoplay
+        ? queueIndex
+        : queueIndex < last
+          ? queueIndex + 1
+          : repeat === 'all' && !autoplay
+            ? 0
+            : -1
+    const prevIdx = queueIndex > 0 ? queueIndex - 1 : last
+    const used = new Set([song.id])
+    const keyFor = (s: Song, tag: string) => {
+      const key = used.has(s.id) ? `${s.id}:${tag}` : s.id
+      used.add(key)
+      return key
+    }
+    const nextSong = nextIdx >= 0 ? queue[nextIdx] : undefined
+    const prevSong = queue[prevIdx]
+    const next = nextSong
+      ? { key: keyFor(nextSong, 'n'), song: nextSong, role: 'next' as const }
+      : null
+    const prevSlide = prevSong
+      ? { key: keyFor(prevSong, 'p'), song: prevSong, role: 'prev' as const }
+      : null
+    return [prevSlide, current, next].filter((s) => s != null)
+  }, [song, queue, queueIndex, repeat, autoplay])
+
+  const pager = useCoverPager({
+    hasPrev: pagerSlides.some((s) => s.role === 'prev'),
+    hasNext: pagerSlides.some((s) => s.role === 'next'),
+    onNext: next,
+    onPrev: () => {
+      const player = usePlayerStore.getState()
+      if (player.currentTime > 3) player.seek(0)
+      prev()
+    },
+    landKey: `${queueIndex}:${song.id}`,
+    readLandKey: () => {
+      const s = usePlayerStore.getState()
+      return `${s.queueIndex}:${s.queue[s.queueIndex]?.id ?? ''}`
+    },
+    onLockX: () => {
+      const d = dismissDrag.current
+      if (d?.pulling) return false
+      if (d) d.active = false
+      return true
+    },
+  })
+
   // Drop enter animation so transform is free for drag
   useEffect(() => {
     const t = window.setTimeout(() => setSheetSettled(true), 340)
@@ -1189,9 +1472,8 @@ export function NowPlaying({
         server,
         song: s,
         fetchExternal: enrichmentEnabled
-          ? (sg) => ensureLyrics(sg)
+          ? (sg, sources) => ensureLyrics(sg, sources)
           : undefined,
-        maxAttempts: 3,
         timeoutMs: 10_000,
         signal: ac.signal,
       }).then(apply)
@@ -1340,6 +1622,7 @@ export function NowPlaying({
       }
     : localStream
   const formatBadge = stream.label
+  const audioSpec = audioSpecLine(song)
 
   const backdropUrl =
     server && (song.coverArt || song.albumId)
@@ -1513,6 +1796,7 @@ export function NowPlaying({
           <div className="np-quality-tip" role="status">
             <span className="np-quality-tip-k">Source</span>
             <span className="np-quality-tip-v">{stream.sourceLabel}</span>
+            {audioSpec ? <span className="np-quality-tip-spec">{audioSpec}</span> : null}
             <span className="np-quality-tip-size">{formatBytes(song.size)}</span>
           </div>
         ) : null}
@@ -1702,44 +1986,75 @@ export function NowPlaying({
               </div>
             ) : (
               <div className="np-stage-main">
-                <div className="np-cover-frame">
-                  <button
-                    type="button"
-                    className={`now-playing-cover-btn ${disco ? 'np-disco' : ''}`}
-                    onClick={() => {
-                      const now = Date.now()
-                      if (now - lastTapRef.current < 320) {
-                        void toggleLike(server, song).catch(() => {})
-                        lastTapRef.current = 0
-                        return
-                      }
-                      lastTapRef.current = now
-                      window.setTimeout(() => {
-                        if (Date.now() - lastTapRef.current >= 300) {
-                          setCoverExpanded(true)
-                        }
-                      }, 320)
-                    }}
-                    title="Enlarge cover · double-tap to like"
-                  >
-                    <CoverArt
-                      song={song}
-                      id={song.coverArt || song.albumId}
-                      size={800}
-                      priority
-                      className="now-playing-cover"
-                      alt={song.album || displayTitle}
-                    />
-                    {disco && isPlaying && (
-                      <div className="np-eq-bars" aria-hidden>
-                        <i />
-                        <i />
-                        <i />
-                        <i />
-                        <i />
-                      </div>
-                    )}
-                  </button>
+                <div
+                  ref={pager.frameRef}
+                  className="np-cover-frame np-cover-pager"
+                  style={{ '--np-pager-gap': `${PAGER_GAP}px` } as CSSProperties}
+                  {...pager.handlers}
+                >
+                  <div ref={pager.trackRef} className="np-cover-track">
+                    {pagerSlides.map((slide) => {
+                      const isCurrent = slide.role === 'current'
+                      return (
+                        <div
+                          key={slide.key}
+                          className={`np-cover-slide np-cover-slide--${slide.role}`}
+                          aria-hidden={isCurrent ? undefined : true}
+                        >
+                          <button
+                            type="button"
+                            className={`now-playing-cover-btn ${
+                              isCurrent && disco ? 'np-disco' : ''
+                            }`}
+                            tabIndex={isCurrent ? undefined : -1}
+                            onClick={
+                              isCurrent
+                                ? () => {
+                                    const now = Date.now()
+                                    if (now - lastTapRef.current < 320) {
+                                      void toggleLike(server, song).catch(() => {})
+                                      lastTapRef.current = 0
+                                      return
+                                    }
+                                    lastTapRef.current = now
+                                    window.setTimeout(() => {
+                                      if (Date.now() - lastTapRef.current >= 300) {
+                                        setCoverExpanded(true)
+                                      }
+                                    }, 320)
+                                  }
+                                : undefined
+                            }
+                            title={
+                              isCurrent
+                                ? 'Enlarge cover · double-tap to like'
+                                : undefined
+                            }
+                          >
+                            <CoverArt
+                              song={slide.song}
+                              id={slide.song.coverArt || slide.song.albumId}
+                              size={800}
+                              priority
+                              className="now-playing-cover"
+                              alt={
+                                isCurrent ? song.album || displayTitle : ''
+                              }
+                            />
+                            {isCurrent && disco && isPlaying && (
+                              <div className="np-eq-bars" aria-hidden>
+                                <i />
+                                <i />
+                                <i />
+                                <i />
+                                <i />
+                              </div>
+                            )}
+                          </button>
+                        </div>
+                      )
+                    })}
+                  </div>
                 </div>
 
                 <div className="np-stage-info">
@@ -1831,6 +2146,9 @@ export function NowPlaying({
                           <div className="np-quality-tip" role="status">
                             <span className="np-quality-tip-k">Source</span>
                             <span className="np-quality-tip-v">{stream.sourceLabel}</span>
+                            {audioSpec ? (
+                              <span className="np-quality-tip-spec">{audioSpec}</span>
+                            ) : null}
                             <span className="np-quality-tip-size">
                               {formatBytes(song.size)}
                             </span>
