@@ -409,3 +409,73 @@ export async function adminDeleteUser(id: string) {
     method: 'DELETE',
   })
 }
+
+// ── Admin · beets library tools ──────────────────────
+
+export type BeetsJobStatus = 'running' | 'done' | 'failed' | 'cancelled'
+
+export interface BeetsJob {
+  id: string
+  action: string
+  label: string
+  status: BeetsJobStatus
+  startedAt: string
+  endedAt: string | null
+  exitCode: number | null
+  lineCount: number
+}
+
+export interface BeetsAction {
+  id: string
+  label: string
+  description: string
+  group: 'import' | 'metadata' | 'files' | 'report'
+  destructive: boolean
+  unavailable: string | null
+}
+
+export interface BeetsStatus {
+  available: boolean
+  version: string | null
+  error: string | null
+  libraryDir: string
+  libraryWritable: boolean
+  inbox: string
+  inboxExists: boolean
+  configPath: string
+  actions: BeetsAction[]
+  current: BeetsJob | null
+  jobs: BeetsJob[]
+}
+
+export async function adminBeetsStatus() {
+  return api<BeetsStatus>('/api/admin/beets')
+}
+
+export async function adminBeetsRun(action: string, options: { asis?: boolean } = {}) {
+  return api<{ job: BeetsJob }>('/api/admin/beets/run', {
+    method: 'POST',
+    body: JSON.stringify({ action, options }),
+  })
+}
+
+export async function adminBeetsJob(id: string, since = 0) {
+  return api<{ job: BeetsJob; lines: string[]; next: number }>(
+    `/api/admin/beets/jobs/${encodeURIComponent(id)}?since=${since}`,
+  )
+}
+
+export async function adminBeetsCancel() {
+  return api<{ ok: boolean }>('/api/admin/beets/cancel', { method: 'POST', body: '{}' })
+}
+
+export async function adminBeetsConfig() {
+  return api<{ path: string; text: string }>('/api/admin/beets/config')
+}
+
+export async function adminBeetsSaveConfig(text: string) {
+  return api<{ ok: boolean }>('/api/admin/beets/config', {
+    method: 'PUT',
+    body: JSON.stringify({ text }),
+  })
+}

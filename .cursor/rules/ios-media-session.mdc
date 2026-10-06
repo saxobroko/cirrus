@@ -17,7 +17,8 @@ alwaysApply: false
 - Mark `transcoded` when lossless / non-MP3 / bitrate above cap — not merely because `format=mp3` was requested.
 
 ## Audio session
-- Keep `AVAudioSession` playback category + background audio mode; re-activate on scene foreground.
+- Keep `AVAudioSession` playback category + background audio mode (set once at launch).
+- Never call `setActive(true)` on scene/app foreground: WebKit plays `<audio>` out of process and re-activating the app's session interrupts it (audible pause/resume on every app switch).
 - Do not rebind Media Session action handlers on every `isPlaying` flip (causes iOS seek-to-0).
 ---
 

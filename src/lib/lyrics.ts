@@ -29,6 +29,7 @@ import {
   type LyricsProviderConfig,
 } from '../stores/prefs'
 import { attachWordTimings, type LyricWord } from './lyric-words'
+import { cleanLyricLines } from './lyrics-junk'
 
 export interface LyricLine {
   start?: number
@@ -263,6 +264,42 @@ function finalizeLines(lines: LyricLine[]): LyricLine[] {
   return attachWordTimings(lines)
 }
 
+/**
+ * Time-order lines (stable). Some LRC writers put an end-of-track marker or
+ * repeated choruses out of order, and the active-line lookup stops at the
+ * first future start. Untimed lines stay attached to the line before them.
+ */
+export function orderByTime(lines: LyricLine[]): LyricLine[] {
+  let prev = -Infinity
+  let sorted = true
+  for (const l of lines) {
+    if (l.start == null) continue
+    if (l.start < prev) {
+      sorted = false
+      break
+    }
+    prev = l.start
+  }
+  if (sorted) return lines
+  let key = -Infinity
+  return lines
+    .map((line, i) => {
+      if (line.start != null) key = line.start
+      return { line, key, i }
+    })
+    .sort((a, b) => (a.key === b.key ? a.i - b.i : a.key - b.key))
+    .map((x) => x.line)
+}
+
+function dropJunk(lines: LyricLine[], song: Song): LyricLine[] {
+  return (
+    cleanLyricLines(lines, (l) => l.text, {
+      title: song.title,
+      artist: song.artist,
+    }) ?? []
+  )
+}
+
 async function tryServerStructured(
   server: ServerConfig,
   song: Song,
@@ -275,14 +312,18 @@ async function tryServerStructured(
 
     // OpenSubsonic: start is milliseconds. Some servers send seconds —
     // normalizeLineStarts() corrects that using track duration.
-    let lines = mergePairedTranslations(
-      normalizeLineStarts(mapStructuredLines(best), song.duration),
+    let lines = dropJunk(
+      mergePairedTranslations(
+        orderByTime(normalizeLineStarts(mapStructuredLines(best), song.duration)),
+      ),
+      song,
     )
+    if (!lines.length) return null
 
     const secondary = pickTranslationEntry(structured, best)
     if (secondary) {
       const secondaryLines = mergePairedTranslations(
-        normalizeLineStarts(mapStructuredLines(secondary), song.duration),
+        orderByTime(normalizeLineStarts(mapStructuredLines(secondary), song.duration)),
       )
       lines = attachTranslationTrack(lines, secondaryLines)
     }
@@ -346,10 +387,15 @@ async function tryServerPlain(
     )
     const text = plain?.value?.trim()
     if (!text) return null
-    return {
-      lines: mergePairedTranslations(
+    const lines = dropJunk(
+      mergePairedTranslations(
         text.split(/\r?\n/).map((t) => ({ text: t || ' ' })),
       ),
+      song,
+    )
+    if (!lines.length) return null
+    return {
+      lines,
       synced: false,
       source: 'Your server',
       matchHint: null,
@@ -381,15 +427,22 @@ export interface FetchLyricsOptions {
 
 function externalResult(
   external: EnrichedLyrics | null,
+  song: Song,
 ): LyricsResult | null {
   if (!external?.lines?.length) return null
-  const lines = mergePairedTranslations(
-    external.lines.map((l) => ({
-      start: l.start,
-      text: l.text,
-      translation: l.translation,
-    })),
+  const lines = dropJunk(
+    mergePairedTranslations(
+      orderByTime(
+        external.lines.map((l) => ({
+          start: l.start,
+          text: l.text,
+          translation: l.translation,
+        })),
+      ),
+    ),
+    song,
   )
+  if (!lines.length) return null
   const synced = external.synced || lines.some((l) => l.start != null)
   return {
     lines: synced ? finalizeLines(lines) : lines,
@@ -463,14 +516,14 @@ export async function fetchLyricsBackground(
         case 'lrclib-self':
           if (fetchExternal && hasSelfHostedLrclib(prefs.lrclibBaseUrl)) {
             steps.push(async () =>
-              externalResult(await fetchExternal(song, ['lrclib-self'])),
+              externalResult(await fetchExternal(song, ['lrclib-self']), song),
             )
           }
           break
         case 'lrclib':
           if (fetchExternal) {
             steps.push(async () =>
-              externalResult(await fetchExternal(song, ['lrclib'])),
+              externalResult(await fetchExternal(song, ['lrclib']), song),
             )
           }
           break

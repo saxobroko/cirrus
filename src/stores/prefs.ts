@@ -18,6 +18,7 @@ export type MobileNavSlotId =
   | 'stars'
   | 'genres'
   | 'history'
+  | 'stats'
   | 'downloads'
   | 'queue'
   | 'settings'
@@ -42,6 +43,7 @@ export const MOBILE_NAV_OPTIONS: {
   { id: 'stars', label: 'Liked' },
   { id: 'genres', label: 'Genres' },
   { id: 'history', label: 'History' },
+  { id: 'stats', label: 'Stats (ListenBrainz)' },
   { id: 'downloads', label: 'Downloads' },
   { id: 'queue', label: 'Queue' },
   { id: 'settings', label: 'You / Settings' },
@@ -234,6 +236,8 @@ export interface PrefsState {
   historyInfluencesDiscover: boolean
   /** Scrobble plays to the music server */
   scrobbleEnabled: boolean
+  /** ListenBrainz username for the Stats page (public API, no token) */
+  listenbrainzUser: string
   /** Modular home dashboard */
   homeSections: HomeSectionConfig[]
   /** Mobile bottom tab bar destinations (3–5 slots) */
@@ -275,6 +279,7 @@ export interface PrefsState {
   setHistoryEnabled: (v: boolean) => void
   setHistoryInfluencesDiscover: (v: boolean) => void
   setScrobbleEnabled: (v: boolean) => void
+  setListenbrainzUser: (v: string) => void
   setHomeSections: (sections: HomeSectionConfig[]) => void
   resetHomeSections: () => void
   setMobileNavSlots: (slots: MobileNavSlotId[]) => void
@@ -349,6 +354,7 @@ const CLOUD_KEYS = [
   'historyEnabled',
   'historyInfluencesDiscover',
   'scrobbleEnabled',
+  'listenbrainzUser',
   'homeSections',
   'mobileNavSlots',
 ] as const
@@ -433,6 +439,8 @@ function applyCloudPrefs(prefs: Record<string, unknown>) {
     patch.historyInfluencesDiscover = prefs.historyInfluencesDiscover
   if (typeof prefs.scrobbleEnabled === 'boolean')
     patch.scrobbleEnabled = prefs.scrobbleEnabled
+  if (typeof prefs.listenbrainzUser === 'string')
+    patch.listenbrainzUser = prefs.listenbrainzUser.trim()
   if (Array.isArray(prefs.homeSections)) {
     patch.homeSections = mergeHomeSections(
       prefs.homeSections as HomeSectionConfig[],
@@ -505,6 +513,7 @@ export const usePrefsStore = create<PrefsState>()(
       historyEnabled: true,
       historyInfluencesDiscover: true,
       scrobbleEnabled: true,
+      listenbrainzUser: '',
       homeSections: DEFAULT_HOME_SECTIONS.map((s) => ({ ...s })),
       mobileNavSlots: [...DEFAULT_MOBILE_NAV],
       lastCloudSync: null,
@@ -623,6 +632,10 @@ export const usePrefsStore = create<PrefsState>()(
         set({ scrobbleEnabled })
         schedulePush()
       },
+      setListenbrainzUser: (listenbrainzUser) => {
+        set({ listenbrainzUser: listenbrainzUser.trim() })
+        schedulePush()
+      },
       setHomeSections: (homeSections) => {
         set({ homeSections: mergeHomeSections(homeSections) })
         schedulePush()
@@ -733,6 +746,7 @@ export const usePrefsStore = create<PrefsState>()(
         historyEnabled: s.historyEnabled,
         historyInfluencesDiscover: s.historyInfluencesDiscover,
         scrobbleEnabled: s.scrobbleEnabled,
+        listenbrainzUser: s.listenbrainzUser,
         homeSections: s.homeSections,
         mobileNavSlots: s.mobileNavSlots,
         lastCloudSync: s.lastCloudSync,

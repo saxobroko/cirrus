@@ -65,9 +65,13 @@ import {
   OfflineBanner,
   OfflineSettingsCard,
 } from './Downloads'
+import { SyncLogCard } from './SyncLog'
 import { offlineSupported } from '../lib/offline-media'
 import { LIKED_KEY } from '../stores/downloads'
 import { ImportNavidrome } from './ImportNavidrome'
+import { ListenBrainzStats } from './ListenBrainzStats'
+import { LibraryTools } from './LibraryTools'
+import { normalizeLbUser } from '../api/listenbrainz'
 import type { ReplayGainMode } from '../lib/replay-gain'
 import {
   IconPlay,
@@ -91,6 +95,7 @@ import {
   IconDisc,
   IconUsers,
   IconDownload,
+  IconMusic,
 } from './Icons'
 
 function greetingForHour(h: number): string {
@@ -220,6 +225,7 @@ export function MainView() {
   const [pageAnim, setPageAnim] = useState<'forward' | 'back' | 'none'>('none')
   const prevViewRef = useRef(view)
   const [displayNameDraft, setDisplayNameDraft] = useState(prefs.displayName)
+  const [lbDraft, setLbDraft] = useState(prefs.listenbrainzUser)
   const [pwCurrent, setPwCurrent] = useState('')
   const [pwNew, setPwNew] = useState('')
   const [pwNew2, setPwNew2] = useState('')
@@ -274,6 +280,10 @@ export function MainView() {
   }, [prefs.displayName])
 
   useEffect(() => {
+    setLbDraft(prefs.listenbrainzUser)
+  }, [prefs.listenbrainzUser])
+
+  useEffect(() => {
     if (!server) return
     // Cached lists: no re-fetch / re-sort when flicking between tabs
     if (view === 'home') void loadHome(server)
@@ -313,10 +323,12 @@ export function MainView() {
       'stars',
       'search',
       'downloads',
+      'stats',
     ])
     let dir: 'forward' | 'back' = 'forward'
     if (detailViews.has(prev) && listViews.has(view)) dir = 'back'
     else if (listViews.has(prev) && detailViews.has(view)) dir = 'forward'
+    else if (prev === 'libraryTools' && view === 'settings') dir = 'back'
     else if (prev === 'settings' || view === 'settings') dir = 'forward'
     setPageAnim(dir)
     const t = window.setTimeout(() => setPageAnim('none'), 240)
@@ -352,6 +364,10 @@ export function MainView() {
   }
 
   const goBack = () => {
+    if (view === 'libraryTools') {
+      navigate('settings')
+      return
+    }
     if (view === 'genre') {
       navigate('genres')
       return
@@ -403,7 +419,8 @@ export function MainView() {
         {(view === 'album' ||
           view === 'artist' ||
           view === 'playlist' ||
-          view === 'genre') && (
+          view === 'genre' ||
+          view === 'libraryTools') && (
           <button
             type="button"
             className="btn btn-ghost btn-sm back-btn"
@@ -469,6 +486,16 @@ export function MainView() {
         {view === 'downloads' && (
           <div className="mobile-page-title">
             <h1>Downloads</h1>
+          </div>
+        )}
+        {view === 'stats' && (
+          <div className="mobile-page-title">
+            <h1>Stats</h1>
+          </div>
+        )}
+        {view === 'libraryTools' && (
+          <div className="mobile-page-title">
+            <h1>Library tools</h1>
           </div>
         )}
         {headerSearch}
@@ -1208,6 +1235,10 @@ export function MainView() {
 
       {view === 'downloads' && <DownloadsView />}
 
+      {view === 'stats' && <ListenBrainzStats />}
+
+      {view === 'libraryTools' && !direct && user?.isAdmin && <LibraryTools />}
+
       {view === 'history' && (
         <section className="content-section">
           <div className="section-title-row">
@@ -1225,7 +1256,10 @@ export function MainView() {
             )}
           </div>
           <p className="hint section-hint">
-            Local to this device. Toggle privacy under You → Listening.
+            Local to this device. Toggle privacy under You → Listening.{' '}
+            <button type="button" className="linkish" onClick={() => navigate('stats')}>
+              ListenBrainz stats
+            </button>
           </p>
           {historyEntries.length === 0 ? (
             <EmptyState
@@ -1720,6 +1754,26 @@ export function MainView() {
           </div>
 
           {!direct && user?.isAdmin && <AdminPanel />}
+
+          {!direct && user?.isAdmin && (
+            <div className="prefs-card">
+              <div className="prefs-card-head">
+                <IconMusic size={16} />
+                <h3>Admin · library tools</h3>
+              </div>
+              <button
+                type="button"
+                className="prefs-row tools-job-row"
+                onClick={() => navigate('libraryTools')}
+              >
+                <div className="prefs-label">
+                  <strong>Tag, organise & ReplayGain</strong>
+                  <span>Run beets on the server&apos;s music folder</span>
+                </div>
+                <IconChevronLeft size={16} style={{ transform: 'rotate(180deg)' }} />
+              </button>
+            </div>
+          )}
 
           {/* Why the Cirrus account exists */}
           {!direct && (
@@ -2261,6 +2315,40 @@ export function MainView() {
                 onChange={(e) => prefs.setScrobbleEnabled(e.target.checked)}
               />
             </label>
+            <div className="prefs-row">
+              <div className="prefs-label">
+                <strong>ListenBrainz username</strong>
+                <span>
+                  Powers the Stats page — top tracks, albums, artists and recent listens
+                </span>
+              </div>
+              <div className="lb-prefs-field">
+                <input
+                  className="prefs-select"
+                  autoCapitalize="none"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  placeholder="username"
+                  value={lbDraft}
+                  onChange={(e) => setLbDraft(e.target.value)}
+                  onBlur={(e) => {
+                    const u = normalizeLbUser(e.target.value)
+                    setLbDraft(u)
+                    prefs.setListenbrainzUser(u)
+                  }}
+                />
+                {prefs.listenbrainzUser && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => navigate('stats')}
+                  >
+                    Stats
+                  </button>
+                )}
+              </div>
+            </div>
 
             <label className="prefs-toggle">
               <div className="prefs-label">
@@ -2393,6 +2481,8 @@ export function MainView() {
           </div>
 
           <OfflineSettingsCard />
+
+          <SyncLogCard />
 
           <div className="prefs-card">
             <div className="prefs-card-head">

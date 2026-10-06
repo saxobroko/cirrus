@@ -13,7 +13,7 @@ import { createJSONStorage, persist, type StateStorage } from 'zustand/middlewar
 import type { ServerConfig, Song } from '../api/types'
 import { offlineTrackSource, nativeMediaHeaders, type DownloadQuality } from '../api/subsonic'
 import { idbDelete, idbGet, idbSet } from '../lib/idb'
-import { isOffline, onReconnect } from '../lib/network'
+import { isOffline, onReconnect, setMeteredNetwork } from '../lib/network'
 import {
   loadOfflineDirs,
   offlineDirs,
@@ -77,10 +77,13 @@ interface DownloadsState {
   collections: Record<string, DownloadCollection>
   jobs: Record<string, DownloadJob>
   quality: DownloadQuality
+  /** Hold downloads while on cellular / Personal Hotspot */
+  wifiOnly: boolean
   initialized: boolean
 
   init: () => Promise<void>
   setQuality: (q: DownloadQuality) => void
+  setWifiOnly: (wifiOnly: boolean) => void
   downloadSongs: (config: ServerConfig, songs: Song[]) => Promise<void>
   downloadCollection: (
     config: ServerConfig,
@@ -205,7 +208,7 @@ export const useDownloadsStore = create<DownloadsState>()(
       const enqueue = async (config: ServerConfig, songs: Song[], ref: string) => {
         if (!offlineSupported() || !songs.length) return
         await get().init()
-        const quality = get().quality
+        const { quality, wifiOnly } = get()
         const headers = nativeMediaHeaders(config)
         const tracks = { ...get().tracks }
         const jobs = { ...get().jobs }
@@ -230,7 +233,7 @@ export const useDownloadsStore = create<DownloadsState>()(
             status: 'queued',
             attempts: (existing?.attempts ?? 0) + 1,
           }
-          items.push({ id: song.id, file, url, headers })
+          items.push({ id: song.id, file, url, headers, wifiOnly })
         }
         set({ tracks, jobs })
 
@@ -308,6 +311,7 @@ export const useDownloadsStore = create<DownloadsState>()(
         collections: {},
         jobs: {},
         quality: 'mp3-320',
+        wifiOnly: false,
         initialized: false,
 
         init: () => {
@@ -316,6 +320,27 @@ export const useDownloadsStore = create<DownloadsState>()(
         },
 
         setQuality: (quality) => set({ quality }),
+
+        setWifiOnly: (wifiOnly) => {
+          if (wifiOnly === get().wifiOnly) return
+          set({ wifiOnly })
+          // A transfer's network policy is fixed when it starts — re-queue what's in flight
+          const config = useConfigStore.getState().server
+          if (!config || !offlineSupported()) return
+          const headers = nativeMediaHeaders(config)
+          const items: DownloadItem[] = Object.values(get().jobs)
+            .filter((j) => j.status === 'queued')
+            .map((j) => ({
+              id: j.song.id,
+              file: j.file,
+              url: offlineTrackSource(config, j.song, j.quality).url,
+              headers,
+              wifiOnly,
+            }))
+          for (let i = 0; i < items.length; i += ENQUEUE_CHUNK) {
+            void OfflineMedia.download({ items: items.slice(i, i + ENQUEUE_CHUNK) }).catch(() => {})
+          }
+        },
 
         downloadSongs: async (config, songs) => {
           await enqueue(config, songs, SINGLE_REF)
@@ -426,6 +451,11 @@ export const useDownloadsStore = create<DownloadsState>()(
           set({ initialized: true })
           return
         }
+
+        void OfflineMedia.addListener('networkChange', ({ expensive }) => setMeteredNetwork(expensive))
+        void OfflineMedia.networkStatus()
+          .then(({ expensive }) => setMeteredNetwork(expensive))
+          .catch(() => {})
 
         void OfflineMedia.addListener('downloadProgress', ({ id, written, total }) => {
           if (!get().jobs[id]) return
@@ -551,6 +581,7 @@ export const useDownloadsStore = create<DownloadsState>()(
         collections: s.collections,
         jobs: s.jobs,
         quality: s.quality,
+        wifiOnly: s.wifiOnly,
       }),
     },
   ),

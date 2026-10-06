@@ -2,6 +2,8 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import type { ServerConfig, Song } from '../api/types'
 import { getStarred2, star, unstar } from '../api/subsonic'
+import { isNetworkError } from '../lib/network'
+import { applyPendingStars, useOutboxStore } from './outbox'
 
 /**
  * Newest first (top of list), oldest last (bottom).
@@ -63,7 +65,7 @@ export const useLikedStore = create<LikedState>()(
         set({ loading: true })
         try {
           const s = await getStarred2(config)
-          const songs = sortNewestFirst(s.song ?? [])
+          const songs = sortNewestFirst(applyPendingStars(config, s.song ?? []))
           const ids: Record<string, true> = {}
           for (const song of songs) ids[song.id] = true
           set({ ids, songs, loading: false, hydrated: true, syncedAt: Date.now() })
@@ -74,6 +76,9 @@ export const useLikedStore = create<LikedState>()(
 
       toggle: async (config, song) => {
         const liked = Boolean(get().ids[song.id])
+        const outbox = useOutboxStore.getState()
+        // Undoing a like/unlike the server hasn't received yet: just forget it
+        const cancelledPending = outbox.cancelStar(config, song.id)
         if (liked) {
           set((st) => {
             const ids = { ...st.ids }
@@ -83,9 +88,14 @@ export const useLikedStore = create<LikedState>()(
               songs: st.songs.filter((s) => s.id !== song.id),
             }
           })
+          if (cancelledPending) return
           try {
             await unstar(config, song.id)
-          } catch {
+          } catch (err) {
+            if (isNetworkError(err)) {
+              outbox.addStar(config, song, false)
+              return
+            }
             set((st) => {
               const likedSong = {
                 ...song,
@@ -105,9 +115,14 @@ export const useLikedStore = create<LikedState>()(
             ids: { ...st.ids, [song.id]: true },
             songs: [likedSong, ...st.songs.filter((s) => s.id !== song.id)],
           }))
+          if (cancelledPending) return
           try {
             await star(config, song.id)
-          } catch {
+          } catch (err) {
+            if (isNetworkError(err)) {
+              outbox.addStar(config, likedSong, true)
+              return
+            }
             set((st) => {
               const ids = { ...st.ids }
               delete ids[song.id]

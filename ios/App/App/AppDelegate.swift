@@ -30,23 +30,6 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // Audio continues via UIBackgroundModes = audio.
     }
 
-    func applicationWillEnterForeground(_ application: UIApplication) {
-        // Re-assert playback session after returning from other apps that may steal it.
-        do {
-            try AVAudioSession.sharedInstance().setActive(true)
-        } catch {
-            print("[Cirrus] AVAudioSession re-activate failed: \(error)")
-        }
-    }
-
-    func applicationDidBecomeActive(_ application: UIApplication) {
-        do {
-            try AVAudioSession.sharedInstance().setActive(true)
-        } catch {
-            /* ignore */
-        }
-    }
-
     func applicationWillTerminate(_ application: UIApplication) {
         // Called when the application is about to terminate. Save data if appropriate. See also applicationDidEnterBackground:.
     }

@@ -15,6 +15,7 @@ import {
   IconCirrusMark,
   IconDownload,
   IconSpeaker,
+  IconChart,
 } from './Icons'
 import { offlineSupported } from '../lib/offline-media'
 import { cloudflareModeLabel } from '../lib/sw-bridge'
@@ -31,6 +32,7 @@ const nav: { id: ViewId; label: string; icon: typeof IconHome }[] = [
   { id: 'genres', label: 'Genres', icon: IconList },
   { id: 'stars', label: 'Liked Songs', icon: IconHeart },
   { id: 'history', label: 'History', icon: IconList },
+  { id: 'stats', label: 'Stats', icon: IconChart },
   { id: 'libraryHealth', label: 'Library health', icon: IconShield },
   { id: 'settings', label: 'You', icon: IconSettings },
 ]

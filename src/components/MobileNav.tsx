@@ -17,6 +17,7 @@ import {
   IconClock,
   IconGrid,
   IconDownload,
+  IconChart,
 } from './Icons'
 
 const SLOT_META: Record<
@@ -31,6 +32,7 @@ const SLOT_META: Record<
   stars: { label: 'Liked', icon: IconHeart, view: 'stars' },
   genres: { label: 'Genres', icon: IconGrid, view: 'genres' },
   history: { label: 'History', icon: IconClock, view: 'history' },
+  stats: { label: 'Stats', icon: IconChart, view: 'stats' },
   downloads: { label: 'Downloads', icon: IconDownload, view: 'downloads' },
   queue: { label: 'Queue', icon: IconQueue },
   settings: { label: 'You', icon: IconSettings, view: 'settings' },
@@ -48,6 +50,7 @@ function isLibrarySubtree(view: ViewId): boolean {
     view === 'playlist' ||
     view === 'stars' ||
     view === 'history' ||
+    view === 'stats' ||
     view === 'libraryHealth'
   )
 }
@@ -78,7 +81,7 @@ function isSlotActive(
   if (slot === 'downloads') return view === 'downloads'
   if (slot === 'home') return view === 'home'
   if (slot === 'search') return view === 'search'
-  if (slot === 'settings') return view === 'settings'
+  if (slot === 'settings') return view === 'settings' || view === 'libraryTools'
   // Fallback: treat library-ish slots as active for their subtree
   if (meta.view && isLibrarySubtree(view) && view === meta.view) return true
   return view === meta.view

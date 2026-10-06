@@ -40,6 +40,8 @@ interface NetworkState {
   deviceOnline: boolean
   serverReachable: boolean
   offline: boolean
+  /** On cellular / Personal Hotspot (iOS only; false when unknown) */
+  metered: boolean
 }
 
 function deviceOnlineNow(): boolean {
@@ -52,8 +54,12 @@ function deviceOnlineNow(): boolean {
 
 export const useNetworkStore = create<NetworkState>(() => {
   const deviceOnline = deviceOnlineNow()
-  return { deviceOnline, serverReachable: true, offline: !deviceOnline }
+  return { deviceOnline, serverReachable: true, offline: !deviceOnline, metered: false }
 })
+
+export function setMeteredNetwork(metered: boolean) {
+  if (useNetworkStore.getState().metered !== metered) useNetworkStore.setState({ metered })
+}
 
 function update(patch: Partial<Pick<NetworkState, 'deviceOnline' | 'serverReachable'>>) {
   const cur = useNetworkStore.getState()

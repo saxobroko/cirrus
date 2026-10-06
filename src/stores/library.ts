@@ -44,8 +44,10 @@ export type ViewId =
   | 'genres'
   | 'genre'
   | 'history'
+  | 'stats'
   | 'libraryHealth'
   | 'downloads'
+  | 'libraryTools'
 
 export type AlbumSortId =
   | 'alphabeticalByName'

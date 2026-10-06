@@ -13,7 +13,11 @@ import {
   metaSet,
   MUSIC_PATHS,
 } from './db.js'
-import { extractEmbeddedLyrics } from './lyrics.js'
+import {
+  extractEmbeddedLyrics,
+  readSidecarLyrics,
+  type StoredLyrics,
+} from './lyrics.js'
 
 const AUDIO_EXT = new Set([
   '.mp3',
@@ -304,8 +308,9 @@ async function indexFile(
     }
   }
 
-  const embedded = extractEmbeddedLyrics(common.lyrics)
-  // Preserve previously fetched LRCLIB lyrics when the file has no embedded tags
+  const hints = { title, artist: common.artist || artistName }
+  const embedded = extractEmbeddedLyrics(common.lyrics, hints)
+  const sidecar = await readSidecarLyrics(abs, hints)
   const existingLyrics = getLibraryDb()
     .prepare(
       `SELECT lyrics, lyrics_synced, lyrics_source FROM songs WHERE id = ?`,
@@ -313,15 +318,19 @@ async function indexFile(
     .get(songId) as
     | { lyrics: string | null; lyrics_synced: number; lyrics_source: string | null }
     | undefined
+  const fetched: StoredLyrics | null =
+    existingLyrics?.lyrics && existingLyrics.lyrics_source === 'lrclib'
+      ? { text: existingLyrics.lyrics, synced: Boolean(existingLyrics.lyrics_synced), source: 'lrclib' }
+      : null
 
-  let lyrics: string | null = embedded?.text ?? null
-  let lyricsSynced = embedded?.synced ? 1 : 0
-  let lyricsSource: string | null = embedded?.source ?? null
-  if (!lyrics && existingLyrics?.lyrics && existingLyrics.lyrics_source === 'lrclib') {
-    lyrics = existingLyrics.lyrics
-    lyricsSynced = existingLyrics.lyrics_synced ? 1 : 0
-    lyricsSource = 'lrclib'
-  }
+  // Synced beats plain; among equals: sidecar file, embedded tag, LRCLIB cache.
+  const candidates = [sidecar, embedded, fetched].filter(
+    (c): c is StoredLyrics => c != null,
+  )
+  const best = candidates.find((c) => c.synced) ?? candidates[0] ?? null
+  const lyrics: string | null = best?.text ?? null
+  const lyricsSynced = best?.synced ? 1 : 0
+  const lyricsSource: string | null = best?.source ?? null
 
   const d = getLibraryDb()
   const now = new Date().toISOString()

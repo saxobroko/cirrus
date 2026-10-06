@@ -1153,34 +1153,47 @@ export function PlayerBar() {
         /* older browsers */
       }
 
-      // Explicit seek ± — prevents iOS from mapping these to track restart
-      try {
-        navigator.mediaSession.setActionHandler('seekbackward', (d) => {
-          if (isCasting()) {
-            rendererSeek(Math.max(0, rendererTime() - (d.seekOffset || 10)))
-            return
-          }
-          const a = audioRef.current
-          if (!a) return
-          const nextT = Math.max(0, mediaTime(a) - (d.seekOffset || 10))
-          seekMediaRef.current(a, nextT)
-          savedPosRef.current = nextT
-          setCurrentTime(nextT)
-        })
-        navigator.mediaSession.setActionHandler('seekforward', (d) => {
-          if (isCasting()) {
-            rendererSeek(rendererTime() + (d.seekOffset || 10))
-            return
-          }
-          const a = audioRef.current
-          if (!a) return
-          const nextT = Math.min(mediaDuration(a) || 1e9, mediaTime(a) + (d.seekOffset || 10))
-          seekMediaRef.current(a, nextT)
-          savedPosRef.current = nextT
-          setCurrentTime(nextT)
-        })
-      } catch {
-        /* ignore */
+      // iOS lock screen shows ±10s instead of prev/next whenever seek handlers exist.
+      const isIOSWebKit =
+        isNativeShell() ||
+        /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+        (navigator.userAgent.includes('Macintosh') && navigator.maxTouchPoints > 1)
+      if (isIOSWebKit) {
+        try {
+          navigator.mediaSession.setActionHandler('seekbackward', null)
+          navigator.mediaSession.setActionHandler('seekforward', null)
+        } catch {
+          /* ignore */
+        }
+      } else {
+        try {
+          navigator.mediaSession.setActionHandler('seekbackward', (d) => {
+            if (isCasting()) {
+              rendererSeek(Math.max(0, rendererTime() - (d.seekOffset || 10)))
+              return
+            }
+            const a = audioRef.current
+            if (!a) return
+            const nextT = Math.max(0, mediaTime(a) - (d.seekOffset || 10))
+            seekMediaRef.current(a, nextT)
+            savedPosRef.current = nextT
+            setCurrentTime(nextT)
+          })
+          navigator.mediaSession.setActionHandler('seekforward', (d) => {
+            if (isCasting()) {
+              rendererSeek(rendererTime() + (d.seekOffset || 10))
+              return
+            }
+            const a = audioRef.current
+            if (!a) return
+            const nextT = Math.min(mediaDuration(a) || 1e9, mediaTime(a) + (d.seekOffset || 10))
+            seekMediaRef.current(a, nextT)
+            savedPosRef.current = nextT
+            setCurrentTime(nextT)
+          })
+        } catch {
+          /* ignore */
+        }
       }
     }
 

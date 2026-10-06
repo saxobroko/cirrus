@@ -1,5 +1,4 @@
 import UIKit
-import AVFoundation
 import Capacitor
 
 class SceneDelegate: UIResponder, UIWindowSceneDelegate {
@@ -17,13 +16,9 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         SceneDelegateProxy.shared.scene(scene, willConnectTo: session, options: connectionOptions)
     }
 
-    func sceneWillEnterForeground(_ scene: UIScene) {
-        reactivateAudioSession()
-    }
-
-    func sceneDidBecomeActive(_ scene: UIScene) {
-        reactivateAudioSession()
-    }
+    // No AVAudioSession.setActive(true) on foreground: WebKit plays <audio> out of
+    // process, and re-activating the app's non-mixable session interrupts it
+    // (audible pause/resume on every app switch). JS resumes after real interruptions.
 
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
         SceneDelegateProxy.shared.scene(scene, openURLContexts: URLContexts)
@@ -31,13 +26,5 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
         SceneDelegateProxy.shared.scene(scene, continue: userActivity)
-    }
-
-    private func reactivateAudioSession() {
-        do {
-            try AVAudioSession.sharedInstance().setActive(true)
-        } catch {
-            print("[Cirrus] AVAudioSession re-activate failed: \(error)")
-        }
     }
 }

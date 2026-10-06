@@ -227,7 +227,7 @@ export type SongRow = {
   /** Plain or LRC lyrics text */
   lyrics: string | null
   lyrics_synced: number
-  /** 'embedded' | 'lrclib' | null */
+  /** 'embedded' | 'sidecar' | 'lrclib' | null */
   lyrics_source: string | null
   sample_rate: number | null
   bit_depth: number | null

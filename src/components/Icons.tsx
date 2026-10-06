@@ -53,6 +53,15 @@ export function IconList(p: IconProps) {
   )
 }
 
+export function IconChart(p: IconProps) {
+  return (
+    <svg {...base(p)}>
+      <path d="M4 20h16" />
+      <path d="M7 16v-5M12 16V6M17 16v-8" />
+    </svg>
+  )
+}
+
 export function IconStar(p: IconProps) {
   return (
     <svg {...base(p)}>
@@ -204,6 +213,15 @@ export function IconCloudOff(p: IconProps) {
     <svg {...base(p)}>
       <path d="M9.5 6.3A6 6 0 0 1 17.5 10a4 4 0 0 1 2.4 7.1M15 18H7a3.5 3.5 0 0 1-1-6.9 6 6 0 0 1 .6-2.4" />
       <path d="m3 3 18 18" />
+    </svg>
+  )
+}
+
+export function IconWifi(p: IconProps) {
+  return (
+    <svg {...base(p)}>
+      <path d="M2.5 9a14 14 0 0 1 19 0M5.5 12.4a9.5 9.5 0 0 1 13 0M8.6 15.8a5 5 0 0 1 6.8 0" />
+      <circle cx="12" cy="19" r="0.9" fill="currentColor" />
     </svg>
   )
 }

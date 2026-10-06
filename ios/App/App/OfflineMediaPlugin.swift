@@ -1,5 +1,6 @@
 import Capacitor
 import Foundation
+import Network
 
 /// On-device storage for offline listening: downloaded tracks (a background
 /// URLSession, so albums keep downloading while the app is suspended) and a
@@ -68,14 +69,36 @@ final class OfflineDownloadManager: NSObject, URLSessionDownloadDelegate {
 
     // MARK: Queueing
 
-    func enqueue(id: String, file: String, url: URL, headers: [String: String]) {
-        var request = URLRequest(url: url)
-        for (key, value) in headers {
-            request.setValue(value, forHTTPHeaderField: key)
+    struct Item {
+        let id: String
+        let file: String
+        let url: URL
+        let headers: [String: String]
+        /// false = hold the transfer until a non-expensive network (Wi-Fi); iOS resumes it by itself
+        let allowExpensive: Bool
+    }
+
+    /// Queue items, replacing any transfer already running for the same id
+    func enqueue(_ items: [Item], completion: @escaping () -> Void) {
+        let ids = Set(items.map(\.id))
+        session.getAllTasks { [self] tasks in
+            for task in tasks {
+                if let info = Self.parse(task.taskDescription), ids.contains(info.id) {
+                    task.cancel()
+                }
+            }
+            for item in items {
+                var request = URLRequest(url: item.url)
+                for (key, value) in item.headers {
+                    request.setValue(value, forHTTPHeaderField: key)
+                }
+                request.allowsExpensiveNetworkAccess = item.allowExpensive
+                let task = session.downloadTask(with: request)
+                task.taskDescription = "\(item.id)\n\(item.file)"
+                task.resume()
+            }
+            completion()
         }
-        let task = session.downloadTask(with: request)
-        task.taskDescription = "\(id)\n\(file)"
-        task.resume()
     }
 
     func cancel(ids: Set<String>, completion: @escaping () -> Void) {
@@ -224,7 +247,10 @@ public class OfflineMediaPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "clearCoverCache", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "trimCoverCache", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "usage", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "networkStatus", returnType: CAPPluginReturnPromise),
     ]
+
+    private let pathMonitor = NWPathMonitor()
 
     private typealias Manager = OfflineDownloadManager
     private let io = DispatchQueue(label: "cirrus.offline.io", qos: .utility)
@@ -242,6 +268,12 @@ public class OfflineMediaPlugin: CAPPlugin, CAPBridgedPlugin {
         Manager.shared.plugin = self
         // Reconnect to downloads still running from a previous launch
         _ = Manager.shared.session
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            guard let self else { return }
+            let info = self.pathInfo(path)
+            DispatchQueue.main.async { self.notifyListeners("networkChange", data: info) }
+        }
+        pathMonitor.start(queue: io)
     }
 
     @objc func getInfo(_ call: CAPPluginCall) {
@@ -265,17 +297,29 @@ public class OfflineMediaPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         Manager.ensureDirectories()
-        var queued = 0
-        for item in items {
+        let parsed: [Manager.Item] = items.compactMap { item in
             guard let id = item["id"] as? String,
                   let file = (item["file"] as? String).flatMap(Manager.safeName),
                   let urlString = item["url"] as? String,
-                  let url = URL(string: urlString) else { continue }
+                  let url = URL(string: urlString) else { return nil }
             let headers = (item["headers"] as? [String: Any] ?? [:]).compactMapValues { $0 as? String }
-            Manager.shared.enqueue(id: id, file: file, url: url, headers: headers)
-            queued += 1
+            let wifiOnly = item["wifiOnly"] as? Bool ?? false
+            return Manager.Item(id: id, file: file, url: url, headers: headers, allowExpensive: !wifiOnly)
         }
-        call.resolve(["queued": queued])
+        Manager.shared.enqueue(parsed) { call.resolve(["queued": parsed.count]) }
+    }
+
+    @objc func networkStatus(_ call: CAPPluginCall) {
+        call.resolve(pathInfo(pathMonitor.currentPath))
+    }
+
+    private func pathInfo(_ path: NWPath) -> [String: Any] {
+        [
+            "online": path.status == .satisfied,
+            // Cellular and Personal Hotspot count as expensive
+            "expensive": path.isExpensive,
+            "constrained": path.isConstrained,
+        ]
     }
 
     @objc func cancel(_ call: CAPPluginCall) {

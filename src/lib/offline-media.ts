@@ -17,6 +17,16 @@ export interface DownloadItem {
   file: string
   url: string
   headers: Record<string, string>
+  /** Hold the transfer until the phone is on a non-expensive network (Wi-Fi) */
+  wifiOnly?: boolean
+}
+
+export interface NetworkPath {
+  online: boolean
+  /** Cellular or Personal Hotspot */
+  expensive: boolean
+  /** Low Data Mode */
+  constrained: boolean
 }
 
 export interface OfflineUsage {
@@ -45,6 +55,8 @@ interface OfflineMediaPlugin {
   clearCoverCache(): Promise<void>
   trimCoverCache(opts: { max: number }): Promise<{ removed: string[] }>
   usage(): Promise<OfflineUsage>
+  networkStatus(): Promise<NetworkPath>
+  addListener(event: 'networkChange', fn: (e: NetworkPath) => void): Promise<PluginListenerHandle>
   addListener(
     event: 'downloadProgress',
     fn: (e: { id: string; written: number; total: number }) => void,

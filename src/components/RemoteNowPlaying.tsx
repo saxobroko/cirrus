@@ -333,6 +333,22 @@ function interpolateTime(state: PresencePlaybackState | null): number {
 }
 
 const DEVICES_HIDDEN_KEY = 'cirrus.remote.devicesHidden'
+/** Per playback device — receivers and Bluetooth add their own output delay */
+const DEVICE_LYRIC_OFFSETS_KEY = 'cirrus.remote.lyricOffsets'
+const MAX_DEVICE_LYRIC_OFFSET_S = 3
+
+function readDeviceLyricOffsets(): Record<string, number> {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(DEVICE_LYRIC_OFFSETS_KEY) || '{}')
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function formatOffset(s: number): string {
+  return s > 0 ? `+${s.toFixed(1)}s` : `${s.toFixed(1)}s`
+}
 const LYRICS_HIDDEN_KEY = 'cirrus.remote.lyricsHidden'
 
 export function RemoteNowPlaying() {
@@ -375,6 +391,30 @@ export function RemoteNowPlaying() {
       return !v
     })
   }, [])
+  const [deviceLyricOffsets, setDeviceLyricOffsets] = useState(readDeviceLyricOffsets)
+  const deviceLyricOffset = (deviceId && deviceLyricOffsets[deviceId]) || 0
+  const effectiveLyricOffset = lyricOffset + deviceLyricOffset
+  const nudgeDeviceLyricOffset = useCallback(
+    (delta: number | null) => {
+      if (!deviceId) return
+      setDeviceLyricOffsets((prev) => {
+        const raw = delta == null ? 0 : (prev[deviceId] ?? 0) + delta
+        const value = Math.round(
+          Math.min(MAX_DEVICE_LYRIC_OFFSET_S, Math.max(-MAX_DEVICE_LYRIC_OFFSET_S, raw)) * 10,
+        ) / 10
+        const next = { ...prev }
+        if (value === 0) delete next[deviceId]
+        else next[deviceId] = value
+        try {
+          localStorage.setItem(DEVICE_LYRIC_OFFSETS_KEY, JSON.stringify(next))
+        } catch {
+          /* ignore */
+        }
+        return next
+      })
+    },
+    [deviceId],
+  )
   const [lyricsFocus, setLyricsFocus] = useState(false)
   const [followLyrics, setFollowLyrics] = useState(lyricsFollowPref === 'auto')
   const [lines, setLines] = useState<LyricLine[]>([])
@@ -724,6 +764,38 @@ export function RemoteNowPlaying() {
 
   const lyricsTools = (
     <div className="remote-np-lyrics-tools">
+      {synced && lines.length > 0 && deviceId && (
+        <div
+          className="lyric-offset-stepper"
+          title={`Lyric timing for ${selected?.name ?? 'this device'}`}
+        >
+          <button
+            type="button"
+            className="btn btn-ghost btn-xs"
+            aria-label="Lyrics later"
+            onClick={() => nudgeDeviceLyricOffset(-0.1)}
+          >
+            −
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-xs lyric-offset-val"
+            aria-label="Reset lyric timing"
+            disabled={deviceLyricOffset === 0}
+            onClick={() => nudgeDeviceLyricOffset(null)}
+          >
+            {formatOffset(deviceLyricOffset)}
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-xs"
+            aria-label="Lyrics earlier"
+            onClick={() => nudgeDeviceLyricOffset(0.1)}
+          >
+            +
+          </button>
+        </div>
+      )}
       {synced && lines.length > 0 && (
         <button
           type="button"
@@ -763,7 +835,7 @@ export function RemoteNowPlaying() {
         <FocusLyricsList
           lines={lines}
           synced={synced}
-          offset={lyricOffset}
+          offset={effectiveLyricOffset}
           follow={followLyrics}
           showTranslation={lyricsShowTranslation}
           onReleaseFollow={releaseFollow}
@@ -1150,7 +1222,7 @@ export function RemoteNowPlaying() {
                     <LyricPeek
                       lines={lines}
                       synced={synced}
-                      offset={lyricOffset}
+                      offset={effectiveLyricOffset}
                       showTranslation={lyricsShowTranslation}
                     />
                   )}

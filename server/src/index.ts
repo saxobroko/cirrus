@@ -29,6 +29,7 @@ import {
   type UserRecord,
   type UserRole,
 } from './db.js'
+import { registerBeetsRoutes } from './library/beets.js'
 import { getLibraryDb, libraryEnabled, libraryStats } from './library/db.js'
 import { importFromNavidrome } from './library/import-navidrome.js'
 import { getScanProgress, startLibraryScan } from './library/scanner.js'
@@ -53,6 +54,7 @@ import { getRenderer, listRenderers, startRendererDiscovery } from './renderers.
 import {
   ensureRendererSession,
   getRendererSession,
+  probeLiveStream,
   rendererDeviceId,
   rendererSessionSummary,
   type RendererContext,
@@ -976,12 +978,17 @@ async function main() {
         repeat: z.enum(['off', 'all', 'one']).optional(),
         /** Track the client last saw playing — a mismatch means its view is stale */
         expectSongId: z.string().optional(),
+        /**
+         * Pick up a Cirrus stream the receiver is already playing instead of
+         * loading this queue's track. `require`: do nothing if there isn't one.
+         */
+        join: z.enum(['prefer', 'require']).optional(),
       })
       .safeParse(req.body)
     if (!parsed.success || parsed.data.index >= parsed.data.songs.length) {
       return reply.code(400).send({ error: 'Invalid queue' })
     }
-    const { songs, index, startTime, playing, repeat, expectSongId } = parsed.data
+    const { songs, index, startTime, playing, repeat, expectSongId, join } = parsed.data
     const existing = getRendererSession(id)
     if (existing && existing.ctx.userId === user.id && expectSongId) {
       const current = existing.queue[existing.index]?.id
@@ -998,10 +1005,22 @@ async function main() {
     const ctx = await rendererContext(user)
     if ('error' in ctx) return reply.code(400).send({ error: ctx.error })
 
+    const orphaned = !existing || (existing.ctx.userId === user.id && !existing.loadedOnRenderer)
+    const probe = () => probeLiveStream(renderer)
+    const live =
+      join && orphaned
+        ? await (existing ? existing.exec(probe) : probe()).catch(() => null)
+        : null
+    if (join === 'require' && !live) {
+      return reply.code(409).send({ error: `Nothing to pick up on ${renderer.name}` })
+    }
+
     const session = ensureRendererSession(renderer, ctx)
     try {
       await session.exec(() =>
-        session.setQueue(songs as PresenceSong[], index, { startTime, playing, repeat }),
+        live
+          ? session.adopt(live, songs as PresenceSong[], index, repeat)
+          : session.setQueue(songs as PresenceSong[], index, { startTime, playing, repeat }),
       )
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
@@ -1009,6 +1028,7 @@ async function main() {
     }
     return {
       deviceId: session.deviceId,
+      joined: Boolean(live),
       state: getDevice(user.id, session.deviceId)?.state ?? null,
     }
   })
@@ -1550,6 +1570,8 @@ async function main() {
       return reply.send(nodeStream)
     },
   })
+
+  registerBeetsRoutes(app, { requireAdmin })
 
   // Serve SPA in production.
   // Cache policy matters here: hashed /assets are immutable, but index.html

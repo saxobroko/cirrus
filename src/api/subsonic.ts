@@ -632,12 +632,14 @@ export async function getGenres(config: ServerConfig) {
   return body.genres?.genre ?? []
 }
 
-export async function scrobble(config: ServerConfig, id: string, submission = true) {
-  await subsonicFetch(config, 'scrobble.view', {
-    id,
-    submission,
-    time: Date.now(),
-  })
+/** `time` is when the song was played (ms) — queued offline plays keep their original time */
+export async function scrobble(
+  config: ServerConfig,
+  id: string,
+  submission = true,
+  time = Date.now(),
+) {
+  await subsonicFetch(config, 'scrobble.view', { id, submission, time })
 }
 
 export async function star(config: ServerConfig, id: string) {

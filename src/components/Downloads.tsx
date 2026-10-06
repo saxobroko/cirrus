@@ -25,6 +25,7 @@ import {
 import { CoverArt } from './CoverArt'
 import { EmptyState } from './EmptyState'
 import { SongTable } from './SongTable'
+import { SyncStatusRow } from './SyncLog'
 import {
   IconCheck,
   IconCloudOff,
@@ -33,6 +34,7 @@ import {
   IconRefresh,
   IconShuffle,
   IconTrash,
+  IconWifi,
   IconX,
 } from './Icons'
 
@@ -196,6 +198,9 @@ export function DownloadsView() {
   const removeCollection = useDownloadsStore((s) => s.removeCollection)
   const progress = useDownloadProgress()
   const offline = useNetworkStore((s) => s.offline)
+  const metered = useNetworkStore((s) => s.metered)
+  const wifiOnly = useDownloadsStore((s) => s.wifiOnly)
+  const waitingForWifi = wifiOnly && metered
   const playQueue = usePlayerStore((s) => s.playQueue)
   const navigate = useLibraryStore((s) => s.navigate)
   const loadAlbum = useLibraryStore((s) => s.loadAlbum)
@@ -273,15 +278,21 @@ export function DownloadsView() {
         {usage?.freeBytes ? ` · ${formatBytes(usage.freeBytes)} free on this iPhone` : ''}
       </p>
 
+      <SyncStatusRow />
+
       {(pending.length > 0 || failed.length > 0) && (
         <div className="prefs-card downloads-queue">
           {pending.length > 0 && (
             <div className="downloads-queue-row">
-              <span className="download-spinner" aria-hidden />
+              {waitingForWifi ? <IconWifi size={16} /> : <span className="download-spinner" aria-hidden />}
               <div className="downloads-queue-text">
                 <strong>
-                  Downloading {pending.length} song{pending.length === 1 ? '' : 's'}
+                  {waitingForWifi ? 'Waiting for Wi-Fi' : 'Downloading'} · {pending.length} song
+                  {pending.length === 1 ? '' : 's'}
                 </strong>
+                {waitingForWifi && (
+                  <span className="muted">Wi-Fi only is on in Settings — downloads resume on Wi-Fi</span>
+                )}
                 <div
                   className="download-progress"
                   style={{
@@ -403,6 +414,8 @@ export function DownloadsView() {
 export function OfflineSettingsCard() {
   const quality = useDownloadsStore((s) => s.quality)
   const setQuality = useDownloadsStore((s) => s.setQuality)
+  const wifiOnly = useDownloadsStore((s) => s.wifiOnly)
+  const setWifiOnly = useDownloadsStore((s) => s.setWifiOnly)
   const removeAll = useDownloadsStore((s) => s.removeAll)
   const trackCount = useDownloadsStore((s) => Object.keys(s.tracks).length)
   const navigate = useLibraryStore((s) => s.navigate)
@@ -448,6 +461,14 @@ export function OfflineSettingsCard() {
           <option value="original">Original file</option>
         </select>
       </div>
+
+      <label className="prefs-toggle">
+        <div className="prefs-label">
+          <strong>Download on Wi-Fi only</strong>
+          <span>On mobile data or a hotspot, downloads wait and resume on Wi-Fi</span>
+        </div>
+        <input type="checkbox" checked={wifiOnly} onChange={(e) => setWifiOnly(e.target.checked)} />
+      </label>
 
       <div className="prefs-row">
         <div className="prefs-label">

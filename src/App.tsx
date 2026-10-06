@@ -44,6 +44,7 @@ import { startNowPlayingWidgetSync } from './lib/now-playing-widget'
 import { startCarPlayBridge } from './lib/carplay'
 import { initCoverCache } from './lib/cover-cache'
 import { useDownloadsStore } from './stores/downloads'
+import { useOutboxStore } from './stores/outbox'
 import { warmStart } from './lib/warm-start'
 import './App.css'
 
@@ -196,7 +197,10 @@ export default function App() {
     const stopReconnect = onReconnect(() => {
       const cfg = useConfigStore.getState().server
       if (!cfg) return
-      void useLikedStore.getState().hydrate(cfg, { force: true })
+      void useOutboxStore
+        .getState()
+        .flush(cfg)
+        .finally(() => useLikedStore.getState().hydrate(cfg, { force: true }))
       useLibraryStore.getState().refreshAfterReconnect(cfg)
       if (useAuthStore.getState().user) void usePrefsStore.getState().pullFromCloud()
     })
@@ -323,7 +327,8 @@ export default function App() {
 
   useEffect(() => {
     if (server && connected) {
-      void useLikedStore.getState().hydrate(server)
+      const flush = isOffline() ? Promise.resolve() : useOutboxStore.getState().flush(server)
+      void flush.finally(() => useLikedStore.getState().hydrate(server))
       // Preload recently-added (and soft-warm other tabs) so menu flicks stay smooth
       warmLibrary(server)
       // Honour start-tab preference once connected

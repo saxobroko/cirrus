@@ -83,8 +83,28 @@ export function tokenizeLyric(text: string): string[] {
 }
 
 /**
- * Estimate per-word timings between `start` and `end` by character weight.
- * Softens short words so “I / a / the” aren’t blinks.
+ * Rough sung-syllable count. Latin script: vowel groups minus a silent final
+ * "e"; other scripts: one beat per letter (CJK lines are one token).
+ */
+export function syllableCount(token: string): number {
+  const word = token.toLowerCase().replace(/[^\p{L}']/gu, '')
+  if (!word) return 1
+  if (!/^[a-z']+$/.test(word)) return Math.max(1, [...word].length)
+  let n = (word.match(/[aeiouy]+/g) ?? []).length
+  if (n > 1 && /[^aeiouy]e$/.test(word) && !/[^aeiouy]le$/.test(word)) n -= 1
+  return Math.max(1, n)
+}
+
+/** Seconds a line can plausibly take to sing; the rest of a gap is held/instrumental. */
+const SECONDS_PER_SYLLABLE = 0.5
+const LINE_TAIL_SEC = 0.75
+/** Lines tend to land on a held final note. */
+const LAST_WORD_WEIGHT = 1.5
+
+/**
+ * Estimate per-word timings for a line starting at `start` with the next line
+ * at `end`. Weights words by syllables and caps the sung span, so a line
+ * before an instrumental break doesn't crawl across the whole gap.
  */
 export function estimateWordTimings(
   text: string,
@@ -93,23 +113,24 @@ export function estimateWordTimings(
 ): LyricWord[] {
   const tokens = tokenizeLyric(text)
   if (!tokens.length) return []
+
+  const syllables = tokens.map(syllableCount)
+  const totalSyllables = syllables.reduce((a, b) => a + b, 0)
+  const cap = totalSyllables * SECONDS_PER_SYLLABLE + LINE_TAIL_SEC
+  const usable = Math.min(Math.max(0.45, end - start) * 0.9, cap)
+
   if (tokens.length === 1) {
-    return [{ text: tokens[0]!, start, end: Math.max(end, start + 0.4) }]
+    return [{ text: tokens[0]!, start, end: start + Math.max(0.4, usable) }]
   }
 
-  const weights = tokens.map((tok) => {
-    const n = Math.max(1, tok.trim().length)
-    return Math.pow(n, 0.85) + 0.6
-  })
+  const weights = syllables.map(
+    (s, i) => (s + 0.5) * (i === tokens.length - 1 ? LAST_WORD_WEIGHT : 1),
+  )
   const total = weights.reduce((a, b) => a + b, 0)
-  const span = Math.max(0.45, end - start)
-  const usable = span * 0.9
   let t = start
   const words: LyricWord[] = []
   for (let i = 0; i < tokens.length; i++) {
-    const dur = (weights[i]! / total) * usable
-    const wEnd =
-      i === tokens.length - 1 ? Math.max(end, t + dur) : t + Math.max(0.08, dur)
+    const wEnd = t + Math.max(0.08, (weights[i]! / total) * usable)
     words.push({ text: tokens[i]!, start: t, end: wEnd })
     t = wEnd
   }
