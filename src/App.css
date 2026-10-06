@@ -3681,6 +3681,83 @@ html.reduce-motion .intro-splash--exit {
   color: #f87171;
 }
 
+.tools-progress {
+  margin: 0 0 0.6rem;
+}
+
+.tools-coverage {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+  margin-bottom: 0.4rem;
+}
+
+.tools-coverage .btn {
+  flex-shrink: 0;
+}
+
+.prefs-label .tools-needs {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  margin-top: 0.3rem;
+}
+
+.prefs-label .tools-need {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #fbbf24;
+  font-variant-numeric: tabular-nums;
+}
+
+.prefs-label .tools-need--clear {
+  color: #34d399;
+}
+
+.tools-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin-bottom: 0.35rem;
+}
+
+.tools-progress-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.tools-progress-bar > div {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.4s ease;
+}
+
+.tools-progress-bar.indeterminate > div {
+  width: 30%;
+  animation: tools-progress-slide 1.2s ease-in-out infinite;
+}
+
+@keyframes tools-progress-slide {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(340%); }
+}
+
+.tools-progress-count {
+  margin: 0.35rem 0 0;
+  font-size: 0.9rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 .tools-log {
   margin: 0 0 0.6rem;
   padding: 0.6rem 0.7rem;

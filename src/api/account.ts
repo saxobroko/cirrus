@@ -423,6 +423,17 @@ export interface BeetsJob {
   endedAt: string | null
   exitCode: number | null
   lineCount: number
+  progress: BeetsProgress | null
+}
+
+export interface BeetsProgress {
+  step: number
+  steps: number
+  label: string
+  unit: 'songs' | 'albums' | null
+  done: number
+  total: number | null
+  stepStartedAt: string
 }
 
 export interface BeetsAction {
@@ -463,6 +474,27 @@ export async function adminBeetsJob(id: string, since = 0) {
   return api<{ job: BeetsJob; lines: string[]; next: number }>(
     `/api/admin/beets/jobs/${encodeURIComponent(id)}?since=${since}`,
   )
+}
+
+export interface BeetsNeed {
+  count: number
+  of: number | null
+  unit: 'songs' | 'albums'
+  text: string
+  clear?: string
+}
+
+export interface BeetsNeeds {
+  computedAt: string
+  beetsSongs: number | null
+  beetsAlbums: number | null
+  librarySongs: number | null
+  items: Record<string, BeetsNeed[]>
+  error: string | null
+}
+
+export async function adminBeetsNeeds(refresh = false) {
+  return api<BeetsNeeds>(`/api/admin/beets/needs${refresh ? '?refresh=1' : ''}`)
 }
 
 export async function adminBeetsCancel() {

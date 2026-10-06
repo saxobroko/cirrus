@@ -3,14 +3,25 @@ import {
   adminBeetsCancel,
   adminBeetsConfig,
   adminBeetsJob,
+  adminBeetsNeeds,
   adminBeetsRun,
   adminBeetsSaveConfig,
   adminBeetsStatus,
   type BeetsAction,
   type BeetsJob,
+  type BeetsNeed,
+  type BeetsNeeds,
   type BeetsStatus,
 } from '../api/account'
-import { IconDisc, IconList, IconMusic, IconSettings, IconSparkles, IconX } from './Icons'
+import {
+  IconDisc,
+  IconList,
+  IconMusic,
+  IconRefresh,
+  IconSettings,
+  IconSparkles,
+  IconX,
+} from './Icons'
 
 const GROUPS: { id: BeetsAction['group']; title: string; icon: typeof IconMusic }[] = [
   { id: 'import', title: 'Import', icon: IconMusic },
@@ -26,10 +37,78 @@ const STATUS_LABEL: Record<BeetsJob['status'], string> = {
   cancelled: 'Cancelled',
 }
 
+function duration(s: number): string {
+  if (s < 60) return `${s}s`
+  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`
+  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`
+}
+
 function elapsed(job: BeetsJob): string {
   const end = job.endedAt ? new Date(job.endedAt).getTime() : Date.now()
-  const s = Math.max(0, Math.round((end - new Date(job.startedAt).getTime()) / 1000))
-  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`
+  return duration(Math.max(0, Math.round((end - new Date(job.startedAt).getTime()) / 1000)))
+}
+
+function JobProgress({ job }: { job: BeetsJob }) {
+  const p = job.progress
+  if (!p) return null
+  const running = job.status === 'running'
+  const counted = p.total !== null && p.total > 0
+  const pct = counted ? Math.min(100, (p.done / p.total!) * 100) : 0
+  let eta = ''
+  if (running && counted && p.done > 0 && p.done < p.total!) {
+    const spent = (Date.now() - new Date(p.stepStartedAt).getTime()) / 1000
+    const left = Math.round((spent / p.done) * (p.total! - p.done))
+    if (spent > 5) eta = `about ${duration(left)} left`
+  }
+  const unit = p.unit ?? 'items'
+  return (
+    <div className="tools-progress">
+      <div className="tools-progress-meta">
+        <span>
+          {p.steps > 1 ? `Step ${p.step} of ${p.steps} · ` : ''}
+          {p.label}
+        </span>
+        {eta && <span>{eta}</span>}
+      </div>
+      <div
+        className={`tools-progress-bar ${running && !counted ? 'indeterminate' : ''}`}
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={counted ? p.total! : undefined}
+        aria-valuenow={counted ? p.done : undefined}
+      >
+        <div
+          style={{
+            width: counted ? `${pct}%` : job.status === 'done' ? '100%' : undefined,
+          }}
+        />
+      </div>
+      {p.unit && (
+        <p className="tools-progress-count">
+          {p.total === null && running && p.done === 0
+            ? `Counting ${unit}…`
+            : counted
+              ? `${p.done.toLocaleString()} of ${p.total!.toLocaleString()} ${unit}`
+              : `${p.done.toLocaleString()} ${unit}`}
+        </p>
+      )}
+    </div>
+  )
+}
+
+function NeedLines({ needs }: { needs: BeetsNeed[] | undefined }) {
+  if (!needs?.length) return null
+  return (
+    <span className="tools-needs">
+      {needs.map((n) => (
+        <span key={n.text} className={`tools-need ${n.count === 0 && n.clear ? 'tools-need--clear' : ''}`}>
+          {n.count === 0 && n.clear
+            ? n.clear
+            : `${n.count.toLocaleString()}${n.of !== null ? ` of ${n.of.toLocaleString()}` : ''} ${n.unit} ${n.text}`}
+        </span>
+      ))}
+    </span>
+  )
 }
 
 export function LibraryTools() {
@@ -45,6 +124,9 @@ export function LibraryTools() {
   const logRef = useRef<HTMLPreElement>(null)
   const jobCardRef = useRef<HTMLDivElement>(null)
   const revealJob = useRef(false)
+
+  const [needs, setNeeds] = useState<BeetsNeeds | null>(null)
+  const [needsLoading, setNeedsLoading] = useState(false)
 
   const [configOpen, setConfigOpen] = useState(false)
   const [configText, setConfigText] = useState('')
@@ -62,6 +144,21 @@ export function LibraryTools() {
       return null
     }
   }, [])
+
+  const loadNeeds = useCallback(async (force = false) => {
+    setNeedsLoading(true)
+    try {
+      setNeeds(await adminBeetsNeeds(force))
+    } catch {
+      /* counts are optional */
+    } finally {
+      setNeedsLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadNeeds()
+  }, [loadNeeds])
 
   useEffect(() => {
     void refresh().then((s) => {
@@ -88,6 +185,7 @@ export function LibraryTools() {
           timer = window.setTimeout(() => void tick(), 1000)
         } else {
           void refresh()
+          void loadNeeds()
         }
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e))
@@ -98,7 +196,7 @@ export function LibraryTools() {
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [jobId, refresh])
+  }, [jobId, refresh, loadNeeds])
 
   useEffect(() => {
     const el = logRef.current
@@ -193,6 +291,26 @@ export function LibraryTools() {
             {status.inboxExists ? '' : ' (not mounted)'}
           </p>
         )}
+        {needs && (
+          <div className="tools-coverage">
+            <span>
+              {needs.beetsSongs === null
+                ? 'beets hasn’t imported anything yet'
+                : needs.librarySongs !== null
+                  ? `beets manages ${needs.beetsSongs.toLocaleString()} of ${needs.librarySongs.toLocaleString()} songs. Cover, lyrics, genre and ReplayGain counts only include those.`
+                  : `beets manages ${needs.beetsSongs.toLocaleString()} songs`}
+            </span>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm touch-44"
+              disabled={needsLoading}
+              onClick={() => void loadNeeds(true)}
+            >
+              <IconRefresh size={14} /> {needsLoading ? 'Counting…' : 'Recount'}
+            </button>
+          </div>
+        )}
+        {needs?.error && <p className="field-hint">{needs.error}</p>}
         {status?.available && !status.libraryWritable && (
           <div className="alert alert-error">
             The music folder is read-only on the server. Remove <code>:ro</code> from the
@@ -210,6 +328,7 @@ export function LibraryTools() {
               {STATUS_LABEL[job.status]} · {elapsed(job)}
             </span>
           </div>
+          <JobProgress job={job} />
           <pre ref={logRef} className="tools-log">
             {lines.length ? lines.join('\n') : 'Waiting for output…'}
           </pre>
@@ -247,6 +366,7 @@ export function LibraryTools() {
                   <div className="prefs-label">
                     <strong>{a.label}</strong>
                     <span>{a.unavailable ?? a.description}</span>
+                    <NeedLines needs={needs?.items[a.id]} />
                   </div>
                   <button
                     type="button"
