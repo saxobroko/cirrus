@@ -13,7 +13,11 @@ import {
   IconShield,
   IconRadio,
   IconCirrusMark,
+  IconDownload,
+  IconSpeaker,
+  IconChart,
 } from './Icons'
+import { offlineSupported } from '../lib/offline-media'
 import { cloudflareModeLabel } from '../lib/sw-bridge'
 import { isCloudflareEnabled } from '../lib/cloudflare'
 import { setConnectionMode, useConnectionStore } from '../lib/connection-mode'
@@ -28,6 +32,7 @@ const nav: { id: ViewId; label: string; icon: typeof IconHome }[] = [
   { id: 'genres', label: 'Genres', icon: IconList },
   { id: 'stars', label: 'Liked Songs', icon: IconHeart },
   { id: 'history', label: 'History', icon: IconList },
+  { id: 'stats', label: 'Stats', icon: IconChart },
   { id: 'libraryHealth', label: 'Library health', icon: IconShield },
   { id: 'settings', label: 'You', icon: IconSettings },
 ]
@@ -57,7 +62,10 @@ export function Sidebar() {
       </div>
 
       <nav className="sidebar-nav">
-        {nav.map((item) => {
+        {(offlineSupported()
+          ? [...nav.slice(0, -1), { id: 'downloads' as ViewId, label: 'Downloads', icon: IconDownload }, ...nav.slice(-1)]
+          : nav
+        ).map((item) => {
           const active =
             view === item.id ||
             (item.id === 'albums' && view === 'album') ||
@@ -94,6 +102,12 @@ export function Sidebar() {
             <IconRadio size={18} />
             <span>{autoplay ? 'Autoplay on' : 'Autoplay'}</span>
           </button>
+        )}
+        {!direct && (
+          <a href="/remote" className="nav-item" title="Control playback on another device">
+            <IconSpeaker size={18} />
+            <span>Remote</span>
+          </a>
         )}
       </nav>
 

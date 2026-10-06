@@ -48,6 +48,7 @@ export function AlbumRail({
   action,
   reason,
   size = 'comfortable',
+  onOpen,
 }: {
   title: string
   albums: Album[]
@@ -56,6 +57,7 @@ export function AlbumRail({
   /** Explainable discovery copy under the title */
   reason?: string | null
   size?: HomeSectionSize
+  onOpen?: (album: Album) => void
 }) {
   const server = useConfigStore((s) => s.server)
   const loadAlbum = useLibraryStore((s) => s.loadAlbum)
@@ -84,6 +86,7 @@ export function AlbumRail({
                 onClick={() => {
                   pushAlbum(album)
                   if (server) void loadAlbum(server, album.id)
+                  onOpen?.(album)
                 }}
               >
                 <div className="rail-card-art">

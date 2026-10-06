@@ -4,13 +4,15 @@
  * - OpenSubsonic structured / plain responses
  * - LRCLIB fallback (self-hosted via CIRRUS_LRCLIB_URL, then public)
  */
+import { readFile } from 'node:fs/promises'
 import type { ILyricsTag } from 'music-metadata'
+import { cleanLyricsText, type LyricsHints } from './lyrics-junk.js'
 
 export type StoredLyrics = {
   /** Plain text or LRC ([mm:ss.xx]line) */
   text: string
   synced: boolean
-  source: 'embedded' | 'lrclib'
+  source: 'embedded' | 'sidecar' | 'lrclib'
 }
 
 export type StructuredLine = { start?: number; value: string }
@@ -58,6 +60,7 @@ function lrclibBases(): string[] {
 /** Extract best lyrics from music-metadata common.lyrics tags. */
 export function extractEmbeddedLyrics(
   tags: ILyricsTag[] | undefined,
+  hints: LyricsHints = {},
 ): StoredLyrics | null {
   if (!tags?.length) return null
 
@@ -79,15 +82,16 @@ export function extractEmbeddedLyrics(
           return `[${mm}:${ss}.${ff}]${l.text || ''}`
         })
         .join('\n')
-      if (lrc.trim()) {
-        return { text: lrc, synced: true, source: 'embedded' }
+      const cleaned = cleanLyricsText(lrc, hints)
+      if (cleaned) {
+        return { text: cleaned, synced: true, source: 'embedded' }
       }
     }
   }
 
   // Plain / unsynced
   for (const tag of tags) {
-    const plain = (tag.text || '').trim()
+    const plain = cleanLyricsText(tag.text, hints)
     if (plain) {
       // Detect LRC-style plain text
       const looksLrc = /\[\d{1,2}:\d{2}/.test(plain)
@@ -100,6 +104,23 @@ export function extractEmbeddedLyrics(
   }
 
   return null
+}
+
+/** Read `song.lrc` next to the audio file (lrcsmith / other taggers). */
+export async function readSidecarLyrics(
+  audioPath: string,
+  hints: LyricsHints = {},
+): Promise<StoredLyrics | null> {
+  const lrcPath = audioPath.replace(/\.[^./\\]+$/, '') + '.lrc'
+  let raw: string
+  try {
+    raw = await readFile(lrcPath, 'utf8')
+  } catch {
+    return null
+  }
+  const text = cleanLyricsText(raw.replace(/^\uFEFF/, ''), hints)
+  if (!text) return null
+  return { text, synced: /\[\d{1,2}:\d{2}/.test(text), source: 'sidecar' }
 }
 
 /** Parse stored text into OpenSubsonic structured lines. start is ms. */
@@ -141,8 +162,20 @@ export function parseStoredToStructured(
     lang: 'xxx',
     kind: 'main',
     synced: Boolean(syncedHint || anyTimed),
-    line: lines,
+    line: anyTimed ? orderByStart(lines) : lines,
   }
+}
+
+/** Stable time order; untimed lines stay with the line before them. */
+function orderByStart(lines: StructuredLine[]): StructuredLine[] {
+  let key = -Infinity
+  return lines
+    .map((line, i) => {
+      if (line.start != null) key = line.start
+      return { line, key, i }
+    })
+    .sort((a, b) => (a.key === b.key ? a.i - b.i : a.key - b.key))
+    .map((x) => x.line)
 }
 
 /**
@@ -282,12 +315,11 @@ export async function fetchLrclibLyrics(
     if (hit.instrumental) {
       return { text: '♪ Instrumental', synced: false, source: 'lrclib' }
     }
-    if (hit.syncedLyrics?.trim()) {
-      return { text: hit.syncedLyrics.trim(), synced: true, source: 'lrclib' }
-    }
-    if (hit.plainLyrics?.trim()) {
-      return { text: hit.plainLyrics.trim(), synced: false, source: 'lrclib' }
-    }
+    const hints = { title, artist }
+    const synced = cleanLyricsText(hit.syncedLyrics, hints)
+    if (synced) return { text: synced, synced: true, source: 'lrclib' }
+    const plain = cleanLyricsText(hit.plainLyrics, hints)
+    if (plain) return { text: plain, synced: false, source: 'lrclib' }
   }
   return null
 }

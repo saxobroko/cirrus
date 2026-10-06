@@ -17,6 +17,14 @@ import {
 } from './lib/sw-bridge'
 import { probeHostLan, probeMusicLan, startLanRouteWatch } from './lib/lan-route'
 import { setConnectionMode, useConnectionStore } from './lib/connection-mode'
+import {
+  isNetworkError,
+  isOffline,
+  markServerUnreachable,
+  OfflineError,
+  onReconnect,
+  startNetworkWatch,
+} from './lib/network'
 import { Login } from './components/Login'
 import { Setup } from './components/Setup'
 import { Sidebar } from './components/Sidebar'
@@ -34,6 +42,10 @@ import { getCurrentSong, usePlayerStore } from './stores/player'
 import { isRemotePath, startPresenceSync } from './lib/presence-sync'
 import { startNowPlayingWidgetSync } from './lib/now-playing-widget'
 import { startCarPlayBridge } from './lib/carplay'
+import { initCoverCache } from './lib/cover-cache'
+import { useDownloadsStore } from './stores/downloads'
+import { useOutboxStore } from './stores/outbox'
+import { warmStart } from './lib/warm-start'
 import './App.css'
 
 function ConnectedShell({
@@ -129,9 +141,13 @@ export default function App() {
   const loadFromAccount = useConfigStore((s) => s.loadFromAccount)
   const resetLocal = useConfigStore((s) => s.resetLocal)
 
-  const [booting, setBooting] = useState(true)
+  const [booting, setBooting] = useState(!warmStart)
   const [bootError, setBootError] = useState<string | null>(null)
-  const [showIntro, setShowIntro] = useState(true)
+  // Brand intro only when we actually have to wait (first launch, signed out, setup)
+  const [showIntro, setShowIntro] = useState(!warmStart)
+  // Cached session on screen — boot re-checks it in the background
+  const revalidateRef = useRef(warmStart)
+  const authCheckRef = useRef<Promise<unknown>>(Promise.resolve())
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
   const dismissIntro = useCallback(() => setShowIntro(false), [])
@@ -162,12 +178,41 @@ export default function App() {
     }
     void registerServiceWorker()
     startLanRouteWatch(() => useConfigStore.getState().server)
-    void probeHostLan().finally(() => bootstrapAuth())
+    startNetworkWatch(async () => {
+      const cfg = useConfigStore.getState().server
+      if (!cfg) return false
+      try {
+        await probeMusicLan(cfg)
+        const info = await ping(cfg)
+        useConfigStore.getState().setConnected(true, {
+          type: info.type,
+          version: info.version,
+          serverVersion: info.serverVersion,
+        })
+        return true
+      } catch {
+        return false
+      }
+    })
+    const stopReconnect = onReconnect(() => {
+      const cfg = useConfigStore.getState().server
+      if (!cfg) return
+      void useOutboxStore
+        .getState()
+        .flush(cfg)
+        .finally(() => useLikedStore.getState().hydrate(cfg, { force: true }))
+      useLibraryStore.getState().refreshAfterReconnect(cfg)
+      if (useAuthStore.getState().user) void usePrefsStore.getState().pullFromCloud()
+    })
+    authCheckRef.current = probeHostLan().finally(() => bootstrapAuth())
+    return stopReconnect
   }, [bootstrapAuth])
 
   // iOS widget: mirror now playing, run its buttons, open NP from a widget tap
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return
+    void initCoverCache()
+    void useDownloadsStore.getState().init()
     const stopWidgetSync = startNowPlayingWidgetSync()
     const stopCarPlay = startCarPlayBridge()
     const urlListener = import('@capacitor/app').then(({ App }) =>
@@ -215,22 +260,30 @@ export default function App() {
     if (authBooting) return
 
     if (!direct && !user) {
+      revalidateRef.current = false
       resetLocal()
       setBooting(false)
       return
     }
 
     let cancelled = false
+    const revalidate = revalidateRef.current
     ;(async () => {
-      setBooting(true)
+      if (!revalidate) setBooting(true)
       setBootError(null)
       try {
-        await loadFromAccount()
+        if (revalidate) {
+          // Same order as a cold boot: host LAN route + account first
+          await authCheckRef.current
+          if (cancelled) return
+        }
+        await loadFromAccount({ revalidate })
         const cfg = useConfigStore.getState().server
         if (cfg) {
           await syncServiceWorkerAuth(cfg)
-          await probeMusicLan(cfg)
+          if (!isOffline()) await probeMusicLan(cfg)
           try {
+            if (isOffline()) throw new OfflineError()
             const info = await ping(cfg)
             if (!cancelled) {
               setConnected(true, {
@@ -241,13 +294,23 @@ export default function App() {
             }
           } catch (e) {
             if (!cancelled) {
-              setConnected(false)
-              setBootError(e instanceof Error ? e.message : String(e))
+              if (isNetworkError(e)) {
+                // Unreachable, not misconfigured: open the player on the
+                // on-device library and reconnect in the background
+                markServerUnreachable()
+                setConnected(true)
+              } else {
+                setConnected(false)
+                setBootError(e instanceof Error ? e.message : String(e))
+              }
             }
           }
         }
       } finally {
-        if (!cancelled) setBooting(false)
+        if (!cancelled) {
+          revalidateRef.current = false
+          setBooting(false)
+        }
       }
     })()
 
@@ -264,7 +327,8 @@ export default function App() {
 
   useEffect(() => {
     if (server && connected) {
-      void useLikedStore.getState().hydrate(server)
+      const flush = isOffline() ? Promise.resolve() : useOutboxStore.getState().flush(server)
+      void flush.finally(() => useLikedStore.getState().hydrate(server))
       // Preload recently-added (and soft-warm other tabs) so menu flicks stay smooth
       warmLibrary(server)
       // Honour start-tab preference once connected

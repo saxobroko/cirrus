@@ -6,6 +6,7 @@ import { useLibraryStore, type AlbumSortId } from '../stores/library'
 import { usePlayerStore } from '../stores/player'
 import { AlbumGrid } from './AlbumGrid'
 import { AlbumRail, SongRail } from './HorizontalRail'
+import { MoreByArtistRow } from './MoreByArtistRow'
 import { SongTable } from './SongTable'
 import { CoverArt } from './CoverArt'
 import { ExplicitBadge } from './ExplicitBadge'
@@ -19,6 +20,7 @@ import { analyzeLibraryHealth } from '../lib/library-health'
 import {
   DEFAULT_HOME_SECTIONS,
   HOME_SECTION_LABELS,
+  lyricsProvidersSummary,
   type HomeSectionConfig,
   type HomeSectionId,
 } from '../stores/prefs'
@@ -55,8 +57,22 @@ import {
 } from '../api/account'
 import { clearLyricsSessionCache } from '../lib/lyrics'
 import { clearTranslationCache } from '../api/translate-lyrics'
+import { LyricsProvidersSheet } from './LyricsProvidersSheet'
 import { AdminPanel } from './AdminPanel'
+import {
+  CollectionDownloadButton,
+  DownloadsView,
+  OfflineBanner,
+  OfflineSettingsCard,
+} from './Downloads'
+import { SyncLogCard } from './SyncLog'
+import { offlineSupported } from '../lib/offline-media'
+import { LIKED_KEY } from '../stores/downloads'
 import { ImportNavidrome } from './ImportNavidrome'
+import { ListenBrainzStats } from './ListenBrainzStats'
+import { LibraryTools } from './LibraryTools'
+import { normalizeLbUser } from '../api/listenbrainz'
+import type { ReplayGainMode } from '../lib/replay-gain'
 import {
   IconPlay,
   IconSearch,
@@ -78,6 +94,8 @@ import {
   IconList,
   IconDisc,
   IconUsers,
+  IconDownload,
+  IconMusic,
 } from './Icons'
 
 function greetingForHour(h: number): string {
@@ -98,6 +116,12 @@ const ALBUM_SORTS: { id: AlbumSortId; label: string }[] = [
 ]
 
 const SLEEP_OPTIONS: SleepMinutes[] = [0, 5, 15, 30, 45, 60, 90]
+
+const REPLAY_GAIN_DB_STEPS = Array.from({ length: 31 }, (_, i) => 15 - i)
+
+function formatDb(db: number): string {
+  return `${db > 0 ? '+' : ''}${db} dB`
+}
 
 export function MainView() {
   const server = useConfigStore((s) => s.server)
@@ -201,6 +225,7 @@ export function MainView() {
   const [pageAnim, setPageAnim] = useState<'forward' | 'back' | 'none'>('none')
   const prevViewRef = useRef(view)
   const [displayNameDraft, setDisplayNameDraft] = useState(prefs.displayName)
+  const [lbDraft, setLbDraft] = useState(prefs.listenbrainzUser)
   const [pwCurrent, setPwCurrent] = useState('')
   const [pwNew, setPwNew] = useState('')
   const [pwNew2, setPwNew2] = useState('')
@@ -208,6 +233,7 @@ export function MainView() {
   const [accountErr, setAccountErr] = useState<string | null>(null)
   const [accountBusy, setAccountBusy] = useState(false)
   const [customizeHome, setCustomizeHome] = useState(false)
+  const [lyricsProvidersOpen, setLyricsProvidersOpen] = useState(false)
   const [albumFavOnly, setAlbumFavOnly] = useState(false)
   const [albumMissingArt, setAlbumMissingArt] = useState(false)
   const [albumYearSort, setAlbumYearSort] = useState(false)
@@ -254,6 +280,10 @@ export function MainView() {
   }, [prefs.displayName])
 
   useEffect(() => {
+    setLbDraft(prefs.listenbrainzUser)
+  }, [prefs.listenbrainzUser])
+
+  useEffect(() => {
     if (!server) return
     // Cached lists: no re-fetch / re-sort when flicking between tabs
     if (view === 'home') void loadHome(server)
@@ -262,7 +292,8 @@ export function MainView() {
     if (view === 'playlists') void loadPlaylists(server)
     if (view === 'genres') void loadGenres(server)
     if (view === 'stars') {
-      void loadStarred(server)
+      // Liked store already holds getStarred2's songs; only fetch when it has none
+      if (!useLikedStore.getState().songs.length) void loadStarred(server)
       void hydrateLiked(server)
     }
   }, [
@@ -291,10 +322,13 @@ export function MainView() {
       'home',
       'stars',
       'search',
+      'downloads',
+      'stats',
     ])
     let dir: 'forward' | 'back' = 'forward'
     if (detailViews.has(prev) && listViews.has(view)) dir = 'back'
     else if (listViews.has(prev) && detailViews.has(view)) dir = 'forward'
+    else if (prev === 'libraryTools' && view === 'settings') dir = 'back'
     else if (prev === 'settings' || view === 'settings') dir = 'forward'
     setPageAnim(dir)
     const t = window.setTimeout(() => setPageAnim('none'), 240)
@@ -330,6 +364,10 @@ export function MainView() {
   }
 
   const goBack = () => {
+    if (view === 'libraryTools') {
+      navigate('settings')
+      return
+    }
     if (view === 'genre') {
       navigate('genres')
       return
@@ -372,7 +410,8 @@ export function MainView() {
     view === 'genre' ||
     view === 'album' ||
     view === 'artist' ||
-    view === 'playlist'
+    view === 'playlist' ||
+    view === 'downloads'
 
   return (
     <main className={`main-view page-anim page-anim--${pageAnim}`}>
@@ -380,7 +419,8 @@ export function MainView() {
         {(view === 'album' ||
           view === 'artist' ||
           view === 'playlist' ||
-          view === 'genre') && (
+          view === 'genre' ||
+          view === 'libraryTools') && (
           <button
             type="button"
             className="btn btn-ghost btn-sm back-btn"
@@ -443,6 +483,21 @@ export function MainView() {
             <h1>Genres</h1>
           </div>
         )}
+        {view === 'downloads' && (
+          <div className="mobile-page-title">
+            <h1>Downloads</h1>
+          </div>
+        )}
+        {view === 'stats' && (
+          <div className="mobile-page-title">
+            <h1>Stats</h1>
+          </div>
+        )}
+        {view === 'libraryTools' && (
+          <div className="mobile-page-title">
+            <h1>Library tools</h1>
+          </div>
+        )}
         {headerSearch}
         {view === 'home' && (
           <div className="header-actions desktop-only">
@@ -487,6 +542,8 @@ export function MainView() {
         </button>
       </header>
 
+      <OfflineBanner />
+
       {/* Mobile library segmented control */}
       {libraryTab &&
         view !== 'album' &&
@@ -500,6 +557,7 @@ export function MainView() {
               ['artists', 'Artists'],
               ['playlists', 'Playlists'],
               ['genres', 'Genres'],
+              ...(offlineSupported() ? ([['downloads', 'Downloads']] as const) : []),
             ] as const
           ).map(([id, label]) => (
             <button
@@ -621,7 +679,7 @@ export function MainView() {
               if (sec.id === 'hero') {
                 return (
                   <section key="hero" className="home-hero">
-                    <div className="home-tiles">
+                    <div className={`home-tiles ${offlineSupported() ? 'home-tiles--5' : ''}`}>
                       <button type="button" className="home-tile" onClick={() => navigate('albums')}>
                         <IconDisc size={22} />
                         <span>Albums</span>
@@ -638,6 +696,12 @@ export function MainView() {
                         <IconHeart size={22} filled />
                         <span>Liked</span>
                       </button>
+                      {offlineSupported() && (
+                        <button type="button" className="home-tile" onClick={() => navigate('downloads')}>
+                          <IconDownload size={22} />
+                          <span>Downloads</span>
+                        </button>
+                      )}
                     </div>
                     <div className="home-greeting">
                       <h1>
@@ -685,6 +749,16 @@ export function MainView() {
                         <IconList size={20} />
                         <span>History</span>
                       </button>
+                      {offlineSupported() && (
+                        <button
+                          type="button"
+                          className="home-qa"
+                          onClick={() => navigate('downloads')}
+                        >
+                          <IconDownload size={20} />
+                          <span>Downloads</span>
+                        </button>
+                      )}
                     </div>
                     <div className="home-stats">
                       <button type="button" className="home-stat" onClick={() => navigate('albums')}>
@@ -1105,23 +1179,40 @@ export function MainView() {
               <IconHeart size={22} filled /> Liked Songs
             </h2>
             {likedSongs.length > 0 && (
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => playQueue(likedSongs, 0)}
-              >
-                <IconPlay size={14} /> Play all
-              </button>
+              <div className="detail-actions liked-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => playQueue(likedSongs, 0)}
+                >
+                  <IconPlay size={14} /> Play all
+                </button>
+                <CollectionDownloadButton
+                  kind="liked"
+                  id={LIKED_KEY}
+                  name="Liked songs"
+                  songs={likedSongs}
+                  compact
+                />
+              </div>
             )}
           </div>
           <p className="hint section-hint">
             Heart any track in your library to add it here. Likes sync with Navidrome
             stars on your server.
           </p>
-          {(detailLoading || likedLoading) && <div className="loading">Loading…</div>}
-          {!detailLoading && !likedLoading && (
+          {likedSongs.length > 0 ? (
             <SongTable
-              songs={likedSongs.length ? likedSongs : starred.song}
+              songs={likedSongs}
+              showAlbum
+              numberByPosition
+              numberOldestAtBottom
+            />
+          ) : detailLoading || likedLoading ? (
+            <div className="loading">Loading…</div>
+          ) : (
+            <SongTable
+              songs={starred.song}
               showAlbum
               numberByPosition
               numberOldestAtBottom
@@ -1142,6 +1233,12 @@ export function MainView() {
         <SearchView query={query} onQueryChange={setQuery} />
       )}
 
+      {view === 'downloads' && <DownloadsView />}
+
+      {view === 'stats' && <ListenBrainzStats />}
+
+      {view === 'libraryTools' && !direct && user?.isAdmin && <LibraryTools />}
+
       {view === 'history' && (
         <section className="content-section">
           <div className="section-title-row">
@@ -1159,7 +1256,10 @@ export function MainView() {
             )}
           </div>
           <p className="hint section-hint">
-            Local to this device. Toggle privacy under You → Listening.
+            Local to this device. Toggle privacy under You → Listening.{' '}
+            <button type="button" className="linkish" onClick={() => navigate('stats')}>
+              ListenBrainz stats
+            </button>
           </p>
           {historyEntries.length === 0 ? (
             <EmptyState
@@ -1417,6 +1517,14 @@ export function MainView() {
                     >
                       Play next
                     </button>
+                    <CollectionDownloadButton
+                      kind="album"
+                      id={detailAlbum.id}
+                      name={detailAlbum.name}
+                      subtitle={detailAlbum.artist}
+                      coverArt={detailAlbum.coverArt || detailAlbum.id}
+                      songs={detailAlbum.song ?? []}
+                    />
                   </div>
                 </div>
               </div>
@@ -1425,6 +1533,7 @@ export function MainView() {
                 showAlbum={false}
                 emptyMessage="This album has no playable tracks."
               />
+              <MoreByArtistRow album={detailAlbum} />
             </>
           )}
         </section>
@@ -1596,6 +1705,14 @@ export function MainView() {
                     >
                       <IconQueue size={16} /> Queue
                     </button>
+                    <CollectionDownloadButton
+                      kind="playlist"
+                      id={detailPlaylist.id}
+                      name={detailPlaylist.name}
+                      subtitle={detailPlaylist.owner}
+                      coverArt={detailPlaylist.coverArt || detailPlaylist.id}
+                      songs={detailPlaylist.entry ?? []}
+                    />
                   </div>
                 </div>
               </div>
@@ -1637,6 +1754,26 @@ export function MainView() {
           </div>
 
           {!direct && user?.isAdmin && <AdminPanel />}
+
+          {!direct && user?.isAdmin && (
+            <div className="prefs-card">
+              <div className="prefs-card-head">
+                <IconMusic size={16} />
+                <h3>Admin · library tools</h3>
+              </div>
+              <button
+                type="button"
+                className="prefs-row tools-job-row"
+                onClick={() => navigate('libraryTools')}
+              >
+                <div className="prefs-label">
+                  <strong>Tag, organise & ReplayGain</strong>
+                  <span>Run beets on the server&apos;s music folder</span>
+                </div>
+                <IconChevronLeft size={16} style={{ transform: 'rotate(180deg)' }} />
+              </button>
+            </div>
+          )}
 
           {/* Why the Cirrus account exists */}
           {!direct && (
@@ -2102,7 +2239,7 @@ export function MainView() {
               <div className="prefs-label">
                 <strong>LRCLIB server</strong>
                 <span>
-                  Optional self-hosted URL — tried first, then public lrclib.net
+                  Optional self-hosted URL for the Self-hosted LRCLIB provider
                 </span>
               </div>
               <input
@@ -2123,6 +2260,22 @@ export function MainView() {
                 }}
               />
             </div>
+
+            <button
+              type="button"
+              className="prefs-row lyrics-providers-row"
+              onClick={() => setLyricsProvidersOpen(true)}
+            >
+              <div className="prefs-label">
+                <strong>Lyrics providers</strong>
+                <span>{lyricsProvidersSummary(prefs.lyricsProviders)}</span>
+              </div>
+              <IconChevronLeft size={16} style={{ transform: 'rotate(180deg)' }} />
+            </button>
+            <LyricsProvidersSheet
+              open={lyricsProvidersOpen}
+              onClose={() => setLyricsProvidersOpen(false)}
+            />
 
             <h3 className="subhead" style={{ marginTop: '1.25rem' }}>
               Listening privacy
@@ -2162,6 +2315,40 @@ export function MainView() {
                 onChange={(e) => prefs.setScrobbleEnabled(e.target.checked)}
               />
             </label>
+            <div className="prefs-row">
+              <div className="prefs-label">
+                <strong>ListenBrainz username</strong>
+                <span>
+                  Powers the Stats page — top tracks, albums, artists and recent listens
+                </span>
+              </div>
+              <div className="lb-prefs-field">
+                <input
+                  className="prefs-select"
+                  autoCapitalize="none"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  placeholder="username"
+                  value={lbDraft}
+                  onChange={(e) => setLbDraft(e.target.value)}
+                  onBlur={(e) => {
+                    const u = normalizeLbUser(e.target.value)
+                    setLbDraft(u)
+                    prefs.setListenbrainzUser(u)
+                  }}
+                />
+                {prefs.listenbrainzUser && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => navigate('stats')}
+                  >
+                    Stats
+                  </button>
+                )}
+              </div>
+            </div>
 
             <label className="prefs-toggle">
               <div className="prefs-label">
@@ -2201,6 +2388,68 @@ export function MainView() {
 
             <div className="prefs-row">
               <div className="prefs-label">
+                <strong>ReplayGain</strong>
+                <span>
+                  Even out loudness using ReplayGain tags. Auto uses album gain when an
+                  album plays in order, track gain otherwise
+                </span>
+              </div>
+              <select
+                className="prefs-select"
+                value={prefs.replayGainMode}
+                onChange={(e) =>
+                  prefs.setReplayGainMode(e.target.value as ReplayGainMode)
+                }
+              >
+                <option value="off">Off</option>
+                <option value="auto">Auto</option>
+                <option value="track">Track</option>
+                <option value="album">Album</option>
+              </select>
+            </div>
+
+            {prefs.replayGainMode !== 'off' && (
+              <>
+                <div className="prefs-row">
+                  <div className="prefs-label">
+                    <strong>Pre-amp</strong>
+                    <span>Added to the tag gain; peaks still prevent clipping</span>
+                  </div>
+                  <select
+                    className="prefs-select"
+                    value={prefs.replayGainPreamp}
+                    onChange={(e) => prefs.setReplayGainPreamp(Number(e.target.value))}
+                  >
+                    {REPLAY_GAIN_DB_STEPS.map((db) => (
+                      <option key={db} value={db}>
+                        {formatDb(db)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="prefs-row">
+                  <div className="prefs-label">
+                    <strong>Untagged tracks</strong>
+                    <span>Gain for songs without ReplayGain info</span>
+                  </div>
+                  <select
+                    className="prefs-select"
+                    value={prefs.replayGainFallback}
+                    onChange={(e) => prefs.setReplayGainFallback(Number(e.target.value))}
+                  >
+                    {REPLAY_GAIN_DB_STEPS.map((db) => (
+                      <option key={db} value={db}>
+                        {formatDb(db)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            )}
+
+            <div className="prefs-row">
+              <div className="prefs-label">
                 <strong>
                   <IconMoon size={14} style={{ verticalAlign: '-2px' }} /> Sleep timer
                 </strong>
@@ -2230,6 +2479,10 @@ export function MainView() {
               </select>
             </div>
           </div>
+
+          <OfflineSettingsCard />
+
+          <SyncLogCard />
 
           <div className="prefs-card">
             <div className="prefs-card-head">
@@ -2305,7 +2558,7 @@ export function MainView() {
           onClose={() => setShowCreatePlaylist(false)}
           onSaved={(pl) => {
             setShowCreatePlaylist(false)
-            void loadPlaylists(server)
+            void loadPlaylists(server, { force: true })
             void loadPlaylist(server, pl.id)
           }}
         />
@@ -2320,7 +2573,7 @@ export function MainView() {
           onSaved={() => {
             setAddSongs(null)
             void loadPlaylist(server, detailPlaylist.id)
-            void loadPlaylists(server)
+            void loadPlaylists(server, { force: true })
           }}
         />
       )}

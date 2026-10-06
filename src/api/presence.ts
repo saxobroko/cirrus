@@ -67,6 +67,8 @@ export type PresenceCommandType =
   | 'mute'
   | 'shuffle'
   | 'repeat'
+  /** value: `${songId}:${rating}` — already saved to Navidrome by the sender */
+  | 'rate'
 
 export type PresenceCommand = {
   id: string
@@ -131,6 +133,21 @@ export function presenceSongToSong(song: PresenceSong): Song {
   return { ...song }
 }
 
+export function encodeRateCommand(songId: string, rating: number): string {
+  return `${songId}:${rating}`
+}
+
+export function parseRateCommand(
+  value: PresenceCommand['value'],
+): { songId: string; rating: number } | null {
+  if (typeof value !== 'string') return null
+  const sep = value.lastIndexOf(':')
+  if (sep <= 0) return null
+  const rating = Number(value.slice(sep + 1))
+  if (!Number.isInteger(rating) || rating < 0 || rating > 5) return null
+  return { songId: value.slice(0, sep), rating }
+}
+
 export async function registerPresence(input: {
   deviceId: string
   name: string
@@ -163,12 +180,23 @@ export async function publishPresenceState(
     shuffle: boolean
     repeat: 'off' | 'all' | 'one'
     queuePreview?: PresenceSong[]
+    /** Server-clock ms when `currentTime` was read */
+    sampledAt?: number
   },
-): Promise<void> {
-  await presenceApi(`/api/presence/${encodeURIComponent(deviceId)}/state`, {
-    method: 'PUT',
-    body: JSON.stringify(state),
-  })
+): Promise<{ now?: number }> {
+  return presenceApi<{ now?: number }>(
+    `/api/presence/${encodeURIComponent(deviceId)}/state`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(state),
+    },
+  )
+}
+
+/** Server `Date.now()` for clock-offset sampling. */
+export async function fetchPresenceServerTime(): Promise<number> {
+  const res = await presenceApi<{ now: number }>('/api/presence/time')
+  return res.now
 }
 
 export async function sendPresenceCommand(

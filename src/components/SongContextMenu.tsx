@@ -21,7 +21,12 @@ import {
   IconUsers,
   IconQueue,
   IconX,
+  IconDownload,
+  IconTrash,
 } from './Icons'
+import { useDownloadsStore } from '../stores/downloads'
+import { useNetworkStore } from '../lib/network'
+import { offlineSupported } from '../lib/offline-media'
 
 export type SongMenuAction = 'add-playlist'
 
@@ -46,6 +51,10 @@ export function SongContextMenu({
   const isLiked = useLikedStore((s) => s.isLiked)
   const likedIds = useLikedStore((s) => s.ids)
   const liked = Boolean(likedIds[song.id]) || isLiked(song.id) || Boolean(song.starred)
+  const downloadState = useDownloadsStore((s) =>
+    s.tracks[song.id] ? 'done' : s.jobs[song.id] ? 'pending' : null,
+  )
+  const offline = useNetworkStore((s) => s.offline)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -123,6 +132,18 @@ export function SongContextMenu({
       {item('Start radio', <IconRadio size={16} />, () => {
         void startRadio(server, song).catch(() => {})
       })}
+      {offlineSupported() &&
+        (downloadState
+          ? item(
+              downloadState === 'done' ? 'Remove download' : 'Cancel download',
+              <IconTrash size={16} />,
+              () => void useDownloadsStore.getState().removeSongs([song.id]),
+              true,
+            )
+          : !offline &&
+            item('Download', <IconDownload size={16} />, () => {
+              if (server) void useDownloadsStore.getState().downloadSongs(server, [song])
+            }))}
     </div>
   )
 }

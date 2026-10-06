@@ -10,6 +10,7 @@
  */
 
 import {
+  decodeXml,
   formatUpnpTime,
   parseUpnpTime,
   escapeXml,
@@ -25,6 +26,7 @@ import {
   type PresenceCommand,
   type PresenceSong,
 } from './presence.js'
+import { TickPhase } from './tick-phase.js'
 
 export type RendererMedia = {
   url: string
@@ -117,6 +119,69 @@ export function rendererDeviceId(r: Pick<RendererInfo, 'id'>): string {
   return `renderer-${r.id}`
 }
 
+/** A Cirrus stream the renderer is still playing with no session driving it */
+export type LiveStream = {
+  song: PresenceSong
+  uri: string
+  key: string
+  /** Offset streams die with the server process that created them */
+  offsetStream: boolean
+  playing: boolean
+  /** Relative to the start of the stream */
+  position: number
+  /** Of the stream — for offset streams, what was left of the track */
+  duration: number
+}
+
+function didlField(didlXml: string, name: string): string | undefined {
+  const m = new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)</${name}>`).exec(didlXml)
+  return m ? decodeXml(m[1].trim()) || undefined : undefined
+}
+
+/**
+ * Sessions live in memory, so a server restart orphans whatever the renderer
+ * was playing. Recognise our own stream URLs so a controller can pick the
+ * track up where it is instead of reloading it.
+ */
+export async function probeLiveStream(renderer: RendererInfo): Promise<LiveStream | null> {
+  const transport = await soap(renderer.avTransportUrl, 'AVTransport', 'GetTransportInfo')
+  const state = transport.CurrentTransportState
+  if (state !== 'PLAYING' && state !== 'PAUSED_PLAYBACK') return null
+  const pos = await soap(renderer.avTransportUrl, 'AVTransport', 'GetPositionInfo')
+  const uri = pos.TrackURI
+  let url: URL
+  try {
+    url = new URL(uri)
+  } catch {
+    return null
+  }
+  const offsetKey = /\/api\/renderers\/stream\/([^/.]+)\.wav$/.exec(url.pathname)?.[1]
+  const direct =
+    /\/rest\/stream(\.view)?$/.test(url.pathname) && url.searchParams.get('c') === 'Cirrus'
+  if (!offsetKey && !direct) return null
+
+  // didl() puts the song id on the item, which covers offset streams too
+  const meta = pos.TrackMetaData || ''
+  const songId = /<item\s[^>]*\bid="([^"]+)"/.exec(meta)?.[1] ?? url.searchParams.get('id')
+  if (!songId) return null
+  const duration = parseUpnpTime(pos.TrackDuration)
+  return {
+    song: {
+      id: decodeXml(songId),
+      title: didlField(meta, 'dc:title') || 'Unknown',
+      artist: didlField(meta, 'upnp:artist') ?? didlField(meta, 'dc:creator'),
+      album: didlField(meta, 'upnp:album'),
+      duration: !offsetKey && duration ? duration : undefined,
+    },
+    uri,
+    key: offsetKey || url.searchParams.get('s') || url.searchParams.get('n') || uri,
+    offsetStream: Boolean(offsetKey),
+    playing: state === 'PLAYING',
+    position: parseUpnpTime(pos.RelTime),
+    duration,
+  }
+}
+
 class RendererSession {
   readonly deviceId: string
   queue: PresenceSong[] = []
@@ -139,10 +204,11 @@ class RendererSession {
   lastActive = Date.now()
   pollCount = 0
   pollFailures = 0
-  polling = false
   released = false
+  /** Sub-second RelTime (relative to `current.offset`) while playing */
+  private phase = new TickPhase()
 
-  private timer: ReturnType<typeof setInterval>
+  private timer: ReturnType<typeof setTimeout> | null = null
   private unsubCommands: (() => void) | null = null
   private chain: Promise<unknown> = Promise.resolve()
 
@@ -152,13 +218,16 @@ class RendererSession {
   ) {
     this.deviceId = rendererDeviceId(renderer)
     this.register()
-    this.timer = setInterval(() => {
-      if (this.polling) return
-      this.polling = true
+    this.schedulePoll(POLL_MS)
+  }
+
+  private schedulePoll(delay: number) {
+    if (this.released) return
+    this.timer = setTimeout(() => {
       void this.run(() => this.poll()).finally(() => {
-        this.polling = false
+        this.schedulePoll(this.phase.nextPollDelay(Date.now(), POLL_MS))
       })
-    }, POLL_MS)
+    }, delay)
   }
 
   /** Serialize every renderer operation — UPnP devices hate overlapping calls */
@@ -238,6 +307,44 @@ class RendererSession {
     await this.load(index, opts.startTime ?? 0, opts.playing ?? true)
   }
 
+  /** Drive a stream the renderer is already playing without reloading it */
+  async adopt(live: LiveStream, songs: PresenceSong[], index: number, repeat?: RendererRepeat) {
+    let i = songs.findIndex((s, j) => j >= index && s.id === live.song.id)
+    if (i < 0) i = songs.findIndex((s) => s.id === live.song.id)
+    if (i < 0) {
+      songs = [live.song, ...songs.slice(index + 1)]
+      i = 0
+    }
+    if (repeat) this.repeat = repeat
+    this.queue = songs
+    this.index = i
+    if (live.offsetStream) {
+      // Its ffmpeg is gone — the renderer stops once its buffer drains, so
+      // reopen the same spot now rather than let it fall silent
+      const full = songs[i].duration || 0
+      const offset = full && live.duration ? Math.max(0, full - live.duration) : 0
+      const at = offset + live.position
+      this.scrobbled = shouldScrobble(at, full)
+      this.lastActive = Date.now()
+      await this.load(i, at, live.playing, true)
+      return
+    }
+    this.current = { url: live.uri, key: live.key, mime: '', raw: true, offset: 0 }
+    this.next = null
+    this.loadedOnRenderer = true
+    this.loadedAt = 0
+    this.position = live.position
+    this.duration = live.duration || songs[i].duration || 0
+    this.phase.reset()
+    // The previous run already scrobbled anything past the threshold
+    this.scrobbled = shouldScrobble(live.position, this.duration)
+    this.wantPlaying = live.playing
+    this.isPlaying = live.playing
+    this.lastActive = Date.now()
+    await this.armNext()
+    this.publish()
+  }
+
   /** `seeking`: same track reopened at a new position — keep scrobble state */
   private async load(index: number, startTime: number, play: boolean, seeking = false) {
     const song = this.queue[index]
@@ -257,6 +364,7 @@ class RendererSession {
     this.index = index
     this.loadedAt = Date.now()
     this.position = startTime
+    this.phase.reset()
     this.duration = song.duration || 0
     if (!seeking) this.scrobbled = false
     this.wantPlaying = play
@@ -285,6 +393,7 @@ class RendererSession {
       const rel = parseUpnpTime(pos?.RelTime)
       if (rel >= t - 2) {
         this.position = rel
+        this.phase.reset()
         return
       }
       if (!this.ours(pos?.TrackURI, this.current)) continue
@@ -324,6 +433,7 @@ class RendererSession {
     this.scrobbled = false
     this.loadedAt = Date.now()
     this.position = 0
+    this.phase.reset()
     this.duration = song?.duration || 0
     if (song) void this.ctx.scrobble(song.id, false).catch(() => {})
   }
@@ -334,9 +444,14 @@ class RendererSession {
 
     let transport: Record<string, string>
     let position: Record<string, string>
+    let posSentAt: number
+    let posReceivedAt: number
     try {
-      transport = await this.av('GetTransportInfo')
+      // Position first: the poll is scheduled for when this request goes out
+      posSentAt = Date.now()
       position = await this.av('GetPositionInfo')
+      posReceivedAt = Date.now()
+      transport = await this.av('GetTransportInfo')
       if (this.pollCount++ % VOLUME_POLL_EVERY === 0) {
         const vol = await this.rc('GetVolume', { Channel: 'Master' }).catch(() => null)
         if (vol?.CurrentVolume) this.volume = Number(vol.CurrentVolume) / 100
@@ -425,6 +540,12 @@ class RendererSession {
       }
     }
 
+    if (this.isPlaying && ours && state === 'PLAYING') {
+      this.phase.observe(rel, posSentAt, posReceivedAt)
+    } else {
+      this.phase.reset()
+    }
+
     this.publish()
 
     if (!this.isPlaying && Date.now() - this.lastActive > IDLE_RELEASE_MS) {
@@ -465,12 +586,14 @@ class RendererSession {
     this.wantPlaying = true
     this.isPlaying = true
     this.lastActive = Date.now()
+    this.phase.reset()
   }
 
   async pause() {
     await this.av('Pause')
     this.wantPlaying = false
     this.isPlaying = false
+    this.phase.reset()
   }
 
   async seek(t: number) {
@@ -481,6 +604,7 @@ class RendererSession {
     }
     await this.av('Seek', { Unit: 'REL_TIME', Target: formatUpnpTime(target) })
     this.position = target
+    this.phase.reset()
   }
 
   private async command(cmd: PresenceCommand) {
@@ -545,6 +669,17 @@ class RendererSession {
         }
         break
       }
+      case 'rate': {
+        if (typeof cmd.value !== 'string') break
+        const sep = cmd.value.lastIndexOf(':')
+        const rating = Number(cmd.value.slice(sep + 1))
+        if (sep <= 0 || !Number.isInteger(rating) || rating < 0 || rating > 5) break
+        const songId = cmd.value.slice(0, sep)
+        this.queue = this.queue.map((s) =>
+          s.id === songId ? { ...s, userRating: rating } : s,
+        )
+        break
+      }
       default:
         break
     }
@@ -554,10 +689,19 @@ class RendererSession {
   publish() {
     if (this.released) return
     const song = this.queue[this.index] ?? null
+    const now = Date.now()
+    const offset = this.current?.offset ?? 0
+    const fine = this.isPlaying ? this.phase.positionAt(now) : null
+    // The whole-second position is authoritative; only refine within it
+    const currentTime =
+      fine != null && Math.abs(offset + fine - this.position - 0.5) <= 2
+        ? offset + fine
+        : this.position
     updateDeviceState(this.ctx.userId, this.deviceId, {
       song,
       isPlaying: this.isPlaying,
-      currentTime: this.position,
+      currentTime,
+      updatedAt: now,
       duration: this.duration || song?.duration || 0,
       volume: this.volume,
       muted: this.muted,
@@ -576,7 +720,7 @@ class RendererSession {
   release() {
     if (this.released) return
     this.released = true
-    clearInterval(this.timer)
+    if (this.timer) clearTimeout(this.timer)
     this.unsubCommands?.()
     removeDevice(this.ctx.userId, this.deviceId)
     sessions.delete(this.renderer.id)

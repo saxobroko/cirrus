@@ -62,11 +62,13 @@ npm run cap:ios
 
 Open the project in Xcode, set your signing team, Run on a device.
 
-**Version (in repo):** marketing `1.1.1` / build `3` · bundle id `io.github.errnoresponse.cirrus`
+**Version (in repo):** marketing `1.1.1` · bundle id `io.github.saxonbrooker.cirrus` (Android stays `io.github.errnoresponse.cirrus`)
 
 Web UI changes are **not** live in the iOS shell until you rebuild and sync (`cap:sync` / `cap:ios`). The `ios/App/App/public/` folder is generated and gitignored.
 
-Short path for a new TestFlight build:
+TestFlight builds come from **Xcode Cloud** on pushes to `main` (`ios/App/ci_scripts/ci_post_clone.sh` builds the web bundle and runs `cap sync ios`). Xcode Cloud needs repo access to every Swift package, so `capacitor-swift-pm` resolves from the `saxobroko/capacitor-swift-pm` fork (rewritten after each `cap sync`); sync that fork on GitHub when upgrading Capacitor.
+
+Manual upload instead:
 
 1. `npm run build:web && npx cap sync ios`
 2. Bump **Build** (`CURRENT_PROJECT_VERSION`) in Xcode (or `project.pbxproj`) — required every upload

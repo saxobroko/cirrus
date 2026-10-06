@@ -52,7 +52,10 @@ export type PresencePlaybackState = {
   muted: boolean
   shuffle: boolean
   repeat: 'off' | 'all' | 'one'
-  /** Server receipt time (ms) — remotes use this to interpolate position */
+  /**
+   * Server-clock ms when `currentTime` was sampled (receipt time if the player
+   * didn't send one) — remotes use this to interpolate position
+   */
   updatedAt: number
   queuePreview?: PresenceSong[]
   /** Index of `song` in the queue the controller sent (server-driven renderers) */
@@ -70,6 +73,7 @@ export type PresenceCommandType =
   | 'mute'
   | 'shuffle'
   | 'repeat'
+  | 'rate'
 
 export type PresenceCommand = {
   id: string

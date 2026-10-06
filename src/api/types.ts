@@ -53,6 +53,10 @@ export interface Song {
   suffix?: string
   duration?: number
   bitRate?: number
+  samplingRate?: number
+  bitDepth?: number
+  channelCount?: number
+  replayGain?: ReplayGain
   path?: string
   coverArt?: string
   userRating?: number
@@ -69,6 +73,16 @@ export interface Song {
    * Not all servers send this — client also heuristics title/path.
    */
   explicitStatus?: string
+}
+
+/** OpenSubsonic replayGain — gains in dB, peaks linear */
+export interface ReplayGain {
+  trackGain?: number
+  albumGain?: number
+  trackPeak?: number
+  albumPeak?: number
+  baseGain?: number
+  fallbackGain?: number
 }
 
 export interface Playlist {

@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { fetchPreferences, savePreferences } from '../api/account'
+import type { ReplayGainMode } from '../lib/replay-gain'
 
 export type AccentId = 'blue' | 'violet' | 'orange' | 'green' | 'rose'
 export type StreamQuality = 'raw' | 'high' | 'medium'
@@ -17,6 +18,8 @@ export type MobileNavSlotId =
   | 'stars'
   | 'genres'
   | 'history'
+  | 'stats'
+  | 'downloads'
   | 'queue'
   | 'settings'
 
@@ -40,6 +43,8 @@ export const MOBILE_NAV_OPTIONS: {
   { id: 'stars', label: 'Liked' },
   { id: 'genres', label: 'Genres' },
   { id: 'history', label: 'History' },
+  { id: 'stats', label: 'Stats (ListenBrainz)' },
+  { id: 'downloads', label: 'Downloads' },
   { id: 'queue', label: 'Queue' },
   { id: 'settings', label: 'You / Settings' },
 ]
@@ -52,6 +57,70 @@ export function normalizeMobileNav(slots: unknown): MobileNavSlotId[] {
   )
   if (cleaned.length < 3) return [...DEFAULT_MOBILE_NAV]
   return cleaned.slice(0, 5)
+}
+
+export type LyricsProviderId = 'server' | 'lrclib-self' | 'lrclib' | 'server-plain'
+
+export interface LyricsProviderConfig {
+  id: LyricsProviderId
+  enabled: boolean
+}
+
+export const DEFAULT_LYRICS_PROVIDERS: LyricsProviderConfig[] = [
+  { id: 'server', enabled: true },
+  { id: 'lrclib-self', enabled: true },
+  { id: 'lrclib', enabled: true },
+  { id: 'server-plain', enabled: true },
+]
+
+export const LYRICS_PROVIDER_INFO: Record<
+  LyricsProviderId,
+  { label: string; description: string }
+> = {
+  server: {
+    label: 'Your server',
+    description: 'Embedded tags, .lrc sidecars and the server’s own lookup',
+  },
+  'lrclib-self': {
+    label: 'Self-hosted LRCLIB',
+    description: 'Your LRCLIB instance — set its URL under LRCLIB server',
+  },
+  lrclib: {
+    label: 'LRCLIB (lrclib.net)',
+    description: 'Public crowdsourced lyrics, mostly synced',
+  },
+  'server-plain': {
+    label: 'Server plain lyrics',
+    description: 'Classic Subsonic lookup by artist + title (unsynced)',
+  },
+}
+
+export function normalizeLyricsProviders(raw: unknown): LyricsProviderConfig[] {
+  const known = new Set(DEFAULT_LYRICS_PROVIDERS.map((p) => p.id))
+  const out: LyricsProviderConfig[] = []
+  const seen = new Set<LyricsProviderId>()
+  if (Array.isArray(raw)) {
+    for (const p of raw) {
+      const id = (p as { id?: unknown })?.id
+      if (typeof id !== 'string' || !known.has(id as LyricsProviderId)) continue
+      if (seen.has(id as LyricsProviderId)) continue
+      seen.add(id as LyricsProviderId)
+      out.push({
+        id: id as LyricsProviderId,
+        enabled: (p as { enabled?: unknown }).enabled !== false,
+      })
+    }
+  }
+  for (const def of DEFAULT_LYRICS_PROVIDERS) {
+    if (!seen.has(def.id)) out.push({ ...def })
+  }
+  return out
+}
+
+export function lyricsProvidersSummary(providers: unknown): string {
+  const on = normalizeLyricsProviders(providers).filter((p) => p.enabled)
+  if (!on.length) return 'All providers off'
+  return on.map((p) => LYRICS_PROVIDER_INFO[p.id].label).join(' → ')
 }
 
 export type HomeSectionId =
@@ -138,8 +207,19 @@ export interface PrefsState {
   lyricsFollow: LyricsFollow
   /** Show translation / secondary text under lyric lines when available */
   lyricsShowTranslation: boolean
+  /** Lyrics lookup order and per-provider enable */
+  lyricsProviders: LyricsProviderConfig[]
+  /** Try every enabled provider for synced lyrics before settling for plain */
+  lyricsPreferSynced: boolean
   /** Gapless-style crossfade hint (client soft fade on track change) */
   softCrossfade: boolean
+  /** Now Playing: format / sample rate / transcode line under the title */
+  /** ReplayGain volume normalization */
+  replayGainMode: ReplayGainMode
+  /** dB added on top of tag gain (-15..+15) */
+  replayGainPreamp: number
+  /** dB applied to tracks without ReplayGain tags */
+  replayGainFallback: number
   /** 10-band EQ state */
   eqEnabled: boolean
   eqPreset: string
@@ -156,6 +236,8 @@ export interface PrefsState {
   historyInfluencesDiscover: boolean
   /** Scrobble plays to the music server */
   scrobbleEnabled: boolean
+  /** ListenBrainz username for the Stats page (public API, no token) */
+  listenbrainzUser: string
   /** Modular home dashboard */
   homeSections: HomeSectionConfig[]
   /** Mobile bottom tab bar destinations (3–5 slots) */
@@ -181,7 +263,13 @@ export interface PrefsState {
   setShowQueueHint: (v: boolean) => void
   setLyricsFollow: (v: LyricsFollow) => void
   setLyricsShowTranslation: (v: boolean) => void
+  setLyricsProviders: (providers: LyricsProviderConfig[]) => void
+  resetLyricsProviders: () => void
+  setLyricsPreferSynced: (v: boolean) => void
   setSoftCrossfade: (v: boolean) => void
+  setReplayGainMode: (v: ReplayGainMode) => void
+  setReplayGainPreamp: (v: number) => void
+  setReplayGainFallback: (v: number) => void
   setEqEnabled: (v: boolean) => void
   setEqPreset: (v: string) => void
   setEqGains: (gains: number[]) => void
@@ -191,6 +279,7 @@ export interface PrefsState {
   setHistoryEnabled: (v: boolean) => void
   setHistoryInfluencesDiscover: (v: boolean) => void
   setScrobbleEnabled: (v: boolean) => void
+  setListenbrainzUser: (v: string) => void
   setHomeSections: (sections: HomeSectionConfig[]) => void
   resetHomeSections: () => void
   setMobileNavSlots: (slots: MobileNavSlotId[]) => void
@@ -255,11 +344,17 @@ const CLOUD_KEYS = [
   'showQueueHint',
   'lyricsFollow',
   'lyricsShowTranslation',
+  'lyricsProviders',
+  'lyricsPreferSynced',
   'softCrossfade',
+  'replayGainMode',
+  'replayGainPreamp',
+  'replayGainFallback',
   'displayName',
   'historyEnabled',
   'historyInfluencesDiscover',
   'scrobbleEnabled',
+  'listenbrainzUser',
   'homeSections',
   'mobileNavSlots',
 ] as const
@@ -319,8 +414,24 @@ function applyCloudPrefs(prefs: Record<string, unknown>) {
   }
   if (typeof prefs.lyricsShowTranslation === 'boolean')
     patch.lyricsShowTranslation = prefs.lyricsShowTranslation
+  if (Array.isArray(prefs.lyricsProviders))
+    patch.lyricsProviders = normalizeLyricsProviders(prefs.lyricsProviders)
+  if (typeof prefs.lyricsPreferSynced === 'boolean')
+    patch.lyricsPreferSynced = prefs.lyricsPreferSynced
   if (typeof prefs.softCrossfade === 'boolean')
     patch.softCrossfade = prefs.softCrossfade
+  if (
+    prefs.replayGainMode === 'off' ||
+    prefs.replayGainMode === 'track' ||
+    prefs.replayGainMode === 'album' ||
+    prefs.replayGainMode === 'auto'
+  ) {
+    patch.replayGainMode = prefs.replayGainMode
+  }
+  if (typeof prefs.replayGainPreamp === 'number')
+    patch.replayGainPreamp = clampDb(prefs.replayGainPreamp)
+  if (typeof prefs.replayGainFallback === 'number')
+    patch.replayGainFallback = clampDb(prefs.replayGainFallback)
   if (typeof prefs.displayName === 'string') patch.displayName = prefs.displayName
   if (typeof prefs.historyEnabled === 'boolean')
     patch.historyEnabled = prefs.historyEnabled
@@ -328,6 +439,8 @@ function applyCloudPrefs(prefs: Record<string, unknown>) {
     patch.historyInfluencesDiscover = prefs.historyInfluencesDiscover
   if (typeof prefs.scrobbleEnabled === 'boolean')
     patch.scrobbleEnabled = prefs.scrobbleEnabled
+  if (typeof prefs.listenbrainzUser === 'string')
+    patch.listenbrainzUser = prefs.listenbrainzUser.trim()
   if (Array.isArray(prefs.homeSections)) {
     patch.homeSections = mergeHomeSections(
       prefs.homeSections as HomeSectionConfig[],
@@ -339,6 +452,10 @@ function applyCloudPrefs(prefs: Record<string, unknown>) {
   if (typeof prefs.lastSyncedAt === 'string')
     patch.lastCloudSync = prefs.lastSyncedAt
   return patch
+}
+
+function clampDb(v: number): number {
+  return Number.isFinite(v) ? Math.max(-15, Math.min(15, v)) : 0
 }
 
 function mergeHomeSections(incoming: HomeSectionConfig[]): HomeSectionConfig[] {
@@ -381,7 +498,12 @@ export const usePrefsStore = create<PrefsState>()(
       showQueueHint: true,
       lyricsFollow: 'auto',
       lyricsShowTranslation: true,
+      lyricsProviders: DEFAULT_LYRICS_PROVIDERS.map((p) => ({ ...p })),
+      lyricsPreferSynced: true,
       softCrossfade: false,
+      replayGainMode: 'off',
+      replayGainPreamp: 0,
+      replayGainFallback: 0,
       eqEnabled: true,
       eqPreset: 'Flat',
       eqGains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
@@ -391,6 +513,7 @@ export const usePrefsStore = create<PrefsState>()(
       historyEnabled: true,
       historyInfluencesDiscover: true,
       scrobbleEnabled: true,
+      listenbrainzUser: '',
       homeSections: DEFAULT_HOME_SECTIONS.map((s) => ({ ...s })),
       mobileNavSlots: [...DEFAULT_MOBILE_NAV],
       lastCloudSync: null,
@@ -457,8 +580,35 @@ export const usePrefsStore = create<PrefsState>()(
         set({ lyricsShowTranslation })
         schedulePush()
       },
+      setLyricsProviders: (providers) => {
+        set({ lyricsProviders: normalizeLyricsProviders(providers) })
+        schedulePush()
+      },
+      resetLyricsProviders: () => {
+        set({
+          lyricsProviders: DEFAULT_LYRICS_PROVIDERS.map((p) => ({ ...p })),
+          lyricsPreferSynced: true,
+        })
+        schedulePush()
+      },
+      setLyricsPreferSynced: (lyricsPreferSynced) => {
+        set({ lyricsPreferSynced })
+        schedulePush()
+      },
       setSoftCrossfade: (softCrossfade) => {
         set({ softCrossfade })
+        schedulePush()
+      },
+      setReplayGainMode: (replayGainMode) => {
+        set({ replayGainMode })
+        schedulePush()
+      },
+      setReplayGainPreamp: (v) => {
+        set({ replayGainPreamp: clampDb(v) })
+        schedulePush()
+      },
+      setReplayGainFallback: (v) => {
+        set({ replayGainFallback: clampDb(v) })
         schedulePush()
       },
       setEqEnabled: (eqEnabled) => set({ eqEnabled }),
@@ -480,6 +630,10 @@ export const usePrefsStore = create<PrefsState>()(
       },
       setScrobbleEnabled: (scrobbleEnabled) => {
         set({ scrobbleEnabled })
+        schedulePush()
+      },
+      setListenbrainzUser: (listenbrainzUser) => {
+        set({ listenbrainzUser: listenbrainzUser.trim() })
         schedulePush()
       },
       setHomeSections: (homeSections) => {
@@ -582,11 +736,17 @@ export const usePrefsStore = create<PrefsState>()(
         showQueueHint: s.showQueueHint,
         lyricsFollow: s.lyricsFollow,
         lyricsShowTranslation: s.lyricsShowTranslation,
+        lyricsProviders: s.lyricsProviders,
+        lyricsPreferSynced: s.lyricsPreferSynced,
         softCrossfade: s.softCrossfade,
+        replayGainMode: s.replayGainMode,
+        replayGainPreamp: s.replayGainPreamp,
+        replayGainFallback: s.replayGainFallback,
         displayName: s.displayName,
         historyEnabled: s.historyEnabled,
         historyInfluencesDiscover: s.historyInfluencesDiscover,
         scrobbleEnabled: s.scrobbleEnabled,
+        listenbrainzUser: s.listenbrainzUser,
         homeSections: s.homeSections,
         mobileNavSlots: s.mobileNavSlots,
         lastCloudSync: s.lastCloudSync,

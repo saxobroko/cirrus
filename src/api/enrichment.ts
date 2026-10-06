@@ -36,6 +36,8 @@ export interface EnrichedLyrics {
 export interface EnrichLyricsOptions {
   /** Self-hosted LRCLIB origin (e.g. https://lyrics.home). Tried before public. */
   lrclibBaseUrl?: string | null
+  /** Restrict to these LRCLIB sources, tried in this order. */
+  sources?: LrclibSource[]
 }
 
 /** Normalize a user/env LRCLIB base to origin (+ optional path), no trailing slash /api. */
@@ -54,6 +56,11 @@ export function normalizeLrclibBase(
   } catch {
     return null
   }
+}
+
+export function hasSelfHostedLrclib(preferred?: string | null): boolean {
+  const custom = normalizeLrclibBase(preferred)
+  return !!custom && custom !== PUBLIC_LRCLIB_BASE
 }
 
 /** Ordered bases to try: self-hosted (if set and distinct), then public. */
@@ -258,12 +265,18 @@ async function fetchLrclib(
   album: string,
   duration: number,
   preferredBase?: string | null,
+  sources?: LrclibSource[],
 ): Promise<EnrichedLyrics | null> {
-  for (const base of lrclibBases(preferredBase)) {
+  const tagged = lrclibBases(preferredBase).map((base) => ({
+    base,
+    source: (base === PUBLIC_LRCLIB_BASE ? 'lrclib' : 'lrclib-self') as LrclibSource,
+  }))
+  const ordered = sources
+    ? sources.flatMap((s) => tagged.filter((t) => t.source === s))
+    : tagged
+  for (const { base, source } of ordered) {
     const hit = await fetchLrclibFromBase(base, title, artist, album, duration)
     if (!hit) continue
-    const source: LrclibSource =
-      base === PUBLIC_LRCLIB_BASE ? 'lrclib' : 'lrclib-self'
     const enriched = hitToEnriched(hit, source)
     if (enriched) return enriched
   }
@@ -623,6 +636,7 @@ export async function enrichLyrics(
     id.album,
     id.duration,
     opts?.lrclibBaseUrl,
+    opts?.sources,
   )
 }
 

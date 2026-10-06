@@ -64,8 +64,10 @@ export async function startRendererSession(
     playing?: boolean
     repeat?: 'off' | 'all' | 'one'
     expectSongId?: string
+    /** Pick up what the receiver is already playing instead of loading `index` */
+    join?: 'prefer' | 'require'
   },
-): Promise<{ deviceId: string; state: PresencePlaybackState | null }> {
+): Promise<{ deviceId: string; joined?: boolean; state: PresencePlaybackState | null }> {
   return api(`/api/renderers/${encodeURIComponent(rendererId)}/session`, {
     method: 'POST',
     body: JSON.stringify(body),

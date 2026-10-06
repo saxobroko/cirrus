@@ -8,6 +8,12 @@ import {
 } from '../api/account'
 import { isDirectMode } from '../lib/connection-mode'
 import { syncServiceWorkerAuth } from '../lib/sw-bridge'
+import {
+  isNetworkError,
+  isOffline,
+  markServerUnreachable,
+  OfflineError,
+} from '../lib/network'
 
 const LOCAL_SERVER_KEY = 'cirrus-direct-server'
 
@@ -35,12 +41,62 @@ function saveLocalServer(server: ServerConfig | null) {
   }
 }
 
+/** Last server config fetched from the Cirrus account, for offline launches */
+const CACHED_ACCOUNT_SERVER_KEY = 'cirrus-cached-account-server'
+
+function loadCachedAccountServer(): ServerConfig | null {
+  try {
+    const raw = localStorage.getItem(CACHED_ACCOUNT_SERVER_KEY)
+    return raw ? (JSON.parse(raw) as ServerConfig) : null
+  } catch {
+    return null
+  }
+}
+
+function saveCachedAccountServer(server: ServerConfig | null) {
+  try {
+    if (server) localStorage.setItem(CACHED_ACCOUNT_SERVER_KEY, JSON.stringify(server))
+    else localStorage.removeItem(CACHED_ACCOUNT_SERVER_KEY)
+  } catch {
+    /* ignore */
+  }
+}
+
+type ServerInfo = { type?: string; version?: string; serverVersion?: string }
+
+const CACHED_SERVER_INFO_KEY = 'cirrus-cached-server-info'
+
+function loadCachedServerInfo(): ServerInfo | null {
+  try {
+    const raw = localStorage.getItem(CACHED_SERVER_INFO_KEY)
+    return raw ? (JSON.parse(raw) as ServerInfo) : null
+  } catch {
+    return null
+  }
+}
+
+function saveCachedServerInfo(info: ServerInfo) {
+  try {
+    localStorage.setItem(CACHED_SERVER_INFO_KEY, JSON.stringify(info))
+  } catch {
+    /* ignore */
+  }
+}
+
+function sameServer(a: ServerConfig | null, b: ServerConfig | null): boolean {
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+
 interface ConfigState {
   server: ServerConfig | null
   connected: boolean
-  serverInfo: { type?: string; version?: string; serverVersion?: string } | null
-  /** Load music server (Cirrus account or local direct config) */
-  loadFromAccount: () => Promise<void>
+  serverInfo: ServerInfo | null
+  /**
+   * Load music server (Cirrus account or local direct config). With
+   * `revalidate`, the cached session is already on screen: keep it connected
+   * and only swap the config if the account's copy changed.
+   */
+  loadFromAccount: (opts?: { revalidate?: boolean }) => Promise<void>
   setServer: (server: ServerConfig) => Promise<void>
   clearServer: () => Promise<void>
   setConnected: (
@@ -56,20 +112,29 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
   connected: false,
   serverInfo: null,
 
-  loadFromAccount: async () => {
-    if (isDirectMode()) {
-      const server = loadLocalServer()
-      set({ server, connected: false, serverInfo: null })
+  loadFromAccount: async ({ revalidate = false } = {}) => {
+    const apply = async (server: ServerConfig | null) => {
+      if (revalidate && server && sameServer(get().server, server)) return
+      if (revalidate && server) set({ server })
+      else set({ server, connected: false, serverInfo: null })
       await syncServiceWorkerAuth(server)
+    }
+    if (isDirectMode()) {
+      await apply(loadLocalServer())
       return
     }
+    const cached = loadCachedAccountServer()
     try {
+      if (cached && isOffline()) throw new OfflineError()
       const { server } = await fetchServerConfig()
-      set({ server, connected: false, serverInfo: null })
-      await syncServiceWorkerAuth(server)
-    } catch {
-      set({ server: null, connected: false, serverInfo: null })
-      await syncServiceWorkerAuth(null)
+      saveCachedAccountServer(server)
+      await apply(server)
+    } catch (err) {
+      // Cirrus host unreachable — keep going with the last config we saw so the
+      // offline library and downloads still work
+      const fallback = cached && isNetworkError(err) ? cached : null
+      if (fallback) markServerUnreachable()
+      await apply(fallback)
     }
   },
 
@@ -81,6 +146,7 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
       return
     }
     const { server: saved } = await saveServerConfig(server)
+    saveCachedAccountServer(saved)
     set({ server: saved, connected: false, serverInfo: null })
     await syncServiceWorkerAuth(saved)
   },
@@ -95,21 +161,30 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
         /* ignore */
       }
     }
+    saveCachedAccountServer(null)
     set({ server: null, connected: false, serverInfo: null })
     await syncServiceWorkerAuth(null)
   },
 
-  setConnected: (connected, info) =>
-    set({ connected, serverInfo: info ?? get().serverInfo }),
+  setConnected: (connected, info) => {
+    if (info) saveCachedServerInfo(info)
+    set({ connected, serverInfo: info ?? get().serverInfo })
+  },
 
   resetLocal: () => {
-    if (isDirectMode()) {
-      // Keep stored credentials so reconnect works after soft reset;
-      // full disconnect uses clearServer().
-    }
+    // Direct mode keeps stored credentials so reconnect works after a soft
+    // reset; full disconnect uses clearServer(). A signed-out account must not
+    // leave its music server behind for the next offline launch.
+    if (!isDirectMode()) saveCachedAccountServer(null)
     set({ server: null, connected: false, serverInfo: null })
     void syncServiceWorkerAuth(null)
   },
 }))
 
-export { defaultServerConfig, loadLocalServer, saveLocalServer }
+export {
+  defaultServerConfig,
+  loadCachedAccountServer,
+  loadCachedServerInfo,
+  loadLocalServer,
+  saveLocalServer,
+}

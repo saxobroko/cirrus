@@ -8,13 +8,25 @@ import {
   enrichTrack,
   type EnrichedCover,
   type EnrichedLyrics,
+  type LrclibSource,
   type TrackEnrichment,
 } from '../api/enrichment'
-import { usePrefsStore } from './prefs'
+import { normalizeLyricsProviders, usePrefsStore } from './prefs'
+
+function enabledLrclibSources(): LrclibSource[] {
+  return normalizeLyricsProviders(usePrefsStore.getState().lyricsProviders)
+    .filter((p) => p.enabled && (p.id === 'lrclib' || p.id === 'lrclib-self'))
+    .map((p) => p.id as LrclibSource)
+}
 
 function lyricsOpts() {
-  return { lrclibBaseUrl: usePrefsStore.getState().lrclibBaseUrl }
+  return {
+    lrclibBaseUrl: usePrefsStore.getState().lrclibBaseUrl,
+    sources: enabledLrclibSources(),
+  }
 }
+
+const sourceHits = new Map<string, EnrichedLyrics>()
 
 interface EnrichmentState {
   /** songId → enrichment result (or null if looked up and nothing found) */
@@ -31,7 +43,10 @@ interface EnrichmentState {
   ensureAlbumCover: (
     album: Pick<Album, 'id' | 'name' | 'artist'>,
   ) => Promise<EnrichedCover | null>
-  ensureLyrics: (song: Song) => Promise<EnrichedLyrics | null>
+  ensureLyrics: (
+    song: Song,
+    sources?: LrclibSource[],
+  ) => Promise<EnrichedLyrics | null>
   clearCache: () => void
 }
 
@@ -171,22 +186,32 @@ export const useEnrichmentStore = create<EnrichmentState>()(
         }
       },
 
-      ensureLyrics: async (song) => {
-        const cached = get().cache[song.id]
+      ensureLyrics: async (song, sources) => {
+        const want = sources ?? enabledLrclibSources()
+        if (!want.length) return null
+        const tag = want.join('+')
+        const hitKey = `${tag}:${song.id}`
+        const pick = (): EnrichedLyrics | null => {
+          const mem = sourceHits.get(hitKey)
+          if (mem) return mem
+          const c = get().cache[song.id]?.lyrics
+          return c && want.includes(c.source as LrclibSource) ? c : null
+        }
         // Hit — return immediately
-        if (cached?.lyrics) return cached.lyrics
+        const hit = pick()
+        if (hit) return hit
         if (!get().enabled) return null
 
         // Miss already confirmed by a prior lyrics-specific lookup
-        const loadKey = `lyrics:${song.id}`
-        const missKey = `lyrics-miss:${song.id}`
+        const loadKey = `lyrics:${tag}:${song.id}`
+        const missKey = `lyrics-miss:${tag}:${song.id}`
         if (get().loading[missKey]) return null
 
         if (get().loading[loadKey]) {
           for (let i = 0; i < 100; i++) {
             await new Promise((r) => setTimeout(r, 100))
-            const c = get().cache[song.id]
-            if (c?.lyrics) return c.lyrics
+            const c = pick()
+            if (c) return c
             if (!get().loading[loadKey]) break
           }
           if (get().loading[missKey]) return null
@@ -194,12 +219,16 @@ export const useEnrichmentStore = create<EnrichmentState>()(
 
         set((s) => ({ loading: { ...s.loading, [loadKey]: true } }))
         try {
-          const lyrics = await enrichLyrics(song, lyricsOpts())
+          const lyrics = await enrichLyrics(song, {
+            ...lyricsOpts(),
+            sources: want,
+          })
+          if (lyrics) sourceHits.set(hitKey, lyrics)
           set((s) => {
             const prev = s.cache[song.id]
             const next: TrackEnrichment =
               prev && typeof prev === 'object'
-                ? { ...prev, lyrics }
+                ? { ...prev, lyrics: lyrics ?? prev.lyrics }
                 : {
                     songId: song.id,
                     cover: null,
@@ -227,7 +256,7 @@ export const useEnrichmentStore = create<EnrichmentState>()(
             const prev = s.cache[song.id]
             const next: TrackEnrichment =
               prev && typeof prev === 'object'
-                ? { ...prev, lyrics: null }
+                ? prev
                 : {
                     songId: song.id,
                     cover: null,
@@ -252,7 +281,10 @@ export const useEnrichmentStore = create<EnrichmentState>()(
         }
       },
 
-      clearCache: () => set({ cache: {}, albumCovers: {} }),
+      clearCache: () => {
+        sourceHits.clear()
+        set({ cache: {}, albumCovers: {} })
+      },
     }),
     {
       name: 'cirrus-enrichment',

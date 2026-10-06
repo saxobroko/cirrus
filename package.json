@@ -14,6 +14,7 @@
     "start": "npm run start --prefix server",
     "lint": "oxlint",
     "preview": "vite preview",
+    "capacitor:update:after": "sh ios/scripts/use-capacitor-swift-pm-fork.sh",
     "cap:sync": "npm run build:web && npx cap sync",
     "cap:ios": "npm run build:web && npx cap sync ios && npx cap open ios",
     "cap:android": "npm run build:web && npx cap sync android && npx cap open android"

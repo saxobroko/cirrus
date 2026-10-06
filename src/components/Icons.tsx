@@ -53,6 +53,15 @@ export function IconList(p: IconProps) {
   )
 }
 
+export function IconChart(p: IconProps) {
+  return (
+    <svg {...base(p)}>
+      <path d="M4 20h16" />
+      <path d="M7 16v-5M12 16V6M17 16v-8" />
+    </svg>
+  )
+}
+
 export function IconStar(p: IconProps) {
   return (
     <svg {...base(p)}>
@@ -199,6 +208,42 @@ export function IconCloud(p: IconProps) {
   )
 }
 
+export function IconCloudOff(p: IconProps) {
+  return (
+    <svg {...base(p)}>
+      <path d="M9.5 6.3A6 6 0 0 1 17.5 10a4 4 0 0 1 2.4 7.1M15 18H7a3.5 3.5 0 0 1-1-6.9 6 6 0 0 1 .6-2.4" />
+      <path d="m3 3 18 18" />
+    </svg>
+  )
+}
+
+export function IconWifi(p: IconProps) {
+  return (
+    <svg {...base(p)}>
+      <path d="M2.5 9a14 14 0 0 1 19 0M5.5 12.4a9.5 9.5 0 0 1 13 0M8.6 15.8a5 5 0 0 1 6.8 0" />
+      <circle cx="12" cy="19" r="0.9" fill="currentColor" />
+    </svg>
+  )
+}
+
+export function IconDownload(p: IconProps) {
+  return (
+    <svg {...base(p)}>
+      <path d="M12 4v11M7 10.5l5 5 5-5" />
+      <path d="M5 20h14" />
+    </svg>
+  )
+}
+
+export function IconDownloaded(p: IconProps) {
+  return (
+    <svg {...base(p)}>
+      <circle cx="12" cy="12" r="9" fill="currentColor" stroke="none" />
+      <path d="M12 7.5v7M9 11.8l3 3 3-3" stroke="var(--downloaded-glyph, #0b0d12)" strokeWidth={2} />
+    </svg>
+  )
+}
+
 export function IconLogout(p: IconProps) {
   return (
     <svg {...base(p)}>
@@ -321,6 +366,15 @@ export function IconChevronLeft(p: IconProps) {
   return (
     <svg {...base(p)}>
       <path d="m15 18-6-6 6-6" />
+    </svg>
+  )
+}
+
+export function IconSidebar(p: IconProps) {
+  return (
+    <svg {...base(p)}>
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <path d="M9 4v16" />
     </svg>
   )
 }

@@ -9,10 +9,15 @@ import {
   getLibraryDb,
   idFrom,
   libraryEnabled,
+  metaGet,
   metaSet,
   MUSIC_PATHS,
 } from './db.js'
-import { extractEmbeddedLyrics } from './lyrics.js'
+import {
+  extractEmbeddedLyrics,
+  readSidecarLyrics,
+  type StoredLyrics,
+} from './lyrics.js'
 
 const AUDIO_EXT = new Set([
   '.mp3',
@@ -118,9 +123,12 @@ export async function startLibraryScan(force = false): Promise<ScanProgress> {
   return getScanProgress()
 }
 
-async function runScan(force: boolean) {
+const SCAN_SCHEMA_VERSION = '2'
+
+async function runScan(forceRequested: boolean) {
   const d = getLibraryDb()
   const seenIds = new Set<string>()
+  const force = forceRequested || metaGet('scan_schema_version') !== SCAN_SCHEMA_VERSION
 
   const existing = d.prepare('SELECT id, path, mtime, size FROM songs').all() as {
     id: string
@@ -176,6 +184,7 @@ async function runScan(force: boolean) {
   }
 
   rebuildAggregates()
+  metaSet('scan_schema_version', SCAN_SCHEMA_VERSION)
 }
 
 async function walk(
@@ -256,6 +265,13 @@ async function indexFile(
   const genre = common.genre?.[0] ?? null
   const duration = Math.round(format.duration || 0)
   const bitRate = format.bitrate ? Math.round(format.bitrate / 1000) : null
+  const sampleRate = format.sampleRate ? Math.round(format.sampleRate) : null
+  const bitDepth = format.bitsPerSample || null
+  const channels = format.numberOfChannels || null
+  const rgTrackGain = finiteOrNull(common.replaygain_track_gain?.dB ?? format.trackGain)
+  const rgTrackPeak = positiveOrNull(common.replaygain_track_peak?.ratio)
+  const rgAlbumGain = finiteOrNull(common.replaygain_album_gain?.dB ?? format.albumGain)
+  const rgAlbumPeak = positiveOrNull(common.replaygain_album_peak?.ratio)
 
   const artistId = idFrom('artist', artistName.toLowerCase())
   const albumId = idFrom('album', artistName.toLowerCase(), albumName.toLowerCase())
@@ -292,8 +308,9 @@ async function indexFile(
     }
   }
 
-  const embedded = extractEmbeddedLyrics(common.lyrics)
-  // Preserve previously fetched LRCLIB lyrics when the file has no embedded tags
+  const hints = { title, artist: common.artist || artistName }
+  const embedded = extractEmbeddedLyrics(common.lyrics, hints)
+  const sidecar = await readSidecarLyrics(abs, hints)
   const existingLyrics = getLibraryDb()
     .prepare(
       `SELECT lyrics, lyrics_synced, lyrics_source FROM songs WHERE id = ?`,
@@ -301,15 +318,19 @@ async function indexFile(
     .get(songId) as
     | { lyrics: string | null; lyrics_synced: number; lyrics_source: string | null }
     | undefined
+  const fetched: StoredLyrics | null =
+    existingLyrics?.lyrics && existingLyrics.lyrics_source === 'lrclib'
+      ? { text: existingLyrics.lyrics, synced: Boolean(existingLyrics.lyrics_synced), source: 'lrclib' }
+      : null
 
-  let lyrics: string | null = embedded?.text ?? null
-  let lyricsSynced = embedded?.synced ? 1 : 0
-  let lyricsSource: string | null = embedded?.source ?? null
-  if (!lyrics && existingLyrics?.lyrics && existingLyrics.lyrics_source === 'lrclib') {
-    lyrics = existingLyrics.lyrics
-    lyricsSynced = existingLyrics.lyrics_synced ? 1 : 0
-    lyricsSource = 'lrclib'
-  }
+  // Synced beats plain; among equals: sidecar file, embedded tag, LRCLIB cache.
+  const candidates = [sidecar, embedded, fetched].filter(
+    (c): c is StoredLyrics => c != null,
+  )
+  const best = candidates.find((c) => c.synced) ?? candidates[0] ?? null
+  const lyrics: string | null = best?.text ?? null
+  const lyricsSynced = best?.synced ? 1 : 0
+  const lyricsSource: string | null = best?.source ?? null
 
   const d = getLibraryDb()
   const now = new Date().toISOString()
@@ -345,8 +366,10 @@ async function indexFile(
     `INSERT INTO songs(
       id, path, mtime, size, title, album_id, album_name, artist_id, artist_name,
       track, disc, year, genre, duration, bit_rate, content_type, suffix, cover_art_id,
-      play_count, created, last_played, lyrics, lyrics_synced, lyrics_source
-    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,NULL,?,?,?)
+      play_count, created, last_played, lyrics, lyrics_synced, lyrics_source,
+      sample_rate, bit_depth, channels,
+      rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak
+    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,NULL,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(id) DO UPDATE SET
       path=excluded.path, mtime=excluded.mtime, size=excluded.size, title=excluded.title,
       album_id=excluded.album_id, album_name=excluded.album_name,
@@ -357,7 +380,11 @@ async function indexFile(
       cover_art_id=COALESCE(excluded.cover_art_id, songs.cover_art_id),
       lyrics=excluded.lyrics,
       lyrics_synced=excluded.lyrics_synced,
-      lyrics_source=excluded.lyrics_source`,
+      lyrics_source=excluded.lyrics_source,
+      sample_rate=excluded.sample_rate, bit_depth=excluded.bit_depth,
+      channels=excluded.channels,
+      rg_track_gain=excluded.rg_track_gain, rg_track_peak=excluded.rg_track_peak,
+      rg_album_gain=excluded.rg_album_gain, rg_album_peak=excluded.rg_album_peak`,
   ).run(
     songId,
     abs,
@@ -381,7 +408,22 @@ async function indexFile(
     lyrics,
     lyricsSynced,
     lyricsSource,
+    sampleRate,
+    bitDepth,
+    channels,
+    rgTrackGain,
+    rgTrackPeak,
+    rgAlbumGain,
+    rgAlbumPeak,
   )
+}
+
+function finiteOrNull(n: number | undefined): number | null {
+  return typeof n === 'number' && Number.isFinite(n) ? n : null
+}
+
+function positiveOrNull(n: number | undefined): number | null {
+  return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : null
 }
 
 function rebuildAggregates() {

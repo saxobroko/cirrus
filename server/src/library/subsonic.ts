@@ -28,9 +28,11 @@ import { isPathUnderMusicRoots, recordPlay } from './scanner.js'
 import {
   fetchLrclibLyrics,
   parseStoredToStructuredList,
+  readSidecarLyrics,
   toPlainLyrics,
   type StoredLyrics,
 } from './lyrics.js'
+import { cleanLyricsText } from './lyrics-junk.js'
 import { bucketCoverSize, loadCoverBytes } from './cover-art.js'
 
 function saveSongLyrics(songId: string, stored: StoredLyrics) {
@@ -42,13 +44,35 @@ function saveSongLyrics(songId: string, stored: StoredLyrics) {
 }
 
 async function resolveSongLyrics(song: SongRow): Promise<StoredLyrics | null> {
+  const hints = { title: song.title, artist: song.artist_name }
+  let stored: StoredLyrics | null = null
   if (song.lyrics?.trim()) {
-    return {
-      text: song.lyrics,
-      synced: Boolean(song.lyrics_synced),
-      source: (song.lyrics_source as StoredLyrics['source']) || 'embedded',
+    const cleaned = cleanLyricsText(song.lyrics, hints)
+    if (cleaned) {
+      stored = {
+        text: cleaned,
+        synced: Boolean(song.lyrics_synced),
+        source: (song.lyrics_source as StoredLyrics['source']) || 'embedded',
+      }
+      if (cleaned !== song.lyrics.trim()) saveSongLyrics(song.id, stored)
+    } else {
+      getLibraryDb()
+        .prepare(
+          `UPDATE songs SET lyrics = NULL, lyrics_synced = 0, lyrics_source = NULL WHERE id = ?`,
+        )
+        .run(song.id)
     }
   }
+  if (stored?.synced) return stored
+
+  // A .lrc can appear after the audio was indexed (lrcsmith), without an mtime bump.
+  const sidecar = song.path ? await readSidecarLyrics(song.path, hints) : null
+  if (sidecar && (sidecar.synced || !stored)) {
+    saveSongLyrics(song.id, sidecar)
+    return sidecar
+  }
+  if (stored) return stored
+
   const fetched = await fetchLrclibLyrics(
     song.title || '',
     song.artist_name || '',
@@ -168,6 +192,10 @@ function songXml(s: SongRow, starred?: string | null) {
     suffix: s.suffix || undefined,
     duration: s.duration || undefined,
     bitRate: s.bit_rate ?? undefined,
+    samplingRate: s.sample_rate ?? undefined,
+    bitDepth: s.bit_depth ?? undefined,
+    channelCount: s.channels ?? undefined,
+    replayGain: replayGainXml(s),
     path: s.path,
     coverArt: s.cover_art_id || s.album_id || s.id,
     playCount: s.play_count,
@@ -176,6 +204,23 @@ function songXml(s: SongRow, starred?: string | null) {
     type: 'music',
     isDir: false,
     starred: starred || undefined,
+  }
+}
+
+function replayGainXml(s: SongRow) {
+  if (
+    s.rg_track_gain == null &&
+    s.rg_album_gain == null &&
+    s.rg_track_peak == null &&
+    s.rg_album_peak == null
+  ) {
+    return undefined
+  }
+  return {
+    trackGain: s.rg_track_gain ?? undefined,
+    albumGain: s.rg_album_gain ?? undefined,
+    trackPeak: s.rg_track_peak ?? undefined,
+    albumPeak: s.rg_album_peak ?? undefined,
   }
 }
 

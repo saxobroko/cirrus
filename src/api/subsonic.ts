@@ -19,6 +19,13 @@ import { getApiBase, getHostAccessHeaders } from '../lib/api-base'
 import { cirrusFetch } from '../lib/cirrus-fetch'
 import { activeHostLanBase, activeMusicLanUrl, reportLanFailure } from '../lib/lan-route'
 import { getToken } from './account'
+import { idbGet, idbSet } from '../lib/idb'
+import {
+  isNetworkError,
+  isOffline,
+  OfflineError,
+  reportNetworkFailure,
+} from '../lib/network'
 
 const CLIENT_NAME = 'Cirrus'
 const API_VERSION = '1.16.1'
@@ -240,12 +247,90 @@ async function readSubsonicJson<T>(res: Response): Promise<T> {
   return body as T
 }
 
+/** Read-only endpoints whose last response is kept on-device for offline use */
+const OFFLINE_CACHEABLE = new Set([
+  'getAlbumList2.view',
+  'getAlbum.view',
+  'getArtist.view',
+  'getArtists.view',
+  'getPlaylists.view',
+  'getPlaylist.view',
+  'getStarred2.view',
+  'getGenres.view',
+  'getSong.view',
+  'getLyrics.view',
+  'getLyricsBySongId.view',
+  'getTopSongs.view',
+  'search3.view',
+])
+
+function offlineCacheKey(
+  config: ServerConfig,
+  endpoint: string,
+  params: Record<string, string | number | boolean | undefined>,
+): string {
+  const query = Object.entries(params)
+    .filter(([, v]) => v !== undefined && v !== '')
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${v}`)
+    .join('&')
+  return `${config.url}|${config.username}|${endpoint}?${query}`
+}
+
+/** Entries written before timestamps were added are bare bodies (`at` = 0) */
+interface CachedEntry<T> {
+  cachedAt: number
+  body: T
+}
+
+function unwrapCached<T>(raw: unknown): { body: T; at: number } | undefined {
+  if (raw === undefined) return undefined
+  if (raw && typeof raw === 'object' && 'cachedAt' in raw && 'body' in raw) {
+    const entry = raw as CachedEntry<T>
+    return { body: entry.body, at: entry.cachedAt }
+  }
+  return { body: raw as T, at: 0 }
+}
+
+/** Last stored response for a read-only call, without touching the network */
+async function peekCached<T>(
+  config: ServerConfig,
+  endpoint: string,
+  params: Record<string, string | number | boolean | undefined> = {},
+): Promise<{ body: T; at: number } | undefined> {
+  if (!OFFLINE_CACHEABLE.has(endpoint)) return undefined
+  return unwrapCached<T>(await idbGet('api', offlineCacheKey(config, endpoint, params)))
+}
+
 export async function subsonicFetch<T>(
   config: ServerConfig,
   endpoint: string,
   params: Record<string, string | number | boolean | undefined> = {},
 ): Promise<T> {
-  const res = await musicGet(config, () => buildUrl(config, endpoint, params))
+  const cacheKey = OFFLINE_CACHEABLE.has(endpoint)
+    ? offlineCacheKey(config, endpoint, params)
+    : null
+  const fromCache = async () =>
+    cacheKey ? unwrapCached<T>(await idbGet('api', cacheKey))?.body : undefined
+
+  // ping is how the reconnect loop finds out we're back
+  if (isOffline() && endpoint !== 'ping.view') {
+    const hit = await fromCache()
+    if (hit !== undefined) return hit
+    throw new OfflineError()
+  }
+
+  let res: Response
+  try {
+    res = await musicGet(config, () => buildUrl(config, endpoint, params))
+  } catch (err) {
+    if (isNetworkError(err)) {
+      if (endpoint !== 'ping.view') reportNetworkFailure()
+      const hit = await fromCache()
+      if (hit !== undefined) return hit
+    }
+    throw err
+  }
 
   if (res.status === 302 || res.status === 401 || res.status === 403) {
     const text = await res.text().catch(() => '')
@@ -273,7 +358,11 @@ export async function subsonicFetch<T>(
     throw new Error(detail ? `HTTP ${res.status}: ${detail}` : `HTTP ${res.status}`)
   }
 
-  return readSubsonicJson<T>(res)
+  const body = await readSubsonicJson<T>(res)
+  if (cacheKey) {
+    void idbSet('api', cacheKey, { cachedAt: Date.now(), body } satisfies CachedEntry<T>)
+  }
+  return body
 }
 
 /** Like subsonicFetch but supports repeated query keys (songId, songIdToAdd, …). */
@@ -343,11 +432,25 @@ export async function getAlbum(config: ServerConfig, id: string) {
   return body.album
 }
 
+export async function peekAlbum(config: ServerConfig, id: string) {
+  const hit = await peekCached<{ album?: Album }>(config, 'getAlbum.view', { id })
+  return hit?.body.album ? { value: hit.body.album, at: hit.at } : undefined
+}
+
 export async function getArtist(config: ServerConfig, id: string) {
   const body = await subsonicFetch<{
     artist?: Artist & { album?: Album[] }
   }>(config, 'getArtist.view', { id })
   return body.artist
+}
+
+export async function peekArtist(config: ServerConfig, id: string) {
+  const hit = await peekCached<{ artist?: Artist & { album?: Album[] } }>(
+    config,
+    'getArtist.view',
+    { id },
+  )
+  return hit?.body.artist ? { value: hit.body.artist, at: hit.at } : undefined
 }
 
 export async function getArtists(config: ServerConfig) {
@@ -388,6 +491,11 @@ export async function getPlaylist(config: ServerConfig, id: string) {
     id,
   })
   return body.playlist
+}
+
+export async function peekPlaylist(config: ServerConfig, id: string) {
+  const hit = await peekCached<{ playlist?: Playlist }>(config, 'getPlaylist.view', { id })
+  return hit?.body.playlist ? { value: hit.body.playlist, at: hit.at } : undefined
 }
 
 /** Create a playlist. Optionally seed with song IDs. */
@@ -524,12 +632,14 @@ export async function getGenres(config: ServerConfig) {
   return body.genres?.genre ?? []
 }
 
-export async function scrobble(config: ServerConfig, id: string, submission = true) {
-  await subsonicFetch(config, 'scrobble.view', {
-    id,
-    submission,
-    time: Date.now(),
-  })
+/** `time` is when the song was played (ms) — queued offline plays keep their original time */
+export async function scrobble(
+  config: ServerConfig,
+  id: string,
+  submission = true,
+  time = Date.now(),
+) {
+  await subsonicFetch(config, 'scrobble.view', { id, submission, time })
 }
 
 export async function star(config: ServerConfig, id: string) {
@@ -550,7 +660,12 @@ export async function setRating(config: ServerConfig, id: string, rating: number
 export function streamUrl(
   config: ServerConfig,
   id: string,
-  opts?: { maxBitRate?: number; format?: 'raw' | 'mp3' | 'aac' },
+  opts?: {
+    maxBitRate?: number
+    format?: 'raw' | 'mp3' | 'aac'
+    /** Start a transcode this many seconds in (ignored by the server for raw files) */
+    timeOffset?: number
+  },
 ): string {
   // `raw` = original file (best quality, may start slower for huge FLACs).
   // With maxBitRate + mp3/aac the server can transcode for snappier mobile start.
@@ -558,6 +673,7 @@ export function streamUrl(
   const format =
     opts?.format ??
     (maxBitRate != null && maxBitRate > 0 ? 'mp3' : 'raw')
+  const timeOffset = Math.floor(opts?.timeOffset ?? 0)
   return buildUrl(
     config,
     'stream.view',
@@ -565,6 +681,7 @@ export function streamUrl(
       id,
       ...(maxBitRate != null && maxBitRate > 0 ? { maxBitRate } : {}),
       format,
+      ...(timeOffset > 0 ? { timeOffset } : {}),
       // NOTE: no `estimateContentLength`. On a transcode Navidrome's estimate
       // never matches the real encoded size; WebKit trusts the first response's
       // Content-Length, and on pause/resume asks for the "missing" tail past the
@@ -675,4 +792,40 @@ export function coverArtUrl(
 
 export function downloadUrl(config: ServerConfig, id: string): string {
   return buildUrl(config, 'download.view', { id }, { stableAuth: true })
+}
+
+/**
+ * Headers a native request (outside the web view) needs on the current route:
+ * Cirrus bearer + host Access when going through Cirrus, music-server Access
+ * headers when talking to Navidrome directly.
+ */
+export function nativeMediaHeaders(config: ServerConfig): Record<string, string> {
+  if (needsAccessToken(config)) {
+    const headers: Record<string, string> = { ...getHostAccessHeaders() }
+    const token = getToken()
+    if (token) headers.Authorization = `Bearer ${token}`
+    return headers
+  }
+  return musicDirectHeaders(config)
+}
+
+export type DownloadQuality = 'mp3-320' | 'mp3-192' | 'original'
+
+/** URL + file extension for saving a track to the device */
+export function offlineTrackSource(
+  config: ServerConfig,
+  song: Pick<Song, 'id' | 'suffix'>,
+  quality: DownloadQuality,
+): { url: string; ext: string } {
+  if (quality === 'original') {
+    const ext = (song.suffix || 'mp3').toLowerCase().replace(/[^a-z0-9]/g, '') || 'mp3'
+    return { url: downloadUrl(config, song.id), ext }
+  }
+  return {
+    url: streamUrl(config, song.id, {
+      maxBitRate: quality === 'mp3-192' ? 192 : 320,
+      format: 'mp3',
+    }),
+    ext: 'mp3',
+  }
 }

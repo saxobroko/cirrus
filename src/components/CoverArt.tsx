@@ -3,6 +3,14 @@ import type { Album, Song } from '../api/types'
 import { useConfigStore } from '../stores/config'
 import { useEnrichmentStore } from '../stores/enrichment'
 import { coverArtUrl } from '../api/subsonic'
+import {
+  cachedCoverSrc,
+  coverCacheEnabled,
+  ensureCoverCached,
+  forgetCachedCoverSrc,
+  useCoverCacheStore,
+} from '../lib/cover-cache'
+import { useNetworkStore } from '../lib/network'
 import { IconMusic } from './Icons'
 
 /**
@@ -74,9 +82,45 @@ export function CoverArt({
   const [visible, setVisible] = useState(priority)
   const rootRef = useRef<HTMLElement | null>(null)
 
+  // iOS: covers load from the native on-disk cache (fetched natively on a miss)
+  const nativeCache = coverCacheEnabled()
+  const cacheReady = useCoverCacheStore((s) => s.ready)
+  const offline = useNetworkStore((s) => s.offline)
+  // Bumped when a purged disk file is forgotten so diskSrc is recomputed
+  const [, setDiskRetry] = useState(0)
+  const diskSrc =
+    nativeCache && cacheReady && id ? cachedCoverSrc(id, requestSize) : null
+  const [fetchedSrc, setFetchedSrc] = useState<string | null>(null)
+  const [nativeFailed, setNativeFailed] = useState(false)
+
   useEffect(() => {
     setLocalFailed(false)
-  }, [id, song?.id, album?.id])
+    setFetchedSrc(null)
+    setNativeFailed(false)
+  }, [id, song?.id, album?.id, requestSize])
+
+  useEffect(() => {
+    if (!nativeCache || !cacheReady || !visible || !server || !id) return
+    if (diskSrc || offline) return
+    let cancelled = false
+    ensureCoverCached(server, id, requestSize)
+      .then((src) => {
+        if (cancelled) return
+        if (src) setFetchedSrc(src)
+        else setNativeFailed(true)
+      })
+      .catch(() => {
+        if (!cancelled) setNativeFailed(true)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [nativeCache, cacheReady, visible, server, id, requestSize, diskSrc, offline])
+
+  // What to show for the server cover; null while the native fetch is pending
+  const serverDisplay = nativeCache
+    ? diskSrc || fetchedSrc || (nativeFailed && !offline ? serverSrc : null)
+    : serverSrc
 
   // Only load / enrich when the cover is near the viewport (grids can be huge).
   // Always fall back to visible after a beat so IntersectionObserver edge-cases
@@ -154,14 +198,15 @@ export function CoverArt({
     preferExternal && externalUrl
       ? externalUrl
       : !localFailed && serverSrc
-        ? serverSrc
+        ? serverDisplay
         : externalUrl
 
   const setRef: Ref<HTMLElement> = (node) => {
     rootRef.current = node
   }
 
-  if (!src || !visible) {
+  // On-disk covers are local reads — no need to wait for the viewport check
+  if (!src || (!visible && src !== diskSrc)) {
     return (
       <div
         ref={setRef as Ref<HTMLDivElement>}
@@ -187,14 +232,18 @@ export function CoverArt({
       height={size}
       draggable={false}
       onError={() => {
-        if (src === serverSrc && !localFailed) {
+        if (diskSrc && src === diskSrc && forgetCachedCoverSrc(diskSrc)) {
+          setDiskRetry((n) => n + 1)
+          return
+        }
+        if (src === serverDisplay && !localFailed) {
           setLocalFailed(true)
         }
       }}
       onLoad={(e) => {
         // Cirrus used to serve a 1×1 PNG for missing art; treat tiny images
         // as missing so enrichment can replace them.
-        if (src !== serverSrc || localFailed) return
+        if (src !== serverDisplay || localFailed) return
         const img = e.currentTarget
         if (
           img.naturalWidth > 0 &&

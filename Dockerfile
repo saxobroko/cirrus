@@ -21,7 +21,12 @@ RUN npx tsc
 # ── Runtime ────────────────────────────────────────────
 FROM node:22-alpine
 # ffmpeg: mid-track streams for DLNA receivers that can't seek HTTP FLAC
-RUN apk add --no-cache ffmpeg
+#         + beets ReplayGain backend
+RUN apk add --no-cache ffmpeg python3
+# beets: admin Library tools (tagging, folder layout, ReplayGain, lyrics)
+RUN python3 -m venv /opt/beets \
+ && /opt/beets/bin/pip install --no-cache-dir "beets[fetchart,embedart,lastgenre,lyrics]==2.14.*" \
+ && ln -s /opt/beets/bin/beet /usr/local/bin/beet
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=9180
@@ -38,7 +43,7 @@ COPY --from=server-build /app/server/dist ./dist
 # Static SPA next to server (served from ../../dist relative to dist/index.js → /app/dist)
 COPY --from=web-build /app/dist /app/dist
 
-RUN mkdir -p /app/data /music
+RUN mkdir -p /app/data /music /inbox
 
 WORKDIR /app/server
 EXPOSE 9180

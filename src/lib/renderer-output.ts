@@ -13,6 +13,7 @@ import {
   sendPresenceCommand,
   songToPresence,
   type PresenceCommandType,
+  type PresencePlaybackState,
   type PresenceSong,
 } from '../api/presence'
 import {
@@ -115,6 +116,45 @@ function queuePayload() {
     .map((song) => songToPresence(song))
     .filter((song): song is PresenceSong => song != null)
   return { start, songs, index: s.queueIndex - start }
+}
+
+function clockFrom(st: PresencePlaybackState): RemoteClock {
+  return {
+    currentTime: st.currentTime,
+    receivedAt: Date.now(),
+    isPlaying: st.isPlaying,
+    duration: st.duration,
+  }
+}
+
+/**
+ * The server picked up the track the receiver was already playing — follow
+ * it rather than our own (possibly stale) spot. Call after `activate` so
+ * PlayerBar never starts local audio.
+ */
+function followJoined(st: PresencePlaybackState, start: number) {
+  if (!st.song) return
+  const s = usePlayerStore.getState()
+  const li = start + (st.queueIndex ?? 0)
+  remoteSongId = st.song.id
+  localAt.track = Date.now()
+  const common = {
+    currentTime: st.currentTime,
+    duration: st.duration || st.song.duration || 0,
+    isPlaying: st.isPlaying,
+    scrobbled: true,
+  }
+  applyRemote(() => {
+    if (s.queue[li]?.id === st.song!.id) {
+      sentOffset = start
+      usePlayerStore.setState({ ...common, queueIndex: li })
+      return
+    }
+    // Not in our queue: the server plays it, then carries on with our up-next
+    const songs = [presenceSongToSong(st.song!), ...s.queue.slice(s.queueIndex + 1)]
+    sentOffset = 0
+    usePlayerStore.setState({ ...common, queue: songs, originalQueue: songs, queueIndex: 0 })
+  })
 }
 
 function onSyncError(err: unknown) {
@@ -398,14 +438,20 @@ async function recover(r: ActiveRenderer): Promise<boolean> {
       startTime: rendererTime(),
       playing: s.isPlaying,
       repeat: s.repeat,
+      join: 'prefer',
     })
     if (useOutputStore.getState().renderer?.id !== r.id) return true
-    sentOffset = start
-    remoteSongId = songs[index]?.id ?? null
-    localAt.track = Date.now()
     if (res.deviceId !== r.deviceId) {
       useOutputStore.setState({ renderer: { ...r, deviceId: res.deviceId } })
     }
+    if (res.joined && res.state?.song) {
+      useOutputStore.setState({ remote: clockFrom(res.state) })
+      followJoined(res.state, start)
+      return true
+    }
+    sentOffset = start
+    remoteSongId = songs[index]?.id ?? null
+    localAt.track = Date.now()
     return true
   } catch {
     return false
@@ -457,24 +503,28 @@ export async function castTo(renderer: Renderer) {
       startTime,
       playing: true,
       repeat: s.repeat,
+      join: 'prefer',
     })
+    const target: ActiveRenderer = {
+      id: renderer.id,
+      name: renderer.name,
+      model: renderer.model,
+      deviceId: res.deviceId,
+    }
+    if (res.joined && res.state?.song) {
+      activate(target, clockFrom(res.state))
+      followJoined(res.state, start)
+      return
+    }
     sentOffset = start
     localAt.track = Date.now()
     remoteSongId = songs[index]?.id ?? null
-    activate(
-      {
-        id: renderer.id,
-        name: renderer.name,
-        model: renderer.model,
-        deviceId: res.deviceId,
-      },
-      {
-        currentTime: startTime,
-        receivedAt: Date.now(),
-        isPlaying: true,
-        duration: res.state?.duration || s.queue[s.queueIndex]?.duration || 0,
-      },
-    )
+    activate(target, {
+      currentTime: startTime,
+      receivedAt: Date.now(),
+      isPlaying: true,
+      duration: res.state?.duration || s.queue[s.queueIndex]?.duration || 0,
+    })
     applyRemote(() => usePlayerStore.setState({ isPlaying: true }))
   } catch (err) {
     useOutputStore.setState({ connecting: null })
@@ -557,6 +607,27 @@ export async function controlDevice(target: ActiveRenderer) {
   }
 }
 
+/** The server lost the session but the receiver is still playing our stream — pick it up as-is */
+async function rejoin(r: ActiveRenderer): Promise<boolean> {
+  const s = usePlayerStore.getState()
+  const { start, songs, index } = queuePayload()
+  if (!songs.length) return false
+  try {
+    const res = await startRendererSession(r.id, {
+      songs,
+      index,
+      repeat: s.repeat,
+      join: 'require',
+    })
+    if (!res.state?.song || isCasting()) return Boolean(res.state?.song)
+    activate({ ...r, deviceId: res.deviceId }, clockFrom(res.state))
+    followJoined(res.state, start)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** Re-attach to a receiver that kept playing while the app was closed */
 async function reattach() {
   let saved: ActiveRenderer | null = null
@@ -570,6 +641,7 @@ async function reattach() {
   try {
     await attach(saved)
   } catch {
+    if (saved.kind !== 'device' && (await rejoin(saved))) return
     try {
       localStorage.removeItem(ACTIVE_KEY)
     } catch {

@@ -8,7 +8,10 @@ import {
   type CSSProperties,
 } from 'react'
 import type { Song } from '../api/types'
+import { setRating } from '../api/subsonic'
 import {
+  encodeRateCommand,
+  fetchPresenceServerTime,
   listPresenceDevices,
   openPresenceSse,
   presenceSongToSong,
@@ -34,6 +37,7 @@ import {
   startClock,
   usePlaybackTime,
 } from '../lib/playback-clock'
+import { recordServerTimeSample, serverNow } from '../lib/server-clock'
 import { isExplicit } from '../lib/explicit'
 import { formatTime } from '../lib/format'
 import { useConfigStore } from '../stores/config'
@@ -52,12 +56,14 @@ import {
   IconPlay,
   IconRepeat,
   IconShuffle,
+  IconSidebar,
   IconSkipBack,
   IconSkipForward,
   IconSpeaker,
   IconTranslate,
   IconVolume,
   IconVolumeMute,
+  IconX,
 } from './Icons'
 import { useMediaQuery } from '../lib/use-media-query'
 
@@ -263,6 +269,40 @@ const RemoteProgress = memo(function RemoteProgress({
   )
 })
 
+function StarRow({
+  rating,
+  busy,
+  disabled,
+  onRate,
+}: {
+  rating: number
+  busy: boolean
+  disabled: boolean
+  onRate: (n: number) => void
+}) {
+  return (
+    <div
+      className={`np-star-row ${busy ? 'is-busy' : ''}`}
+      role="group"
+      aria-label={`Rating ${rating} of 5`}
+    >
+      {[1, 2, 3, 4, 5].map((n) => (
+        <button
+          key={n}
+          type="button"
+          className={`np-star ${n <= rating ? 'is-on' : ''}`}
+          aria-label={n === rating ? `Clear rating (${n} stars)` : `Rate ${n} stars`}
+          aria-pressed={n <= rating}
+          disabled={busy || disabled}
+          onClick={() => onRate(n)}
+        >
+          ★
+        </button>
+      ))}
+    </div>
+  )
+}
+
 function platformLabel(d: PresenceDevice): string {
   if (d.platform === 'ios') return 'iOS'
   if (d.platform === 'android') return 'Android'
@@ -277,14 +317,39 @@ function PlatformIcon({ platform }: { platform: PresenceDevice['platform'] }) {
   return <IconPhone size={20} />
 }
 
+/** Corrections smaller than this ease in; larger ones (seek, stall) jump */
+const SNAP_THRESHOLD_S = 0.3
+const SLEW_TAU_MS = 800
+const CLOCK_RESAMPLE_MS = 30_000
+
+/** `updatedAt` is on the server clock — age it with `serverNow()`, not `Date.now()` */
 function interpolateTime(state: PresencePlaybackState | null): number {
   if (!state) return 0
   const base = state.currentTime || 0
   if (!state.isPlaying) return base
-  const drift = (Date.now() - state.updatedAt) / 1000
+  const drift = (serverNow() - state.updatedAt) / 1000
   const max = state.duration > 0 ? state.duration : Infinity
   return Math.min(max, Math.max(0, base + Math.max(0, drift)))
 }
+
+const DEVICES_HIDDEN_KEY = 'cirrus.remote.devicesHidden'
+/** Per playback device — receivers and Bluetooth add their own output delay */
+const DEVICE_LYRIC_OFFSETS_KEY = 'cirrus.remote.lyricOffsets'
+const MAX_DEVICE_LYRIC_OFFSET_S = 3
+
+function readDeviceLyricOffsets(): Record<string, number> {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(DEVICE_LYRIC_OFFSETS_KEY) || '{}')
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function formatOffset(s: number): string {
+  return s > 0 ? `+${s.toFixed(1)}s` : `${s.toFixed(1)}s`
+}
+const LYRICS_HIDDEN_KEY = 'cirrus.remote.lyricsHidden'
 
 export function RemoteNowPlaying() {
   const server = useConfigStore((s) => s.server)
@@ -308,6 +373,48 @@ export function RemoteNowPlaying() {
       ? 'Remote now playing needs a Cirrus account (not direct Navidrome mode).'
       : null,
   )
+  const [devicesHidden, setDevicesHidden] = useState(
+    () => localStorage.getItem(DEVICES_HIDDEN_KEY) === '1',
+  )
+  const toggleDevices = useCallback(() => {
+    setDevicesHidden((v) => {
+      localStorage.setItem(DEVICES_HIDDEN_KEY, v ? '0' : '1')
+      return !v
+    })
+  }, [])
+  const [lyricsHidden, setLyricsHidden] = useState(
+    () => localStorage.getItem(LYRICS_HIDDEN_KEY) === '1',
+  )
+  const toggleLyricsPanel = useCallback(() => {
+    setLyricsHidden((v) => {
+      localStorage.setItem(LYRICS_HIDDEN_KEY, v ? '0' : '1')
+      return !v
+    })
+  }, [])
+  const [deviceLyricOffsets, setDeviceLyricOffsets] = useState(readDeviceLyricOffsets)
+  const deviceLyricOffset = (deviceId && deviceLyricOffsets[deviceId]) || 0
+  const effectiveLyricOffset = lyricOffset + deviceLyricOffset
+  const nudgeDeviceLyricOffset = useCallback(
+    (delta: number | null) => {
+      if (!deviceId) return
+      setDeviceLyricOffsets((prev) => {
+        const raw = delta == null ? 0 : (prev[deviceId] ?? 0) + delta
+        const value = Math.round(
+          Math.min(MAX_DEVICE_LYRIC_OFFSET_S, Math.max(-MAX_DEVICE_LYRIC_OFFSET_S, raw)) * 10,
+        ) / 10
+        const next = { ...prev }
+        if (value === 0) delete next[deviceId]
+        else next[deviceId] = value
+        try {
+          localStorage.setItem(DEVICE_LYRIC_OFFSETS_KEY, JSON.stringify(next))
+        } catch {
+          /* ignore */
+        }
+        return next
+      })
+    },
+    [deviceId],
+  )
   const [lyricsFocus, setLyricsFocus] = useState(false)
   const [followLyrics, setFollowLyrics] = useState(lyricsFollowPref === 'auto')
   const [lines, setLines] = useState<LyricLine[]>([])
@@ -316,19 +423,73 @@ export function RemoteNowPlaying() {
   const [lyricsError, setLyricsError] = useState<string | null>(null)
   const [translating, setTranslating] = useState(false)
   const stateRef = useRef<PresencePlaybackState | null>(null)
+  /** Gap between the previous display position and a new snapshot, decaying to 0 */
+  const slewRef = useRef({ residual: 0, at: 0 })
 
-  useEffect(() => {
-    stateRef.current = state
-  }, [state])
-
-  // Drive the shared playback clock from remote state
-  useEffect(() => {
-    return startClock(() => interpolateTime(stateRef.current))
+  const displayTime = useCallback(() => {
+    const raw = interpolateTime(stateRef.current)
+    const { residual, at } = slewRef.current
+    if (!residual) return raw
+    const left = residual * Math.exp(-(Date.now() - at) / SLEW_TAU_MS)
+    if (Math.abs(left) < 0.005) {
+      slewRef.current = { residual: 0, at: 0 }
+      return raw
+    }
+    return Math.max(0, raw - left)
   }, [])
 
+  const applyState = useCallback(
+    (next: PresencePlaybackState | null) => {
+      const prev = stateRef.current
+      if (prev && next && next.updatedAt < prev.updatedAt) return
+      const before = displayTime()
+      stateRef.current = next
+      const after = interpolateTime(next)
+      const snap =
+        !prev ||
+        !next ||
+        !next.isPlaying ||
+        prev.isPlaying !== next.isPlaying ||
+        prev.song?.id !== next.song?.id ||
+        Math.abs(after - before) > SNAP_THRESHOLD_S
+      if (snap) {
+        slewRef.current = { residual: 0, at: 0 }
+        publishClock(after)
+      } else {
+        slewRef.current = { residual: after - before, at: Date.now() }
+      }
+      setState(next)
+    },
+    [displayTime],
+  )
+
+  // Drive the shared playback clock from remote state
+  useEffect(() => startClock(displayTime), [displayTime])
+
   useEffect(() => {
-    publishClock(interpolateTime(state))
-  }, [state])
+    if (direct) return
+    let cancelled = false
+    const sample = async () => {
+      const sentAt = Date.now()
+      try {
+        const now = await fetchPresenceServerTime()
+        if (!cancelled) recordServerTimeSample(sentAt, Date.now(), now)
+      } catch {
+        /* keep the previous estimate */
+      }
+    }
+    void (async () => {
+      for (let i = 0; i < 4 && !cancelled; i++) {
+        await sample()
+        await new Promise((r) => setTimeout(r, 250))
+      }
+    })()
+    const id = window.setInterval(() => void sample(), CLOCK_RESAMPLE_MS)
+    return () => {
+      cancelled = true
+      window.clearInterval(id)
+    }
+  }, [direct])
 
   const refreshDevices = useCallback(async () => {
     if (direct) return
@@ -360,18 +521,16 @@ export function RemoteNowPlaying() {
   }, [refreshDevices, direct])
 
   useEffect(() => {
-    if (!deviceId || direct) {
-      setState(null)
-      return
-    }
+    applyState(null)
+    if (!deviceId || direct) return
     const stop = openPresenceSse('stream', deviceId, {
-      onState: (next) => setState(next),
+      onState: applyState,
       onError: () => {
         void refreshDevices()
       },
     })
     return stop
-  }, [deviceId, refreshDevices, direct])
+  }, [deviceId, refreshDevices, direct, applyState])
 
   const song: Song | null = state?.song
     ? presenceSongToSong(state.song)
@@ -429,8 +588,9 @@ export function RemoteNowPlaying() {
     void fetchLyricsBackground({
       server,
       song,
-      fetchExternal: enrichmentEnabled ? (sg) => ensureLyrics(sg) : undefined,
-      maxAttempts: 3,
+      fetchExternal: enrichmentEnabled
+        ? (sg, sources) => ensureLyrics(sg, sources)
+        : undefined,
       timeoutMs: 10_000,
       signal: ac.signal,
     }).then(apply)
@@ -456,16 +616,70 @@ export function RemoteNowPlaying() {
     [deviceId],
   )
 
-  const seekToLine = useCallback(
-    (line: LyricLine) => {
-      if (line.start == null) return
-      void cmd('seek', line.start)
-      publishClock(line.start)
+  const seekTo = useCallback(
+    (t: number) => {
+      void cmd('seek', t)
+      const s = stateRef.current
+      if (s) {
+        stateRef.current = { ...s, currentTime: t, updatedAt: serverNow() }
+        slewRef.current = { residual: 0, at: 0 }
+      }
+      publishClock(t)
     },
     [cmd],
   )
 
+  const seekToLine = useCallback(
+    (line: LyricLine) => {
+      if (line.start != null) seekTo(line.start)
+    },
+    [seekTo],
+  )
+
   const releaseFollow = useCallback(() => setFollowLyrics(false), [])
+
+  // Optimistic ratings until the device republishes the patched song
+  const [ratingOverrides, setRatingOverrides] = useState<Record<string, number>>({})
+  const [ratingBusy, setRatingBusy] = useState(false)
+  const songRating = song?.userRating
+  const userRating =
+    (song && ratingOverrides[song.id]) ??
+    (typeof songRating === 'number' ? songRating : 0)
+
+  useEffect(() => {
+    if (!song || !(song.id in ratingOverrides)) return
+    if ((songRating ?? 0) !== ratingOverrides[song.id]) return
+    setRatingOverrides(({ [song.id]: _, ...rest }) => rest)
+  }, [song?.id, songRating, ratingOverrides])
+
+  const rateSong = useCallback(
+    async (value: number) => {
+      if (!song || !server || ratingBusy) return
+      const songId = song.id
+      const next = value === userRating ? 0 : value
+      setRatingBusy(true)
+      setRatingOverrides((o) => ({ ...o, [songId]: next }))
+      try {
+        await setRating(server, songId, next)
+        if (deviceId) void cmd('rate', encodeRateCommand(songId, next))
+      } catch {
+        setRatingOverrides(({ [songId]: _, ...rest }) => rest)
+        setError('Could not save rating')
+      } finally {
+        setRatingBusy(false)
+      }
+    },
+    [song, server, ratingBusy, userRating, deviceId, cmd],
+  )
+
+  const stars = song ? (
+    <StarRow
+      rating={userRating}
+      busy={ratingBusy}
+      disabled={!server}
+      onRate={(n) => void rateSong(n)}
+    />
+  ) : null
 
   useEffect(() => {
     if (!wide) return
@@ -474,14 +688,20 @@ export function RemoteNowPlaying() {
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return
       if (e.metaKey || e.ctrlKey || e.altKey) return
       const s = stateRef.current
-      if (e.code === 'Space') {
+      if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault()
+        toggleDevices()
+      } else if (e.key === 'l' || e.key === 'L') {
+        e.preventDefault()
+        toggleLyricsPanel()
+      } else if (e.code === 'Space') {
         e.preventDefault()
         void cmd('toggle')
       } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         if (!s?.song) return
         e.preventDefault()
         const delta = e.key === 'ArrowLeft' ? -10 : 10
-        void cmd('seek', Math.max(0, interpolateTime(s) + delta))
+        seekTo(Math.max(0, displayTime() + delta))
       } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
         if (!s) return
         e.preventDefault()
@@ -491,7 +711,7 @@ export function RemoteNowPlaying() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [wide, cmd])
+  }, [wide, cmd, seekTo, displayTime, toggleDevices, toggleLyricsPanel])
 
   const toggleTranslate = useCallback(async () => {
     if (!song || !lines.length) return
@@ -544,6 +764,38 @@ export function RemoteNowPlaying() {
 
   const lyricsTools = (
     <div className="remote-np-lyrics-tools">
+      {synced && lines.length > 0 && deviceId && (
+        <div
+          className="lyric-offset-stepper"
+          title={`Lyric timing for ${selected?.name ?? 'this device'}`}
+        >
+          <button
+            type="button"
+            className="btn btn-ghost btn-xs"
+            aria-label="Lyrics later"
+            onClick={() => nudgeDeviceLyricOffset(-0.1)}
+          >
+            −
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-xs lyric-offset-val"
+            aria-label="Reset lyric timing"
+            disabled={deviceLyricOffset === 0}
+            onClick={() => nudgeDeviceLyricOffset(null)}
+          >
+            {formatOffset(deviceLyricOffset)}
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-xs"
+            aria-label="Lyrics earlier"
+            onClick={() => nudgeDeviceLyricOffset(0.1)}
+          >
+            +
+          </button>
+        </div>
+      )}
       {synced && lines.length > 0 && (
         <button
           type="button"
@@ -583,7 +835,7 @@ export function RemoteNowPlaying() {
         <FocusLyricsList
           lines={lines}
           synced={synced}
-          offset={lyricOffset}
+          offset={effectiveLyricOffset}
           follow={followLyrics}
           showTranslation={lyricsShowTranslation}
           onReleaseFollow={releaseFollow}
@@ -690,7 +942,13 @@ export function RemoteNowPlaying() {
   if (wide) {
     const upNext = state?.queuePreview ?? []
     return (
-      <div className="remote-desk" role="main" aria-label="Remote now playing">
+      <div
+        className={`remote-desk ${devicesHidden ? 'remote-desk--no-devices' : ''} ${
+          lyricsHidden ? 'remote-desk--no-lyrics' : ''
+        }`}
+        role="main"
+        aria-label="Remote now playing"
+      >
         <div className="remote-desk-bg" aria-hidden>
           {song && (
             <CoverArt
@@ -703,44 +961,67 @@ export function RemoteNowPlaying() {
           )}
         </div>
 
-        <aside className="remote-desk-devices">
-          <a href="/" className="remote-desk-back">
-            <IconChevronLeft size={18} /> Library
-          </a>
-          <h2 className="remote-desk-heading">Devices</h2>
-          <div className="remote-desk-device-list">
-            {devices.map((d) => {
-              const on = d.deviceId === deviceId
-              const devSong = d.state?.song
-              return (
-                <button
-                  key={d.deviceId}
-                  type="button"
-                  className={`remote-desk-device ${on ? 'is-on' : ''}`}
-                  onClick={() => setDeviceId(d.deviceId)}
-                >
-                  <span className="remote-desk-device-icon" aria-hidden>
-                    <PlatformIcon platform={d.platform} />
-                  </span>
-                  <span className="remote-desk-device-text">
-                    <strong>{d.name}</strong>
-                    <small>
-                      {devSong
-                        ? `${d.state?.isPlaying ? 'Playing' : 'Paused'} · ${devSong.title}`
-                        : `${platformLabel(d)} · idle`}
-                    </small>
-                  </span>
-                  {d.state?.isPlaying && <span className="remote-desk-live" aria-label="Playing" />}
-                </button>
-              )
-            })}
-          </div>
-          <p className="remote-desk-keys">
-            <kbd>Space</kbd> play/pause · <kbd>←</kbd>
-            <kbd>→</kbd> seek · <kbd>↑</kbd>
-            <kbd>↓</kbd> volume
-          </p>
-        </aside>
+        {devicesHidden ? (
+          <button
+            type="button"
+            className="remote-desk-reveal"
+            onClick={toggleDevices}
+            title="Show devices (F)"
+            aria-label="Show devices"
+          >
+            <IconSidebar size={18} />
+          </button>
+        ) : (
+          <aside className="remote-desk-devices">
+            <div className="remote-desk-devices-top">
+              <a href="/" className="remote-desk-back">
+                <IconChevronLeft size={18} /> Library
+              </a>
+              <button
+                type="button"
+                className="remote-desk-collapse"
+                onClick={toggleDevices}
+                title="Hide devices (F)"
+                aria-label="Hide devices"
+              >
+                <IconSidebar size={18} />
+              </button>
+            </div>
+            <h2 className="remote-desk-heading">Devices</h2>
+            <div className="remote-desk-device-list">
+              {devices.map((d) => {
+                const on = d.deviceId === deviceId
+                const devSong = d.state?.song
+                return (
+                  <button
+                    key={d.deviceId}
+                    type="button"
+                    className={`remote-desk-device ${on ? 'is-on' : ''}`}
+                    onClick={() => setDeviceId(d.deviceId)}
+                  >
+                    <span className="remote-desk-device-icon" aria-hidden>
+                      <PlatformIcon platform={d.platform} />
+                    </span>
+                    <span className="remote-desk-device-text">
+                      <strong>{d.name}</strong>
+                      <small>
+                        {devSong
+                          ? `${d.state?.isPlaying ? 'Playing' : 'Paused'} · ${devSong.title}`
+                          : `${platformLabel(d)} · idle`}
+                      </small>
+                    </span>
+                    {d.state?.isPlaying && <span className="remote-desk-live" aria-label="Playing" />}
+                  </button>
+                )
+              })}
+            </div>
+            <p className="remote-desk-keys">
+              <kbd>Space</kbd> play/pause · <kbd>←</kbd>
+              <kbd>→</kbd> seek · <kbd>↑</kbd>
+              <kbd>↓</kbd> volume · <kbd>F</kbd> devices · <kbd>L</kbd> lyrics
+            </p>
+          </aside>
+        )}
 
         <main className="remote-desk-player">
           <div className="remote-desk-cover">
@@ -769,9 +1050,10 @@ export function RemoteNowPlaying() {
             </h1>
             <p className="remote-desk-artist">{displayArtist}</p>
             {albumLine && <p className="remote-desk-album">{albumLine}</p>}
+            {stars}
           </div>
           <div className="remote-desk-dock">
-            <RemoteProgress duration={duration} onSeek={(t) => void cmd('seek', t)} />
+            <RemoteProgress duration={duration} onSeek={seekTo} />
             {transport}
             {volumeRow}
           </div>
@@ -799,13 +1081,36 @@ export function RemoteNowPlaying() {
           )}
         </main>
 
-        <section className="remote-desk-lyrics" aria-label="Lyrics">
-          <header>
-            <h2 className="remote-desk-heading">Lyrics</h2>
-            {lyricsTools}
-          </header>
-          <div className="remote-desk-lyrics-body">{lyricsBody}</div>
-        </section>
+        {lyricsHidden ? (
+          <button
+            type="button"
+            className="remote-desk-reveal remote-desk-reveal--lyrics"
+            onClick={toggleLyricsPanel}
+            title="Show lyrics (L)"
+            aria-label="Show lyrics"
+          >
+            <IconLyrics size={18} />
+          </button>
+        ) : (
+          <section className="remote-desk-lyrics" aria-label="Lyrics">
+            <header>
+              <h2 className="remote-desk-heading">Lyrics</h2>
+              <div className="remote-desk-lyrics-actions">
+                {lyricsTools}
+                <button
+                  type="button"
+                  className="remote-desk-collapse"
+                  onClick={toggleLyricsPanel}
+                  title="Hide lyrics (L)"
+                  aria-label="Hide lyrics"
+                >
+                  <IconX size={16} />
+                </button>
+              </div>
+            </header>
+            <div className="remote-desk-lyrics-body">{lyricsBody}</div>
+          </section>
+        )}
 
         {status}
       </div>
@@ -917,10 +1222,12 @@ export function RemoteNowPlaying() {
                     <LyricPeek
                       lines={lines}
                       synced={synced}
-                      offset={lyricOffset}
+                      offset={effectiveLyricOffset}
                       showTranslation={lyricsShowTranslation}
                     />
                   )}
+
+                  {stars}
                 </div>
               </div>
             )}
@@ -928,7 +1235,7 @@ export function RemoteNowPlaying() {
             <footer className="np-stage-dock">
               <RemoteProgress
                 duration={duration}
-                onSeek={(t) => void cmd('seek', t)}
+                onSeek={seekTo}
               />
 
               {transport}

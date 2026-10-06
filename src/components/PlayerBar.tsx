@@ -21,12 +21,17 @@ import {
   musicDirectHeaders,
 } from '../api/subsonic'
 import { recheckLanRoutes } from '../lib/lan-route'
+import { cachedCoverSrc } from '../lib/cover-cache'
+import { isOffline, useNetworkStore } from '../lib/network'
+import { isDownloaded, localTrackSrc, markLocalTrackBroken } from '../stores/downloads'
+import { useToastStore } from '../stores/toast'
 import { CoverArt } from './CoverArt'
 import { ExplicitBadge } from './ExplicitBadge'
 import { isExplicit } from '../lib/explicit'
 import { formatTime } from '../lib/format'
 import { prefetchLyrics } from '../lib/lyrics'
 import { audioEngine } from '../lib/audio-engine'
+import { replayGainLinear } from '../lib/replay-gain'
 import {
   applyCoverPalette,
   coverBlobToDataUrl,
@@ -51,8 +56,10 @@ import { applyAccent, usePrefsStore } from '../stores/prefs'
 import {
   currentStreamContext,
   markRawFailed,
+  playbackQuality,
   resolveStreamOpts,
 } from '../lib/stream-playback'
+import type { Song } from '../api/types'
 import {
   initRendererOutput,
   isCasting,
@@ -137,11 +144,35 @@ function sameStream(a: string, b: string): boolean {
       x.origin === y.origin &&
       x.pathname === y.pathname &&
       x.searchParams.get('format') === y.searchParams.get('format') &&
-      x.searchParams.get('maxBitRate') === y.searchParams.get('maxBitRate')
+      x.searchParams.get('maxBitRate') === y.searchParams.get('maxBitRate') &&
+      x.searchParams.get('timeOffset') === y.searchParams.get('timeOffset')
     )
   } catch {
     return false
   }
+}
+
+/**
+ * Transcodes stream chunked (no Content-Length), so WebKit can only seek
+ * inside what it has already buffered — a freshly loaded element snaps any
+ * seek back to 0. Those streams are repositioned with `timeOffset` instead.
+ */
+function seeksViaOffset(song: Song | null): boolean {
+  if (!song) return false
+  // Downloaded files are complete and range-served — the element seeks natively
+  if (localTrackSrc(song.id)) return false
+  return playbackQuality(
+    song,
+    usePrefsStore.getState().streamQuality,
+    currentStreamContext(song.id),
+  ).transcoded
+}
+
+function inRanges(ranges: TimeRanges, t: number): boolean {
+  for (let i = 0; i < ranges.length; i++) {
+    if (ranges.start(i) <= t && t <= ranges.end(i)) return true
+  }
+  return false
 }
 
 /**
@@ -172,10 +203,24 @@ export function PlayerBar() {
   /** Stall detector: last observed playhead + when it last moved */
   const stallRef = useRef({ time: -1, since: 0 })
   /** Latest recoverStream for the []-dep watchdog effect */
-  const recoverStreamRef = useRef<() => void>(() => {})
+  const recoverStreamRef = useRef<(reason: string) => void>(() => {})
   /** Previous isPlaying, to detect a paused → playing edge */
   const wasPlayingRef = useRef(false)
   const mediaHandlersBoundRef = useRef(false)
+  /** Track time at which the loaded stream begins (`timeOffset` restarts) */
+  const baseOffsetRef = useRef(0)
+  /** Bumped per src load so a stale loadedmetadata listener can't seek the new one */
+  const loadTokenRef = useRef(0)
+  /** Seek target held while dragging when it needs a stream restart */
+  const pendingLocalSeekRef = useRef<number | null>(null)
+  /** Latest seekMedia for the []-dep effects */
+  const seekMediaRef = useRef<(audio: HTMLAudioElement, t: number, fast?: boolean) => void>(
+    () => {},
+  )
+  /** Song that couldn't load because we're offline and it isn't downloaded */
+  const heldBackRef = useRef<string | null>(null)
+  const [heldBackRetry, setHeldBackRetry] = useState(0)
+  const offline = useNetworkStore((s) => s.offline)
   const [uiDuration, setUiDuration] = useState(0)
   const [eqOpen, setEqOpen] = useState(false)
   const [outputOpen, setOutputOpen] = useState(false)
@@ -223,6 +268,16 @@ export function PlayerBar() {
 
   const song = queue[queueIndex] ?? null
   const songId = song?.id ?? null
+  const queueSource = usePlayerStore((s) => s.queueSource)
+  const replayGainMode = usePrefsStore((s) => s.replayGainMode)
+  const replayGainPreamp = usePrefsStore((s) => s.replayGainPreamp)
+  const replayGainFallback = usePrefsStore((s) => s.replayGainFallback)
+  const replayGain = replayGainLinear(
+    song,
+    { mode: replayGainMode, preampDb: replayGainPreamp, fallbackDb: replayGainFallback },
+    { queue, queueIndex, shuffle, queueSource },
+  )
+  const [webAudioActive, setWebAudioActive] = useState(() => audioEngine.isGraphActive())
   const enrichmentEnabled = useEnrichmentStore((s) => s.enabled)
   const autoplay = usePlayerStore((s) => s.autoplay)
   const autoplayFilling = usePlayerStore((s) => s.autoplayFilling)
@@ -273,9 +328,8 @@ export function PlayerBar() {
       prefetchLyrics({
         server,
         song: s,
-        fetchExternal: (sg) => useEnrichmentStore.getState().ensureLyrics(sg),
-        // Must include external LRCLIB after empty local-library lyrics stubs
-        maxAttempts: 3,
+        fetchExternal: (sg, sources) =>
+          useEnrichmentStore.getState().ensureLyrics(sg, sources),
         timeoutMs: 10_000,
       })
     }
@@ -304,12 +358,10 @@ export function PlayerBar() {
       if (!audio) return
       const st = usePlayerStore.getState()
       if (!st.isPlaying) return
-      const dur = Number.isFinite(audio.duration)
-        ? audio.duration
-        : songRef.current?.duration ?? 0
+      const dur = mediaDuration(audio)
       if (dur <= 0) return
       const ahead = bufferedAhead(audio)
-      const remaining = dur - audio.currentTime
+      const remaining = dur - mediaTime(audio)
       // Need a solid buffer on the current track first; prefer late warm-up
       // so we don't compete mid-track on slow links
       const healthy =
@@ -317,6 +369,7 @@ export function PlayerBar() {
       if (!healthy) return
       const nextSong = st.queue[st.queueIndex + 1]
       if (!nextSong || warmedNextRef.current === nextSong.id) return
+      if (isDownloaded(nextSong.id) || isOffline()) return
       warmedNextRef.current = nextSong.id
       const opts = streamOpts(nextSong.id)
       prefetchStream(server, nextSong.id, opts)
@@ -378,41 +431,121 @@ export function PlayerBar() {
     [pauseIntentionally],
   )
 
-  const recoverStream = useCallback(() => {
-    const audio = audioRef.current
-    const cfg = useConfigStore.getState().server
-    if (!audio || !cfg || !songId) return
-    if (loadedSongIdRef.current !== songId) return
-    if (recoverCountRef.current >= 2) {
-      setPlaying(false)
-      return
+  /** Position in the track (the element's clock starts at the stream offset) */
+  const mediaTime = (audio: HTMLAudioElement) =>
+    baseOffsetRef.current + (audio.currentTime || 0)
+
+  const mediaDuration = (audio: HTMLAudioElement) =>
+    Number.isFinite(audio.duration) && audio.duration > 0
+      ? baseOffsetRef.current + audio.duration
+      : songRef.current?.duration ?? 0
+
+  const syncDuration = (audio: HTMLAudioElement) => {
+    if (!Number.isFinite(audio.duration) || audio.duration <= 0) return
+    const d = mediaDuration(audio)
+    setUiDuration(d)
+    setDuration(d)
+  }
+
+  /**
+   * Once metadata arrives, land the playhead on track time `t`. If the server
+   * ignored `timeOffset` (pass-through file, or no transcode support) it sent
+   * the whole track — fall back to a normal seek on it.
+   */
+  const armStartPosition = (audio: HTMLAudioElement, t: number, onReady?: () => void) => {
+    const token = loadTokenRef.current
+    const onMeta = () => {
+      if (token !== loadTokenRef.current) return
+      const offset = baseOffsetRef.current
+      const full = songRef.current?.duration ?? 0
+      if (offset && full > 0 && Number.isFinite(audio.duration) && audio.duration > full - offset / 2) {
+        baseOffsetRef.current = 0
+        syncDuration(audio)
+      }
+      const rel = t - baseOffsetRef.current
+      try {
+        if (rel > 1) audio.currentTime = rel
+      } catch {
+        /* ignore */
+      }
+      onReady?.()
     }
-    recoverCountRef.current += 1
-    const t = audio.currentTime || usePlayerStore.getState().currentTime || 0
-    lastRecoverPosRef.current = t
-    stallRef.current = { time: -1, since: 0 }
-    // Re-use same stable stream URL (do not regenerate auth mid-play) unless
-    // the LAN/WAN route or stream format changed
-    const fresh = streamUrl(cfg, songId, streamOpts(songId))
+    audio.addEventListener('loadedmetadata', onMeta, { once: true })
+  }
+
+  /** Reload the current track's stream so playback continues from track time `t` */
+  const startStreamAt = (audio: HTMLAudioElement, t: number) => {
+    const cfg = useConfigStore.getState().server
+    const s = songRef.current
+    if (!cfg || !s || loadedSongIdRef.current !== s.id) return
+    const local = localTrackSrc(s.id)
+    const offset = !local && t > 1 && seeksViaOffset(s) ? Math.floor(t) : 0
+    const fresh = local ?? streamUrl(cfg, s.id, { ...streamOpts(s.id), timeOffset: offset })
+    // Re-use the same stable stream URL (do not regenerate auth mid-play)
+    // unless the route, format or offset changed
     const prev = streamUrlRef.current
-    const src = prev && sameStream(prev, fresh) ? prev : fresh
+    const src = !local && prev && sameStream(prev, fresh) ? prev : fresh
     streamUrlRef.current = src
+    baseOffsetRef.current = offset
+    loadTokenRef.current += 1
+    stallRef.current = { time: -1, since: 0 }
     const generation = playGenerationRef.current
     // Assigning src aborts any in-flight play() (releases the play lock)
     audio.src = src
     audio.load()
-    const onMeta = () => {
+    armStartPosition(audio, t, () => {
+      if (usePlayerStore.getState().isPlaying) void safePlay(audio, generation)
+    })
+  }
+
+  /** Seek to track time `t`, restarting the stream when the element can't get there */
+  const seekMedia = (audio: HTMLAudioElement, t: number, fast = false) => {
+    const rel = t - baseOffsetRef.current
+    const reachable =
+      rel >= 0 &&
+      (!seeksViaOffset(songRef.current) ||
+        inRanges(audio.seekable, rel) ||
+        inRanges(audio.buffered, rel))
+    if (!reachable) {
+      startStreamAt(audio, t)
+      return
+    }
+    const el = audio as HTMLMediaElement & { fastSeek?: (time: number) => void }
+    try {
+      // FastSeek when available (snappier on long files)
+      if (fast && typeof el.fastSeek === 'function') el.fastSeek(rel)
+      else audio.currentTime = rel
+    } catch {
       try {
-        if (t > 1) audio.currentTime = t
+        audio.currentTime = rel
       } catch {
         /* ignore */
       }
-      if (usePlayerStore.getState().isPlaying) {
-        void safePlay(audio, generation)
-      }
     }
-    audio.addEventListener('loadedmetadata', onMeta, { once: true })
-  }, [songId, safePlay, setPlaying, streamOpts])
+  }
+  seekMediaRef.current = seekMedia
+
+  const recoverStream = useCallback(
+    (reason: string) => {
+      const audio = audioRef.current
+      const cfg = useConfigStore.getState().server
+      if (!audio || !cfg || !songId) return
+      if (loadedSongIdRef.current !== songId) return
+      if (recoverCountRef.current >= 2) {
+        setPlaying(false)
+        return
+      }
+      recoverCountRef.current += 1
+      const t = audio.currentTime
+        ? mediaTime(audio)
+        : savedPosRef.current || usePlayerStore.getState().currentTime || 0
+      console.warn('[cirrus] recovering stream at', t.toFixed(1), '—', reason)
+      lastRecoverPosRef.current = t
+      startStreamAt(audio, t)
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [songId, safePlay, setPlaying, streamOpts],
+  )
   recoverStreamRef.current = recoverStream
 
   // Position clock. Runs on a fixed interval rather than requestAnimationFrame:
@@ -457,11 +590,9 @@ export function PlayerBar() {
       }
       const audio = audioRef.current
       if (!audio) return null
-      const t = audio.currentTime || 0
+      const t = mediaTime(audio)
       // Chunked transcodes report Infinity — fall back to library metadata
-      const d = Number.isFinite(audio.duration)
-        ? audio.duration
-        : songRef.current?.duration ?? 0
+      const d = mediaDuration(audio)
 
       if (t > 0.5) savedPosRef.current = t
       if (d > 0 && d !== knownDurationRef.current) {
@@ -505,6 +636,8 @@ export function PlayerBar() {
     if (!cfg || !songId || casting) {
       loadedSongIdRef.current = null
       streamUrlRef.current = null
+      baseOffsetRef.current = 0
+      loadTokenRef.current += 1
       pauseIntentionally(audio)
       audio.removeAttribute('src')
       audio.load()
@@ -521,6 +654,41 @@ export function PlayerBar() {
       return
     }
 
+    const local = localTrackSrc(songId)
+    if (!local && offline) {
+      loadedSongIdRef.current = null
+      streamUrlRef.current = null
+      const st = usePlayerStore.getState()
+      // Paused (e.g. restored session): wait until play is pressed
+      heldBackRef.current = songId
+      if (!st.isPlaying) return
+      // Can't stream: move on to the next downloaded track in the queue
+      const q = st.queue
+      let target = -1
+      for (let k = 1; k < q.length; k++) {
+        const idx = (st.queueIndex + k) % q.length
+        if (isDownloaded(q[idx].id)) {
+          target = idx
+          break
+        }
+      }
+      if (target >= 0 && target !== st.queueIndex) {
+        usePlayerStore.setState({
+          queueIndex: target,
+          currentTime: 0,
+          duration: q[target].duration ?? 0,
+          scrobbled: false,
+        })
+        useToastStore.getState().show("Offline — skipped songs that aren't downloaded")
+      } else {
+        pauseIntentionally(audio)
+        setPlaying(false)
+        useToastStore.getState().show("You're offline and this song isn't downloaded")
+      }
+      return
+    }
+
+    heldBackRef.current = null
     const generation = ++playGenerationRef.current
     loadedSongIdRef.current = songId
     lastSeekTokenRef.current = usePlayerStore.getState().seekToken
@@ -528,10 +696,19 @@ export function PlayerBar() {
     lastRecoverPosRef.current = -1
     stallRef.current = { time: -1, since: 0 }
     savedPosRef.current = 0
+    pendingLocalSeekRef.current = null
+
+    // Reload restore: put the needle back where the last session left off
+    const resumeAt = consumeRestoredTime(songId)
+    const startAt = resumeAt && resumeAt > 3 ? resumeAt : 0
+    const offset =
+      !local && startAt && seeksViaOffset(songRef.current) ? Math.floor(startAt) : 0
 
     const opts = streamOpts(songId)
-    const src = streamUrl(cfg, songId, opts)
+    const src = local ?? streamUrl(cfg, songId, { ...opts, timeOffset: offset })
     streamUrlRef.current = src
+    baseOffsetRef.current = offset
+    loadTokenRef.current += 1
     warmedNextRef.current = null
 
     // NOTE: no prefetchStream here — the <audio> element is about to request
@@ -546,23 +723,11 @@ export function PlayerBar() {
     }
     audio.load()
 
-    // Reload restore: put the needle back where the last session left off
-    const resumeAt = consumeRestoredTime(songId)
-    if (resumeAt && resumeAt > 3) {
-      savedPosRef.current = resumeAt
-      publishClock(resumeAt)
-      setCurrentTime(resumeAt)
-      audio.addEventListener(
-        'loadedmetadata',
-        () => {
-          try {
-            audio.currentTime = resumeAt
-          } catch {
-            /* ignore */
-          }
-        },
-        { once: true },
-      )
+    if (startAt) {
+      savedPosRef.current = startAt
+      publishClock(startAt)
+      setCurrentTime(startAt)
+      armStartPosition(audio, startAt)
     } else {
       publishClock(0)
       setCurrentTime(0)
@@ -600,9 +765,26 @@ export function PlayerBar() {
     return () => {
       ac.abort()
     }
-    // Intentionally only songId — quality changes apply on next track
+    // Intentionally only songId — quality changes apply on next track.
+    // `offline` / `heldBackRetry` re-run it for a track held back while offline.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [songId, casting, safePlay, pauseIntentionally, setCurrentTime, streamOpts])
+  }, [
+    songId,
+    casting,
+    offline,
+    heldBackRetry,
+    safePlay,
+    pauseIntentionally,
+    setCurrentTime,
+    streamOpts,
+  ])
+
+  // Play pressed on a track that was held back while offline — try it again
+  useEffect(() => {
+    if (isPlaying && heldBackRef.current && heldBackRef.current === songId) {
+      setHeldBackRetry((n) => n + 1)
+    }
+  }, [isPlaying, songId])
 
   /**
    * Server-side "now playing" + local history. Driven by the 'playing' event
@@ -637,11 +819,7 @@ export function PlayerBar() {
     if (loadedSongIdRef.current !== songId) return
     lastSeekTokenRef.current = seekToken
 
-    try {
-      audio.currentTime = 0
-    } catch {
-      /* ignore */
-    }
+    seekMediaRef.current(audio, 0)
     publishClock(0)
     setCurrentTime(0)
     if (usePlayerStore.getState().isPlaying) {
@@ -664,7 +842,7 @@ export function PlayerBar() {
       // The element died (network error, exhausted retries) — play() on it
       // would just fail again, reload the stream instead.
       if (audio.error) {
-        recoverStream()
+        recoverStream(`play on errored element (code ${audio.error.code})`)
         return
       }
       if (audio.paused) void safePlay(audio, generation)
@@ -678,15 +856,22 @@ export function PlayerBar() {
     initCastKeepalive()
   }, [])
 
+  useEffect(
+    () => audioEngine.onGraphChange(() => setWebAudioActive(audioEngine.isGraphActive())),
+    [],
+  )
+
   // Volume + iOS background-friendly attributes
   useEffect(() => {
     const audio = audioRef.current
     if (!audio) return
-    audio.volume = muted ? 0 : volume
+    const base = muted ? 0 : volume
+    audioEngine.setReplayGain(webAudioActive ? replayGain : 1)
+    audio.volume = webAudioActive ? base : Math.max(0, Math.min(1, base * replayGain))
     audio.setAttribute('playsinline', 'true')
     audio.setAttribute('webkit-playsinline', 'true')
     audio.setAttribute('x-webkit-airplay', 'allow')
-  }, [volume, muted])
+  }, [volume, muted, replayGain, webAudioActive])
 
   // Global keyboard bridge: arrow seek + queue toggle come from App shortcuts
   useEffect(() => {
@@ -698,13 +883,9 @@ export function PlayerBar() {
         return
       }
       if (!audio || !delta) return
-      const max = Number.isFinite(audio.duration) ? audio.duration : Infinity
-      const t = Math.max(0, Math.min(audio.currentTime + delta, max))
-      try {
-        audio.currentTime = t
-      } catch {
-        /* ignore */
-      }
+      const max = mediaDuration(audio) || Infinity
+      const t = Math.max(0, Math.min(mediaTime(audio) + delta, max))
+      seekMediaRef.current(audio, t)
       savedPosRef.current = t
       publishClock(t)
       setCurrentTime(t)
@@ -751,7 +932,7 @@ export function PlayerBar() {
     }
 
     let cancelled = false
-    const url = coverArtUrl(cfg, coverId, 200)
+    const url = cachedCoverSrc(coverId, 200) ?? coverArtUrl(cfg, coverId, 200)
     if (!url) {
       applyCoverPalette(null)
       applyAccent(accent)
@@ -816,12 +997,8 @@ export function PlayerBar() {
   useEffect(() => {
     const restorePositionIfReset = (audio: HTMLAudioElement) => {
       const saved = savedPosRef.current
-      if (saved > 1.5 && audio.currentTime < 0.75) {
-        try {
-          audio.currentTime = saved
-        } catch {
-          /* ignore */
-        }
+      if (audio.currentTime < 0.75 && saved - mediaTime(audio) > 1.5) {
+        seekMediaRef.current(audio, saved)
       }
     }
 
@@ -890,7 +1067,7 @@ export function PlayerBar() {
       }
       // Errored element: play() can never succeed, reload the stream instead
       if (a.error && loadedSongIdRef.current) {
-        recoverStreamRef.current()
+        recoverStreamRef.current(`watchdog: errored element (code ${a.error.code})`)
         return
       }
       if (a.paused && !a.ended && a.readyState >= 2) {
@@ -907,9 +1084,8 @@ export function PlayerBar() {
         if (Math.abs(a.currentTime - s.time) > 0.05) {
           stallRef.current = { time: a.currentTime, since: now }
         } else if (s.since && now - s.since > STALL_MS) {
-          console.warn('[cirrus] playback stalled at', a.currentTime, '— recovering')
           stallRef.current = { time: -1, since: 0 }
-          recoverStreamRef.current()
+          recoverStreamRef.current(`playhead frozen ${STALL_MS / 1000}s`)
         }
       }
     }, 3000)
@@ -937,12 +1113,8 @@ export function PlayerBar() {
         if (!a || isCasting()) return
         // Restore position if iOS reset the element to 0
         const saved = savedPosRef.current
-        if (saved > 1.5 && a.currentTime < 0.75) {
-          try {
-            a.currentTime = saved
-          } catch {
-            /* ignore */
-          }
+        if (a.currentTime < 0.75 && saved - mediaTime(a) > 1.5) {
+          seekMediaRef.current(a, saved)
         }
         void a.play().catch(() => {})
       })
@@ -951,7 +1123,7 @@ export function PlayerBar() {
         setPlaying(false)
         const a = audioRef.current
         if (a) {
-          savedPosRef.current = a.currentTime || savedPosRef.current
+          savedPosRef.current = a.currentTime ? mediaTime(a) : savedPosRef.current
           pauseIntentionally(a)
         }
       })
@@ -972,7 +1144,7 @@ export function PlayerBar() {
           }
           const a = audioRef.current
           if (!a) return
-          a.currentTime = details.seekTime
+          seekMediaRef.current(a, details.seekTime)
           savedPosRef.current = details.seekTime
           setCurrentTime(details.seekTime)
           publishClock(details.seekTime)
@@ -981,34 +1153,47 @@ export function PlayerBar() {
         /* older browsers */
       }
 
-      // Explicit seek ± — prevents iOS from mapping these to track restart
-      try {
-        navigator.mediaSession.setActionHandler('seekbackward', (d) => {
-          if (isCasting()) {
-            rendererSeek(Math.max(0, rendererTime() - (d.seekOffset || 10)))
-            return
-          }
-          const a = audioRef.current
-          if (!a) return
-          const nextT = Math.max(0, a.currentTime - (d.seekOffset || 10))
-          a.currentTime = nextT
-          savedPosRef.current = nextT
-          setCurrentTime(nextT)
-        })
-        navigator.mediaSession.setActionHandler('seekforward', (d) => {
-          if (isCasting()) {
-            rendererSeek(rendererTime() + (d.seekOffset || 10))
-            return
-          }
-          const a = audioRef.current
-          if (!a) return
-          const nextT = Math.min(a.duration || 1e9, a.currentTime + (d.seekOffset || 10))
-          a.currentTime = nextT
-          savedPosRef.current = nextT
-          setCurrentTime(nextT)
-        })
-      } catch {
-        /* ignore */
+      // iOS lock screen shows ±10s instead of prev/next whenever seek handlers exist.
+      const isIOSWebKit =
+        isNativeShell() ||
+        /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+        (navigator.userAgent.includes('Macintosh') && navigator.maxTouchPoints > 1)
+      if (isIOSWebKit) {
+        try {
+          navigator.mediaSession.setActionHandler('seekbackward', null)
+          navigator.mediaSession.setActionHandler('seekforward', null)
+        } catch {
+          /* ignore */
+        }
+      } else {
+        try {
+          navigator.mediaSession.setActionHandler('seekbackward', (d) => {
+            if (isCasting()) {
+              rendererSeek(Math.max(0, rendererTime() - (d.seekOffset || 10)))
+              return
+            }
+            const a = audioRef.current
+            if (!a) return
+            const nextT = Math.max(0, mediaTime(a) - (d.seekOffset || 10))
+            seekMediaRef.current(a, nextT)
+            savedPosRef.current = nextT
+            setCurrentTime(nextT)
+          })
+          navigator.mediaSession.setActionHandler('seekforward', (d) => {
+            if (isCasting()) {
+              rendererSeek(rendererTime() + (d.seekOffset || 10))
+              return
+            }
+            const a = audioRef.current
+            if (!a) return
+            const nextT = Math.min(mediaDuration(a) || 1e9, mediaTime(a) + (d.seekOffset || 10))
+            seekMediaRef.current(a, nextT)
+            savedPosRef.current = nextT
+            setCurrentTime(nextT)
+          })
+        } catch {
+          /* ignore */
+        }
       }
     }
 
@@ -1039,7 +1224,10 @@ export function PlayerBar() {
     const coverId = song.coverArt || song.albumId
     const enriched = useEnrichmentStore.getState().cache[song.id]?.cover?.url
     const remote =
-      (cfg && coverId ? coverArtUrl(cfg, coverId, 600) : null) || enriched || null
+      cachedCoverSrc(coverId, 600) ||
+      (cfg && coverId ? coverArtUrl(cfg, coverId, 600) : null) ||
+      enriched ||
+      null
     if (!remote) return
 
     const cfHeaders = cfg ? musicDirectHeaders(cfg) : undefined
@@ -1082,12 +1270,11 @@ export function PlayerBar() {
     const audio = audioRef.current
     const expected =
       (song?.duration && song.duration > 0 ? song.duration : uiDuration) || 0
-    const pos = audio?.currentTime ?? getClockTime()
+    const pos = audio ? mediaTime(audio) : getClockTime()
 
     // Early "ended" (proxy drop / network) — resume instead of restarting queue
     if (expected > 20 && pos > 2 && pos < expected * 0.88) {
-      console.warn('[cirrus] early ended at', pos, 'of', expected, '— recovering')
-      recoverStream()
+      recoverStream(`early ended (expected ${expected.toFixed(0)}s)`)
       return
     }
 
@@ -1095,11 +1282,7 @@ export function PlayerBar() {
       // Each loop is its own play: count this one, arm the next
       usePlayerStore.getState().submitScrobble(server)
       usePlayerStore.setState({ scrobbled: false })
-      try {
-        audio.currentTime = 0
-      } catch {
-        /* ignore */
-      }
+      seekMedia(audio, 0)
       publishClock(0)
       setCurrentTime(0)
       setPlaying(true)
@@ -1118,7 +1301,21 @@ export function PlayerBar() {
       code === MediaError.MEDIA_ERR_DECODE || code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED
     if (decodeFailed && streamUrlRef.current?.includes('format=raw')) {
       markRawFailed(songId)
-      recoverStream()
+      recoverStream(`raw decode failed (code ${code})`)
+      return
+    }
+    // Downloaded file that won't play (corrupt / unsupported codec) → stream it
+    const playingLocal = Boolean(streamUrlRef.current && !/^https?:/i.test(streamUrlRef.current))
+    if (playingLocal) {
+      markLocalTrackBroken(songId)
+      if (!isOffline()) {
+        recoverStream(`downloaded file failed (code ${code})`)
+        return
+      }
+    }
+    // Offline and the stream dropped: carry on with the next downloaded track
+    if (isOffline() && usePlayerStore.getState().isPlaying) {
+      usePlayerStore.getState().next()
       return
     }
     // Keep trying while backgrounded — iOS often errors mid-buffer then recovers
@@ -1129,7 +1326,7 @@ export function PlayerBar() {
         void recheckLanRoutes().then(() => {
           if (!usePlayerStore.getState().isPlaying) return
           if (loadedSongIdRef.current !== songId) return
-          recoverStream()
+          recoverStream(`media error (code ${code})`)
         })
       }, document.visibilityState === 'hidden' ? 400 : 150)
       return
@@ -1159,7 +1356,7 @@ export function PlayerBar() {
       if (!audio) return
       // Prefer live element duration; fall back to song metadata
       const mediaDur = Number.isFinite(audio.duration) && audio.duration > 0
-        ? audio.duration
+        ? mediaDuration(audio)
         : 0
       const max =
         mediaDur ||
@@ -1168,22 +1365,16 @@ export function PlayerBar() {
         t
       const clamped = Math.max(0, Math.min(Number(t) || 0, max > 0 ? max : Number(t) || 0))
       if (opts?.dragging) draggingRef.current = true
-      try {
-        // FastSeek when available (snappier on long files)
-        const anyAudio = audio as HTMLMediaElement & {
-          fastSeek?: (time: number) => void
-        }
-        if (typeof anyAudio.fastSeek === 'function') {
-          anyAudio.fastSeek(clamped)
-        } else {
-          audio.currentTime = clamped
-        }
-      } catch {
-        try {
-          audio.currentTime = clamped
-        } catch {
-          /* ignore */
-        }
+      const rel = clamped - baseOffsetRef.current
+      const needsRestart =
+        seeksViaOffset(songRef.current) &&
+        (rel < 0 || !(inRanges(audio.seekable, rel) || inRanges(audio.buffered, rel)))
+      if (needsRestart && draggingRef.current) {
+        // Restarting the transcode on every drag tick would thrash the server
+        pendingLocalSeekRef.current = clamped
+      } else {
+        pendingLocalSeekRef.current = null
+        seekMediaRef.current(audio, clamped, true)
       }
       savedPosRef.current = clamped
       publishClock(clamped)
@@ -1209,6 +1400,10 @@ export function PlayerBar() {
     const pending = pendingCastSeekRef.current
     pendingCastSeekRef.current = null
     if (pending != null && isCasting()) rendererSeek(pending)
+    const local = pendingLocalSeekRef.current
+    pendingLocalSeekRef.current = null
+    const audio = audioRef.current
+    if (local != null && audio && !isCasting()) seekMediaRef.current(audio, local)
   }, [])
 
   const scrubDragging = useCallback(
@@ -1224,20 +1419,10 @@ export function PlayerBar() {
         playsInline
         onPlay={(e) => audioEngine.attach(e.currentTarget)}
         onPlaying={handlePlaying}
-        onDurationChange={(e) => {
-          const d = e.currentTarget.duration
-          if (Number.isFinite(d) && d > 0) {
-            setUiDuration(d)
-            setDuration(d)
-          }
-        }}
+        onDurationChange={(e) => syncDuration(e.currentTarget)}
         onLoadedMetadata={(e) => {
           audioEngine.attach(e.currentTarget)
-          const d = e.currentTarget.duration
-          if (Number.isFinite(d) && d > 0) {
-            setUiDuration(d)
-            setDuration(d)
-          }
+          syncDuration(e.currentTarget)
         }}
         onEnded={handleEnded}
         onError={handleError}

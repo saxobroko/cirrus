@@ -137,6 +137,13 @@ function migrate(d: DatabaseSync) {
   ensureColumn(d, 'songs', 'lyrics', 'TEXT')
   ensureColumn(d, 'songs', 'lyrics_synced', 'INTEGER NOT NULL DEFAULT 0')
   ensureColumn(d, 'songs', 'lyrics_source', 'TEXT')
+  ensureColumn(d, 'songs', 'sample_rate', 'INTEGER')
+  ensureColumn(d, 'songs', 'bit_depth', 'INTEGER')
+  ensureColumn(d, 'songs', 'channels', 'INTEGER')
+  ensureColumn(d, 'songs', 'rg_track_gain', 'REAL')
+  ensureColumn(d, 'songs', 'rg_track_peak', 'REAL')
+  ensureColumn(d, 'songs', 'rg_album_gain', 'REAL')
+  ensureColumn(d, 'songs', 'rg_album_peak', 'REAL')
 }
 
 function ensureColumn(
@@ -220,8 +227,17 @@ export type SongRow = {
   /** Plain or LRC lyrics text */
   lyrics: string | null
   lyrics_synced: number
-  /** 'embedded' | 'lrclib' | null */
+  /** 'embedded' | 'sidecar' | 'lrclib' | null */
   lyrics_source: string | null
+  sample_rate: number | null
+  bit_depth: number | null
+  channels: number | null
+  /** ReplayGain dB */
+  rg_track_gain: number | null
+  /** ReplayGain linear peak */
+  rg_track_peak: number | null
+  rg_album_gain: number | null
+  rg_album_peak: number | null
 }
 
 export type AlbumRow = {

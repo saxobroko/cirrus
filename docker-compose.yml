@@ -21,11 +21,20 @@ services:
       # Optional headless first admin (only used when data volume has no users):
       # - CIRRUS_ADMIN_USER=admin
       # - CIRRUS_ADMIN_PASSWORD=change-me-now
+      # Library tools (beets). Config + beets DB live in /app/data/beets.
+      # - CIRRUS_BEETS_INBOX=/inbox
+      # Run beets elsewhere instead of the bundled one:
+      # - CIRRUS_BEETS_CMD=docker exec -i beets beet
+      # Optional lrcsmith command; the library path is appended:
+      # - CIRRUS_LRCSMITH_CMD=ssh gpu-box uv run --directory /opt/lrcsmith lrcsmith
     volumes:
-      # Persists users + library index + covers
+      # Persists users + library index + covers + beets config/db
       - cirrus-data:/app/data
-      # Your music folder (read-only). Example: ./music:/music:ro
+      # Your music folder. Drop `:ro` only if you use Library tools (beets
+      # writes tags and moves files). Navidrome can mount the same folder.
       - ${CIRRUS_MUSIC_HOST_PATH:-./music}:/music:ro
+      # Where new downloads land for "Import new music"
+      # - ${CIRRUS_INBOX_HOST_PATH:-./inbox}:/inbox
 
 volumes:
   cirrus-data:

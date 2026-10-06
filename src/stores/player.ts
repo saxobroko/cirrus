@@ -4,7 +4,9 @@ import type { Song } from '../api/types'
 import type { ServerConfig } from '../api/types'
 import { getRandomSongs, scrobble } from '../api/subsonic'
 import { audioEngine } from '../lib/audio-engine'
+import { isNetworkError, isOffline } from '../lib/network'
 import { useHistoryStore } from './history'
+import { useOutboxStore } from './outbox'
 import { usePrefsStore } from './prefs'
 
 export type RepeatMode = 'off' | 'all' | 'one'
@@ -544,7 +546,7 @@ export const usePlayerStore = create<PlayerState>()(
         const { queue, queueIndex } = get()
         const song = queue[queueIndex]
         const scrobbleOn = usePrefsStore.getState().scrobbleEnabled !== false
-        if (!config || !song || !scrobbleOn) return
+        if (!config || !song || !scrobbleOn || isOffline()) return
         void scrobble(config, song.id, false).catch((err) => {
           console.warn('[cirrus] now-playing report failed', err)
         })
@@ -558,9 +560,15 @@ export const usePlayerStore = create<PlayerState>()(
         set({ scrobbled: true })
         const scrobbleOn = usePrefsStore.getState().scrobbleEnabled !== false
         if (!config || !scrobbleOn) return
-        void scrobble(config, song.id, true).catch((err) => {
-          console.warn('[cirrus] scrobble failed', err)
-        })
+        const time = Date.now()
+        const outbox = useOutboxStore.getState()
+        void scrobble(config, song.id, true, time).then(
+          () => void outbox.flush(config),
+          (err) => {
+            if (isNetworkError(err)) outbox.addScrobble(config, song.id, time, song)
+            else console.warn('[cirrus] scrobble failed', err)
+          },
+        )
       },
 
       onEnded: (config) => {
