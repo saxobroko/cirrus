@@ -623,7 +623,7 @@ export function PlayerBar() {
       if (loadedSongIdRef.current !== songId) return
       if (recoverCountRef.current >= 2) {
         logPlayback('recover-gave-up', { songId, title: songRef.current?.title, reason })
-        setPlaying(false)
+        usePlayerStore.getState().next()
         return
       }
       recoverCountRef.current += 1
