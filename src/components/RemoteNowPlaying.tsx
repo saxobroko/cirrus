@@ -17,6 +17,7 @@ import {
   presenceSongToSong,
   sendPresenceCommand,
   type PresenceDevice,
+  type PresenceLyrics,
   type PresencePlaybackState,
 } from '../api/presence'
 import {
@@ -350,6 +351,8 @@ function formatOffset(s: number): string {
   return s > 0 ? `+${s.toFixed(1)}s` : `${s.toFixed(1)}s`
 }
 const LYRICS_HIDDEN_KEY = 'cirrus.remote.lyricsHidden'
+const LYRICS_RETRY_DELAYS_MS = [2_000, 6_000]
+const TRANSLATE_RETRY_DELAYS_MS = [5_000, 20_000]
 
 export function RemoteNowPlaying() {
   const server = useConfigStore((s) => s.server)
@@ -422,6 +425,11 @@ export function RemoteNowPlaying() {
   const [lyricsLoading, setLyricsLoading] = useState(false)
   const [lyricsError, setLyricsError] = useState<string | null>(null)
   const [translating, setTranslating] = useState(false)
+  const [deviceLyrics, setDeviceLyrics] = useState<PresenceLyrics | null>(null)
+  const deviceLyricsRef = useRef<PresenceLyrics | null>(null)
+  deviceLyricsRef.current = deviceLyrics
+  /** Bumped when the lyric set is replaced wholesale, so translation re-checks it */
+  const [lyricsRev, setLyricsRev] = useState(0)
   const stateRef = useRef<PresencePlaybackState | null>(null)
   /** Gap between the previous display position and a new snapshot, decaying to 0 */
   const slewRef = useRef({ residual: 0, at: 0 })
@@ -522,9 +530,11 @@ export function RemoteNowPlaying() {
 
   useEffect(() => {
     applyState(null)
+    setDeviceLyrics(null)
     if (!deviceId || direct) return
     const stop = openPresenceSse('stream', deviceId, {
       onState: applyState,
+      onLyrics: setDeviceLyrics,
       onError: () => {
         void refreshDevices()
       },
@@ -533,8 +543,13 @@ export function RemoteNowPlaying() {
   }, [deviceId, refreshDevices, direct, applyState])
 
   const song: Song | null = state?.song
-    ? presenceSongToSong(state.song)
+    ? (() => {
+        const s = presenceSongToSong(state.song)
+        return s.duration || !state.duration ? s : { ...s, duration: state.duration }
+      })()
     : null
+  const songRef = useRef(song)
+  songRef.current = song
 
   // Lyrics fetch (same cascade as NowPlaying)
   useEffect(() => {
@@ -545,16 +560,46 @@ export function RemoteNowPlaying() {
       setLyricsLoading(false)
       return
     }
+    const songId = song.id
+    const mirroredAtStart = deviceLyricsRef.current
+    if (mirroredAtStart?.songId === songId && mirroredAtStart.lines.length) return
     let cancelled = false
     const ac = new AbortController()
-    const songId = song.id
+    let attempt = 0
+    let retryTimer = 0
+
+    const lookup = (force = false) => {
+      const s = songRef.current
+      if (cancelled || !s || s.id !== songId) return
+      void fetchLyricsBackground({
+        server,
+        song: s,
+        fetchExternal: enrichmentEnabled
+          ? (sg, sources) => ensureLyrics(sg, sources)
+          : undefined,
+        // Later attempts get longer: the server's own LRCLIB lookup is cold right
+        // at track change, while the playing device is querying it too
+        timeoutMs: 10_000 + attempt * 5_000,
+        force,
+        signal: ac.signal,
+      }).then(apply)
+    }
 
     const apply = (result: {
       lines: LyricLine[]
       synced: boolean
       unavailable: boolean
+      timedOut?: boolean
     }) => {
       if (cancelled) return
+      // The playing device's own lyrics already won — don't replace them
+      const mirrored = deviceLyricsRef.current
+      if (mirrored?.songId === songId && mirrored.lines.length) return
+      if (!result.lines.length && result.timedOut && attempt < LYRICS_RETRY_DELAYS_MS.length) {
+        retryTimer = window.setTimeout(() => lookup(true), LYRICS_RETRY_DELAYS_MS[attempt])
+        attempt += 1
+        return
+      }
       if (result.lines.length) {
         const next = result.synced
           ? attachWordTimings(result.lines)
@@ -585,21 +630,36 @@ export function RemoteNowPlaying() {
     setLines([])
     setSynced(false)
 
-    void fetchLyricsBackground({
-      server,
-      song,
-      fetchExternal: enrichmentEnabled
-        ? (sg, sources) => ensureLyrics(sg, sources)
-        : undefined,
-      timeoutMs: 10_000,
-      signal: ac.signal,
-    }).then(apply)
+    lookup()
 
     return () => {
       cancelled = true
       ac.abort()
+      window.clearTimeout(retryTimer)
     }
   }, [song?.id, server, enrichmentEnabled, ensureLyrics])
+
+  // Prefer the playing device's lyrics: same timings, and its translations
+  useEffect(() => {
+    const songId = song?.id
+    if (!songId || deviceLyrics?.songId !== songId || !deviceLyrics.lines.length) return
+    const incoming = deviceLyrics.synced
+      ? attachWordTimings(deviceLyrics.lines)
+      : deviceLyrics.lines
+    setLines((prev) =>
+      incoming.map((line, i) => {
+        if (line.translation?.trim()) return line
+        const old = prev[i]
+        return old?.translation && old.text === line.text
+          ? { ...line, translation: old.translation }
+          : line
+      }),
+    )
+    setSynced(deviceLyrics.synced)
+    setLyricsError(null)
+    setLyricsLoading(false)
+    setLyricsRev((r) => r + 1)
+  }, [deviceLyrics, song?.id])
 
   const cmd = useCallback(
     async (
@@ -713,34 +773,94 @@ export function RemoteNowPlaying() {
     return () => window.removeEventListener('keydown', onKey)
   }, [wide, cmd, seekTo, displayTime, toggleDevices, toggleLyricsPanel])
 
-  const toggleTranslate = useCallback(async () => {
-    if (!song || !lines.length) return
-    if (lyricsShowTranslation) {
-      setLyricsShowTranslation(false)
-      return
-    }
-    setLyricsShowTranslation(true)
-    const needs = lines.some((l) => !l.translation && l.text.trim())
-    if (!needs) return
-    setTranslating(true)
-    try {
-      const result = await translateLyricTexts(
-        song.id,
-        lines.map((l) => l.text),
-        preferredLyricsLang(),
-      )
-      if (result.provider === 'passthrough') return
-      setLines((prev) => {
-        const next = applyTranslations(prev, result.translations)
-        updateCachedLyricsLines(song.id, next)
-        return next
-      })
-    } catch {
-      /* ignore */
-    } finally {
-      setTranslating(false)
-    }
-  }, [song, lines, lyricsShowTranslation, setLyricsShowTranslation])
+  const songId = song?.id ?? null
+  const linesRef = useRef(lines)
+  linesRef.current = lines
+  const translateGenRef = useRef(0)
+  const translateRetryRef = useRef(0)
+
+  const runTranslate = useCallback(
+    async (opts?: { force?: boolean }) => {
+      const current = linesRef.current
+      if (!songId || !current.length) return
+      const gen = ++translateGenRef.current
+      setTranslating(true)
+      try {
+        let result = await translateLyricTexts(
+          songId,
+          current.map((l) => l.text),
+          preferredLyricsLang(),
+          opts,
+        )
+        if (
+          result.provider === 'passthrough' &&
+          result.targetLang !== 'en' &&
+          gen === translateGenRef.current
+        ) {
+          result = await translateLyricTexts(
+            songId,
+            current.map((l) => l.text),
+            'en',
+            { force: true },
+          )
+        }
+        if (gen !== translateGenRef.current) return
+        if (result.provider === 'passthrough') return
+        if (!result.translations.some((t) => t.trim())) {
+          const delay = TRANSLATE_RETRY_DELAYS_MS[translateRetryRef.current]
+          if (delay != null) {
+            translateRetryRef.current += 1
+            window.setTimeout(() => {
+              if (gen === translateGenRef.current) void runTranslate()
+            }, delay)
+          }
+          return
+        }
+        setLines((prev) => {
+          // Lyrics were swapped (e.g. for the device's copy) while translating
+          if (
+            prev.length !== current.length ||
+            prev.some((l, i) => l.text !== current[i]!.text)
+          ) {
+            return prev
+          }
+          const next = applyTranslations(prev, result.translations, {
+            overwrite: opts?.force,
+          })
+          updateCachedLyricsLines(songId, next)
+          return next
+        })
+      } catch {
+        /* ignore */
+      } finally {
+        if (gen === translateGenRef.current) setTranslating(false)
+      }
+    },
+    [songId],
+  )
+
+  useEffect(() => {
+    translateGenRef.current++
+    translateRetryRef.current = 0
+    setTranslating(false)
+  }, [songId])
+
+  useEffect(() => {
+    if (!lyricsShowTranslation) return
+    if (lyricsLoading || !lines.length) return
+    const needsWork = lines.some(
+      (l) => Boolean(l.text.trim()) && !l.translation?.trim(),
+    )
+    if (!needsWork) return
+    void runTranslate()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [songId, lyricsShowTranslation, lyricsLoading, lines.length, synced, lyricsRev, runTranslate])
+
+  const toggleTranslate = useCallback(() => {
+    const next = !lyricsShowTranslation
+    setLyricsShowTranslation(next)
+    if (next) void runTranslate({ force: true })
+  }, [lyricsShowTranslation, setLyricsShowTranslation, runTranslate])
 
   const selected = devices.find((d) => d.deviceId === deviceId) ?? null
   const isPlaying = Boolean(state?.isPlaying)

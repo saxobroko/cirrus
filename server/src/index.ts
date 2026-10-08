@@ -35,6 +35,8 @@ import { importFromNavidrome } from './library/import-navidrome.js'
 import { getScanProgress, startLibraryScan } from './library/scanner.js'
 import { registerSubsonicRoutes } from './library/subsonic.js'
 import { translateLyricLines } from './library/translate.js'
+import { requestLyricsGeneration } from './library/lyrics-queue.js'
+import { diagLog, serverDiag } from './diag-log.js'
 import {
   enqueueCommand,
   getDevice,
@@ -44,7 +46,9 @@ import {
   removeDevice,
   startPresenceSweeper,
   subscribeCommands,
+  subscribeLyrics,
   subscribeState,
+  updateDeviceLyrics,
   updateDeviceState,
   type PresenceCommandType,
   type PresencePlatform,
@@ -54,7 +58,9 @@ import { getRenderer, listRenderers, startRendererDiscovery } from './renderers.
 import {
   ensureRendererSession,
   getRendererSession,
+  matchSong,
   probeLiveStream,
+  type SubsonicResponse,
   rendererDeviceId,
   rendererSessionSummary,
   type RendererContext,
@@ -539,6 +545,7 @@ async function main() {
       bitRate: z.number().optional(),
       suffix: z.string().optional(),
       size: z.number().optional(),
+      path: z.string().optional(),
     })
     .passthrough()
 
@@ -584,6 +591,27 @@ async function main() {
 
   /** Clock probe — clients estimate their offset to the server clock from the round trip */
   app.get('/api/presence/time', async () => ({ now: Date.now() }))
+
+  app.post('/api/diagnostics/playback', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    const parsed = z
+      .object({
+        platform: z.string().max(20).optional(),
+        events: z
+          .array(z.object({ at: z.number(), event: z.string().min(1).max(60) }).passthrough())
+          .max(200),
+      })
+      .safeParse(req.body)
+    if (!parsed.success) return reply.code(400).send({ error: 'Invalid diagnostics' })
+    const source = parsed.data.platform || 'client'
+    diagLog(
+      parsed.data.events
+        .filter((e) => JSON.stringify(e).length <= 4000)
+        .map((e) => ({ ...e, source, user: user.username })),
+    )
+    return { ok: true }
+  })
 
   app.get('/api/presence/:deviceId', async (req, reply) => {
     const user = authUser(req)
@@ -646,6 +674,38 @@ async function main() {
     })
     if (!device) return reply.code(404).send({ error: 'Device offline' })
     return { ok: true, updatedAt: device.state?.updatedAt, now }
+  })
+
+  app.put('/api/presence/:deviceId/lyrics', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    const { deviceId } = req.params as { deviceId: string }
+    const parsed = z
+      .object({
+        songId: z.string().min(1),
+        synced: z.boolean(),
+        lines: z
+          .array(
+            z.object({
+              start: z.number().optional(),
+              text: z.string().max(2000),
+              translation: z.string().max(2000).optional(),
+              words: z
+                .array(z.object({ text: z.string(), start: z.number(), end: z.number() }))
+                .max(200)
+                .optional(),
+            }),
+          )
+          .max(800),
+      })
+      .safeParse(req.body)
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Invalid lyrics' })
+    }
+    if (!updateDeviceLyrics(user.id, deviceId, parsed.data)) {
+      return reply.code(404).send({ error: 'Device offline' })
+    }
+    return { ok: true }
   })
 
   app.post('/api/presence/:deviceId/command', async (req, reply) => {
@@ -719,6 +779,9 @@ async function main() {
       reply.raw.end()
       return
     }
+    const unsubLyrics = subscribeLyrics(user.id, deviceId, (lyrics) => {
+      writeSse(reply, 'lyrics', { lyrics })
+    })
 
     const heartbeat = setInterval(() => {
       if (reply.raw.writableEnded) return
@@ -728,6 +791,7 @@ async function main() {
     const onClose = () => {
       clearInterval(heartbeat)
       unsub()
+      unsubLyrics?.()
     }
     req.raw.on('close', onClose)
   })
@@ -891,9 +955,45 @@ async function main() {
 
     const offsetSeek = Boolean(LAN_BASE) && offsetStreamsAvailable()
 
+    const subsonicJson = async (endpoint: string, params: Record<string, string>) => {
+      const query = { ...auth().params, ...params, f: 'json' }
+      const upstream = local
+        ? { base: `http://127.0.0.1:${PORT}`, headers: {} as Record<string, string> }
+        : await resolveUpstream(cfg)
+      const res = await fetch(restUrl(upstream.base, endpoint, query), {
+        headers: upstream.headers,
+        signal: AbortSignal.timeout(5000),
+      })
+      const body = (await res.json()) as { 'subsonic-response'?: SubsonicResponse }
+      return body['subsonic-response'] ?? null
+    }
+
     return {
       userId: user.id,
       offsetSeek,
+      relink: async (song) => {
+        try {
+          const found = await subsonicJson('getSong.view', { id: song.id })
+          if (found?.status === 'ok' || found?.error?.code !== 70) return song
+          const search = (query: string) =>
+            subsonicJson('search3.view', {
+              query,
+              songCount: '40',
+              artistCount: '0',
+              albumCount: '0',
+            }).then((r) => r?.searchResult3?.song ?? [])
+          const match =
+            matchSong(song, await search(`${song.title} ${song.artist ?? ''}`.trim())) ??
+            matchSong(song, await search(song.title))
+          if (match) {
+            console.log(`[renderer] ${song.title}: id ${song.id} → ${match.id}`)
+          }
+          return match
+        } catch {
+          // Can't tell — let the renderer try the id it has
+          return song
+        }
+      },
       media: (song) => {
         const suffix = (song.suffix || '').toLowerCase()
         const nativeMime = RENDERER_NATIVE_MIME[suffix]
@@ -1007,10 +1107,12 @@ async function main() {
 
     const orphaned = !existing || (existing.ctx.userId === user.id && !existing.loadedOnRenderer)
     const probe = () => probeLiveStream(renderer)
-    const live =
+    const found =
       join && orphaned
         ? await (existing ? existing.exec(probe) : probe()).catch(() => null)
         : null
+    // A stale id is the receiver stuck on "Unable to play" — nothing to join
+    const live = found && (await ctx.relink(found.song))?.id === found.song.id ? found : null
     if (join === 'require' && !live) {
       return reply.code(409).send({ error: `Nothing to pick up on ${renderer.name}` })
     }
@@ -1373,6 +1475,23 @@ async function main() {
     }
   })
 
+  /** Queue a track with no synced lyrics anywhere for lrcsmith to generate. */
+  app.post('/api/lyrics/generate', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    const parsed = z
+      .object({
+        title: z.string().min(1).max(300),
+        artist: z.string().max(300).optional(),
+        duration: z.number().nonnegative().max(24 * 3600).optional(),
+      })
+      .safeParse(req.body)
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Invalid song' })
+    }
+    return { status: requestLyricsGeneration(parsed.data) }
+  })
+
   app.put('/api/me/preferences', async (req, reply) => {
     const user = authUser(req)
     if (!user) return reply.code(401).send({ error: 'Unauthorized' })
@@ -1498,6 +1617,14 @@ async function main() {
         })
       } catch (err) {
         req.log.error({ err, target: targetUrl.origin }, 'proxy upstream failed')
+        if (isMedia) {
+          serverDiag('proxy-upstream-failed', {
+            user: user.username,
+            target: targetUrl.origin,
+            path: targetUrl.pathname,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        }
         lanReachability.delete(upstreamRoute.base)
         return reply.code(502).send({
           error:
@@ -1602,6 +1729,7 @@ async function main() {
   }
 
   await app.listen({ port: PORT, host: HOST })
+  serverDiag('server-started', { build: readWebBuild(webDist) })
   const lib = libraryStats()
   console.log(`
   ╔══════════════════════════════════════╗

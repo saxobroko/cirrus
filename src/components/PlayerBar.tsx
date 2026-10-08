@@ -14,12 +14,16 @@ import {
 } from '../stores/player'
 import { useEnrichmentStore } from '../stores/enrichment'
 import {
+  forgetTranscode,
+  noteTranscodeStarted,
   prefetchStream,
   preloadTrackAudio,
   streamUrl,
+  transcodeLikelyCached,
   coverArtUrl,
   musicDirectHeaders,
 } from '../api/subsonic'
+import { logPlayback } from '../lib/playback-log'
 import { recheckLanRoutes } from '../lib/lan-route'
 import { cachedCoverSrc } from '../lib/cover-cache'
 import { isOffline, useNetworkStore } from '../lib/network'
@@ -202,6 +206,8 @@ export function PlayerBar() {
   const lastRecoverPosRef = useRef(-1)
   /** Stall detector: last observed playhead + when it last moved */
   const stallRef = useRef({ time: -1, since: 0 })
+  /** Element went into 'waiting' (buffer ran dry) — logged once it plays again */
+  const waitingRef = useRef<{ songId: string | null; at: number; since: number } | null>(null)
   /** Latest recoverStream for the []-dep watchdog effect */
   const recoverStreamRef = useRef<(reason: string) => void>(() => {})
   /** Previous isPlaying, to detect a paused → playing edge */
@@ -213,6 +219,10 @@ export function PlayerBar() {
   const loadTokenRef = useRef(0)
   /** Seek target held while dragging when it needs a stream restart */
   const pendingLocalSeekRef = useRef<number | null>(null)
+  /** Latest startStreamAt for interval effects */
+  const startStreamAtRef = useRef<
+    (audio: HTMLAudioElement, t: number) => 'local' | 'cached' | 'live' | null
+  >(() => null)
   /** Latest seekMedia for the []-dep effects */
   const seekMediaRef = useRef<(audio: HTMLAudioElement, t: number, fast?: boolean) => void>(
     () => {},
@@ -351,6 +361,14 @@ export function PlayerBar() {
   // Warm the NEXT track once the current one is healthy — but only lightly
   // (metadata + small range, never a full second download that steals bandwidth).
   const warmedNextRef = useRef<string | null>(null)
+  /** Next track whose server-side transcode we've already kicked off */
+  const transcodeWarmedRef = useRef<string | null>(null)
+  /**
+   * Track that started on a live (still-transcoding) stream. WebKit can't
+   * range-resume that response and keeps refetching it in the background,
+   * which is audible as skipping — move it onto the cached file once ready.
+   */
+  const startedLiveRef = useRef<string | null>(null)
   useEffect(() => {
     if (!server) return
     const iv = window.setInterval(() => {
@@ -362,6 +380,40 @@ export function PlayerBar() {
       if (dur <= 0) return
       const ahead = bufferedAhead(audio)
       const remaining = dur - mediaTime(audio)
+
+      const liveId = startedLiveRef.current
+      if (
+        liveId &&
+        liveId === loadedSongIdRef.current &&
+        !audio.paused &&
+        !draggingRef.current &&
+        remaining > 15 &&
+        transcodeLikelyCached(liveId, streamOpts(liveId))
+      ) {
+        startedLiveRef.current = null
+        const t = mediaTime(audio)
+        const mode = startStreamAtRef.current(audio, t)
+        logPlayback('cache-swap', { songId: liveId, at: Math.round(t * 10) / 10, mode })
+        return
+      }
+
+      // Start the next track's transcode early (a 128KB request; the server
+      // does the work) so it's cached by the time it plays — including a
+      // track just added with Play Next, which may be skipped to any second.
+      // Waits until the current track's own transcode has had time to finish.
+      const upcoming = st.queue[st.queueIndex + 1]
+      if (
+        upcoming &&
+        transcodeWarmedRef.current !== upcoming.id &&
+        mediaTime(audio) >= 15 &&
+        ahead >= 8 &&
+        !isDownloaded(upcoming.id) &&
+        !isOffline()
+      ) {
+        const opts = streamOpts(upcoming.id)
+        transcodeWarmedRef.current = upcoming.id
+        if (opts.maxBitRate) prefetchStream(server, upcoming.id, opts)
+      }
       // Need a solid buffer on the current track first; prefer late warm-up
       // so we don't compete mid-track on slow links
       const healthy =
@@ -421,7 +473,10 @@ export function PlayerBar() {
         if (name === 'AbortError') return false
         if (generation === playGenerationRef.current) {
           // Don't flip to paused on transient errors — let recover handle it
-          console.warn('[cirrus] play() failed', err)
+          logPlayback('play-failed', {
+            songId: loadedSongIdRef.current,
+            error: name || (err instanceof Error ? err.message : String(err)),
+          })
         }
         return false
       } finally {
@@ -452,7 +507,13 @@ export function PlayerBar() {
    * ignored `timeOffset` (pass-through file, or no transcode support) it sent
    * the whole track — fall back to a normal seek on it.
    */
-  const armStartPosition = (audio: HTMLAudioElement, t: number, onReady?: () => void) => {
+  const armStartPosition = (
+    audio: HTMLAudioElement,
+    t: number,
+    onReady?: () => void,
+    /** Full-track load that turned out to be a live (unseekable) transcode */
+    onUnseekable?: () => void,
+  ) => {
     const token = loadTokenRef.current
     const onMeta = () => {
       if (token !== loadTokenRef.current) return
@@ -463,6 +524,10 @@ export function PlayerBar() {
         syncDuration(audio)
       }
       const rel = t - baseOffsetRef.current
+      if (onUnseekable && rel > 1 && !(Number.isFinite(audio.duration) && audio.duration > rel)) {
+        onUnseekable()
+        return
+      }
       try {
         if (rel > 1) audio.currentTime = rel
       } catch {
@@ -473,14 +538,25 @@ export function PlayerBar() {
     audio.addEventListener('loadedmetadata', onMeta, { once: true })
   }
 
-  /** Reload the current track's stream so playback continues from track time `t` */
-  const startStreamAt = (audio: HTMLAudioElement, t: number) => {
+  /**
+   * Reload the current track's stream so playback continues from track time `t`.
+   * A transcode the server has finished caching is reloaded whole and seeked
+   * (byte-range resumable); otherwise a live transcode restarts at `t`.
+   */
+  const startStreamAt = (
+    audio: HTMLAudioElement,
+    t: number,
+    forceLive = false,
+  ): 'local' | 'cached' | 'live' | null => {
     const cfg = useConfigStore.getState().server
     const s = songRef.current
-    if (!cfg || !s || loadedSongIdRef.current !== s.id) return
+    if (!cfg || !s || loadedSongIdRef.current !== s.id) return null
     const local = localTrackSrc(s.id)
-    const offset = !local && t > 1 && seeksViaOffset(s) ? Math.floor(t) : 0
-    const fresh = local ?? streamUrl(cfg, s.id, { ...streamOpts(s.id), timeOffset: offset })
+    const opts = streamOpts(s.id)
+    const viaOffset = !local && t > 1 && seeksViaOffset(s)
+    const fromCache = viaOffset && !forceLive && transcodeLikelyCached(s.id, opts)
+    const offset = viaOffset && !fromCache ? Math.floor(t) : 0
+    const fresh = local ?? streamUrl(cfg, s.id, { ...opts, timeOffset: offset })
     // Re-use the same stable stream URL (do not regenerate auth mid-play)
     // unless the route, format or offset changed
     const prev = streamUrlRef.current
@@ -493,10 +569,24 @@ export function PlayerBar() {
     // Assigning src aborts any in-flight play() (releases the play lock)
     audio.src = src
     audio.load()
-    armStartPosition(audio, t, () => {
-      if (usePlayerStore.getState().isPlaying) void safePlay(audio, generation)
-    })
+    const songId = s.id
+    armStartPosition(
+      audio,
+      t,
+      () => {
+        if (usePlayerStore.getState().isPlaying) void safePlay(audio, generation)
+      },
+      fromCache
+        ? () => {
+            forgetTranscode(songId, opts)
+            logPlayback('cache-miss', { songId, at: Math.round(t) })
+            startStreamAt(audio, t, true)
+          }
+        : undefined,
+    )
+    return local ? 'local' : fromCache ? 'cached' : 'live'
   }
+  startStreamAtRef.current = startStreamAt
 
   /** Seek to track time `t`, restarting the stream when the element can't get there */
   const seekMedia = (audio: HTMLAudioElement, t: number, fast = false) => {
@@ -532,6 +622,7 @@ export function PlayerBar() {
       if (!audio || !cfg || !songId) return
       if (loadedSongIdRef.current !== songId) return
       if (recoverCountRef.current >= 2) {
+        logPlayback('recover-gave-up', { songId, title: songRef.current?.title, reason })
         setPlaying(false)
         return
       }
@@ -539,9 +630,16 @@ export function PlayerBar() {
       const t = audio.currentTime
         ? mediaTime(audio)
         : savedPosRef.current || usePlayerStore.getState().currentTime || 0
-      console.warn('[cirrus] recovering stream at', t.toFixed(1), '—', reason)
       lastRecoverPosRef.current = t
-      startStreamAt(audio, t)
+      const mode = startStreamAt(audio, t)
+      logPlayback('recover', {
+        songId,
+        title: songRef.current?.title,
+        at: Math.round(t * 10) / 10,
+        reason,
+        attempt: recoverCountRef.current,
+        mode,
+      })
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [songId, safePlay, setPlaying, streamOpts],
@@ -690,6 +788,8 @@ export function PlayerBar() {
 
     heldBackRef.current = null
     const generation = ++playGenerationRef.current
+    const prevSongId = loadedSongIdRef.current
+    const prevAt = savedPosRef.current
     loadedSongIdRef.current = songId
     lastSeekTokenRef.current = usePlayerStore.getState().seekToken
     recoverCountRef.current = 0
@@ -706,6 +806,19 @@ export function PlayerBar() {
 
     const opts = streamOpts(songId)
     const src = local ?? streamUrl(cfg, songId, { ...opts, timeOffset: offset })
+    const warm = !local && Boolean(opts.maxBitRate) && transcodeLikelyCached(songId, opts)
+    if (!local && !offset && opts.maxBitRate) noteTranscodeStarted(songId, opts)
+    startedLiveRef.current = !local && !offset && opts.maxBitRate && !warm ? songId : null
+    logPlayback('track-load', {
+      songId,
+      title: songRef.current?.title,
+      artist: songRef.current?.artist,
+      source: local ? 'download' : opts.format === 'raw' ? 'raw' : `${opts.format}-${opts.maxBitRate}`,
+      warm,
+      startAt: Math.round(startAt),
+      prevSongId,
+      prevAt: prevSongId ? Math.round(prevAt) : undefined,
+    })
     streamUrlRef.current = src
     baseOffsetRef.current = offset
     loadTokenRef.current += 1
@@ -793,6 +906,14 @@ export function PlayerBar() {
    * Navidrome's entry doesn't expire while the track is still going.
    */
   const handlePlaying = useCallback(() => {
+    const waited = waitingRef.current
+    waitingRef.current = null
+    if (waited && waited.songId === loadedSongIdRef.current) {
+      const ms = Date.now() - waited.since
+      if (ms >= 1000) {
+        logPlayback('buffer-wait', { songId: waited.songId, at: Math.round(waited.at), ms })
+      }
+    }
     const cfg = useConfigStore.getState().server
     const st = usePlayerStore.getState()
     const current = st.queue[st.queueIndex]
@@ -1055,25 +1176,29 @@ export function PlayerBar() {
     window.addEventListener('pageshow', onPageShow)
     window.addEventListener('focus', resumeIfNeeded)
 
-    // Gentle watchdog — only when foreground so lock-screen pause stays paused
+    // Gentle watchdog. Resuming a paused element is foreground-only so a
+    // lock-screen pause stays paused; a frozen playhead is fixed either way
+    // (the screen is usually off when listening at work).
     const STALL_MS = 10_000
     const watchdog = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return
+      const hidden = document.visibilityState === 'hidden'
       const a = audioRef.current
       if (!a || isCasting()) return
       if (!usePlayerStore.getState().isPlaying) {
         stallRef.current = { time: -1, since: 0 }
         return
       }
-      // Errored element: play() can never succeed, reload the stream instead
-      if (a.error && loadedSongIdRef.current) {
-        recoverStreamRef.current(`watchdog: errored element (code ${a.error.code})`)
-        return
-      }
-      if (a.paused && !a.ended && a.readyState >= 2) {
-        restorePositionIfReset(a)
-        void a.play().catch(() => {})
-        return
+      if (!hidden) {
+        // Errored element: play() can never succeed, reload the stream instead
+        if (a.error && loadedSongIdRef.current) {
+          recoverStreamRef.current(`watchdog: errored element (code ${a.error.code})`)
+          return
+        }
+        if (a.paused && !a.ended && a.readyState >= 2) {
+          restorePositionIfReset(a)
+          void a.play().catch(() => {})
+          return
+        }
       }
       // "Playing" but the playhead isn't moving: iOS tends to do this after a
       // pause/resume on a transcoded stream (range request the server can't
@@ -1423,6 +1548,14 @@ export function PlayerBar() {
         onLoadedMetadata={(e) => {
           audioEngine.attach(e.currentTarget)
           syncDuration(e.currentTarget)
+        }}
+        onWaiting={(e) => {
+          if (waitingRef.current || e.currentTarget.paused) return
+          waitingRef.current = {
+            songId: loadedSongIdRef.current,
+            at: mediaTime(e.currentTarget),
+            since: Date.now(),
+          }
         }}
         onEnded={handleEnded}
         onError={handleError}

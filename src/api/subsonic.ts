@@ -696,6 +696,40 @@ export function streamUrl(
 /** In-flight stream prefetches so we don't double-hit the same track */
 const streamPrefetchInflight = new Set<string>()
 
+type StreamFormatOpts = { maxBitRate?: number; format?: 'raw' | 'mp3' | 'aac' }
+
+/**
+ * When a full (offset 0) transcode of a track was first requested. Navidrome
+ * finishes a transcode into its cache even after the client disconnects, and
+ * once cached it serves the track with a Content-Length and byte ranges — so
+ * a reload can resume inside the file instead of starting a new live transcode.
+ */
+const transcodeStartedAt = new Map<string, number>()
+/** A ~4 min track transcodes in ~6s on the NAS; leave headroom */
+const TRANSCODE_CACHED_AFTER_MS = 12_000
+
+const transcodeKey = (id: string, opts?: StreamFormatOpts) =>
+  `${id}|${opts?.maxBitRate ?? 'raw'}|${opts?.format ?? ''}`
+
+export function noteTranscodeStarted(id: string, opts?: StreamFormatOpts) {
+  const key = transcodeKey(id, opts)
+  if (!transcodeStartedAt.has(key)) transcodeStartedAt.set(key, Date.now())
+  while (transcodeStartedAt.size > 50) {
+    const oldest = transcodeStartedAt.keys().next().value
+    if (oldest === undefined) break
+    transcodeStartedAt.delete(oldest)
+  }
+}
+
+export function forgetTranscode(id: string, opts?: StreamFormatOpts) {
+  transcodeStartedAt.delete(transcodeKey(id, opts))
+}
+
+export function transcodeLikelyCached(id: string, opts?: StreamFormatOpts): boolean {
+  const at = transcodeStartedAt.get(transcodeKey(id, opts))
+  return at != null && Date.now() - at >= TRANSCODE_CACHED_AFTER_MS
+}
+
 /**
  * Warm TCP/TLS + server for the next track.
  *
@@ -717,6 +751,7 @@ export function prefetchStream(
     window.setTimeout(() => streamPrefetchInflight.delete(key), 90_000)
 
     const url = streamUrl(config, id, opts)
+    if (opts?.maxBitRate) noteTranscodeStarted(id, opts)
     // Small first slice only — enough to open the file handle / TLS session
     const end = opts?.maxBitRate ? 131_071 : 262_143 // 128KB vs 256KB
     let sameOrigin = false

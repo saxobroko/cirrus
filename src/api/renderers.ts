@@ -25,7 +25,8 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     headers: {
       Accept: 'application/json',
-      'Content-Type': 'application/json',
+      // Fastify rejects an empty body labelled as JSON (DELETE)
+      ...(init?.body != null ? { 'Content-Type': 'application/json' } : {}),
       Authorization: `Bearer ${token}`,
     },
     credentials: 'omit',

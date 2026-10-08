@@ -8,6 +8,7 @@ import { Capacitor } from '@capacitor/core'
 import {
   parseRateCommand,
   pollPresenceCommands,
+  publishPresenceLyrics,
   publishPresenceState,
   registerPresence,
   songToPresence,
@@ -23,6 +24,7 @@ import { getBuildApiBase, getStoredApiBase, isNativeShell } from './api-base'
 import { activeHostLanBase } from './lan-route'
 import { isCasting } from './renderer-output'
 import { usePlayerStore } from '../stores/player'
+import { getCachedLyrics, subscribeLyricsCache } from './lyrics'
 
 const DEVICE_ID_KEY = 'cirrus-device-id'
 const DEVICE_NAME_KEY = 'cirrus-device-name'
@@ -36,6 +38,12 @@ let publishTimer: ReturnType<typeof setInterval> | null = null
 let lastPayload = ''
 let lastForceAt = 0
 let unsubStore: (() => void) | null = null
+let unsubLyrics: (() => void) | null = null
+let lastLyricsKey = ''
+let lastLyricsAt = 0
+let lyricsInFlight = false
+/** Re-send unchanged lyrics this often — the server keeps them in memory only */
+const LYRICS_REFRESH_MS = 60_000
 
 function uuid(): string {
   if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
@@ -187,6 +195,44 @@ async function publish(force = false) {
   }
 }
 
+/** Mirror this device's lyrics (timings + translations) so remotes show the same thing. */
+async function publishLyrics() {
+  if (!deviceId || !getToken() || isDirectMode() || isRemotePath() || isCasting()) return
+  if (lyricsInFlight) return
+  const s = usePlayerStore.getState()
+  const song = s.queue[s.queueIndex]
+  if (!song) return
+  const hit = getCachedLyrics(song.id)
+  if (!hit?.lines.length) return
+
+  const lines = hit.lines.slice(0, 800).map((l) => ({
+    start: typeof l.start === 'number' && Number.isFinite(l.start) ? l.start : undefined,
+    text: l.text.slice(0, 2000),
+    translation: l.translation?.trim() ? l.translation.slice(0, 2000) : undefined,
+    words: l.words?.length ? l.words.slice(0, 200) : undefined,
+  }))
+  const key = [
+    song.id,
+    hit.synced,
+    lines.length,
+    lines.filter((l) => l.translation).length,
+    lines.filter((l) => l.words).length,
+  ].join('|')
+  const now = Date.now()
+  if (key === lastLyricsKey && now - lastLyricsAt < LYRICS_REFRESH_MS) return
+
+  lyricsInFlight = true
+  try {
+    await publishPresenceLyrics(deviceId, { songId: song.id, synced: hit.synced, lines })
+    lastLyricsKey = key
+    lastLyricsAt = now
+  } catch (err) {
+    console.warn('[cirrus] presence lyrics publish failed', err)
+  } finally {
+    lyricsInFlight = false
+  }
+}
+
 function applyCommand(cmd: PresenceCommand) {
   const player = usePlayerStore.getState()
   switch (cmd.type) {
@@ -302,11 +348,15 @@ export async function startPresenceSync(): Promise<void> {
     started = true
     void commandPollLoop(id)
     void publish(true)
-    publishTimer = setInterval(() => void publish(false), 1000)
+    publishTimer = setInterval(() => {
+      void publish(false)
+      void publishLyrics()
+    }, 1000)
 
     unsubStore = usePlayerStore.subscribe(() => {
       void publish(false)
     })
+    unsubLyrics = subscribeLyricsCache(() => void publishLyrics())
 
     const onUnload = () => {
       if (deviceId) void unregisterPresence(deviceId)
@@ -340,5 +390,8 @@ export function stopPresenceSync() {
   }
   unsubStore?.()
   unsubStore = null
+  unsubLyrics?.()
+  unsubLyrics = null
+  lastLyricsKey = ''
   if (deviceId) void unregisterPresence(deviceId)
 }

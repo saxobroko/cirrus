@@ -1465,6 +1465,10 @@ export function NowPlaying({
     setSource(null)
     setMatchHint(null)
 
+    // A provider that timed out / errored isn't cached — ask again a few times
+    // so a blip doesn't leave the song on plain lyrics
+    let retries = 0
+    let retryTimer = 0
     const start = () => {
       const s = songRef.current
       if (cancelled || !s || s.id !== songId) return
@@ -1476,7 +1480,13 @@ export function NowPlaying({
           : undefined,
         timeoutMs: 10_000,
         signal: ac.signal,
-      }).then(apply)
+      }).then((result) => {
+        apply(result)
+        if (!cancelled && result.timedOut && !result.synced && retries < 3) {
+          retries += 1
+          retryTimer = window.setTimeout(start, 15_000)
+        }
+      })
     }
 
     const player = usePlayerStore.getState()
@@ -1490,6 +1500,7 @@ export function NowPlaying({
       cancelled = true
       ac.abort()
       window.clearTimeout(timer)
+      window.clearTimeout(retryTimer)
     }
   }, [server, song.id, enrichmentEnabled, ensureLyrics])
 

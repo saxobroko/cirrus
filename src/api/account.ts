@@ -357,6 +357,31 @@ export async function savePreferences(preferences: Record<string, unknown>) {
   )
 }
 
+export async function translateLyricsOnServer(lines: string[], targetLang: string) {
+  return api<{
+    translations: string[]
+    sourceLang: string | null
+    targetLang: string
+    provider: 'gtx' | 'mymemory' | 'passthrough'
+  }>('/api/lyrics/translate', {
+    method: 'POST',
+    body: JSON.stringify({ lines, targetLang }),
+  })
+}
+
+export async function requestLyricsGeneration(song: {
+  title: string
+  artist?: string
+  duration?: number
+}) {
+  return api<{
+    status: 'queued' | 'already-queued' | 'has-lyrics' | 'not-in-library' | 'disabled'
+  }>('/api/lyrics/generate', {
+    method: 'POST',
+    body: JSON.stringify(song),
+  })
+}
+
 export async function updateProfile(displayName: string) {
   return api<{ user: AccountUser }>('/api/me/profile', {
     method: 'PUT',
