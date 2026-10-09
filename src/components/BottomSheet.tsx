@@ -12,6 +12,8 @@ export function BottomSheet({
   children,
   expanded = false,
   onToggleExpand,
+  fit = false,
+  header,
 }: {
   open: boolean
   onClose: () => void
@@ -20,6 +22,10 @@ export function BottomSheet({
   /** full-height snap */
   expanded?: boolean
   onToggleExpand?: () => void
+  /** Size to content (action sheets) instead of half/full snap */
+  fit?: boolean
+  /** Replaces the default title row */
+  header?: ReactNode
 }) {
   const startY = useRef<number | null>(null)
   const sheetRef = useRef<HTMLDivElement>(null)
@@ -74,7 +80,9 @@ export function BottomSheet({
       />
       <div
         ref={sheetRef}
-        className={`bottom-sheet ${expanded ? 'bottom-sheet--full' : 'bottom-sheet--half'}`}
+        className={`bottom-sheet ${
+          fit ? 'bottom-sheet--fit' : expanded ? 'bottom-sheet--full' : 'bottom-sheet--half'
+        }`}
         role="dialog"
         aria-modal="true"
         aria-label={title || 'Sheet'}
@@ -100,17 +108,19 @@ export function BottomSheet({
             onClick={() => onToggleExpand?.()}
           />
         </div>
-        <div className="bottom-sheet-head">
-          <h3 className="bottom-sheet-title">{title}</h3>
-          <button
-            type="button"
-            className="icon-btn touch-44"
-            onClick={onClose}
-            aria-label="Close"
-          >
-            <IconX size={20} />
-          </button>
-        </div>
+        {header ?? (
+          <div className="bottom-sheet-head">
+            <h3 className="bottom-sheet-title">{title}</h3>
+            <button
+              type="button"
+              className="icon-btn touch-44"
+              onClick={onClose}
+              aria-label="Close"
+            >
+              <IconX size={20} />
+            </button>
+          </div>
+        )}
         <div className="bottom-sheet-body">{children}</div>
       </div>
     </div>

@@ -4,6 +4,8 @@ import type { HomeSectionSize } from '../stores/prefs'
 import { CoverArt } from './CoverArt'
 import { ExplicitBadge } from './ExplicitBadge'
 import { isExplicit } from '../lib/explicit'
+import { useLongPress } from '../lib/use-long-press'
+import { openActionSheet, prefersSheet } from '../stores/actionSheet'
 import { useLibraryStore } from '../stores/library'
 import { useConfigStore } from '../stores/config'
 import { usePlayerStore } from '../stores/player'
@@ -62,6 +64,7 @@ export function AlbumRail({
   const server = useConfigStore((s) => s.server)
   const loadAlbum = useLibraryStore((s) => s.loadAlbum)
   const pushAlbum = useHistoryStore((s) => s.pushAlbum)
+  const longPress = useLongPress<Album>((album) => openActionSheet({ kind: 'album', album }))
 
   if (!loading && albums.length === 0) return null
 
@@ -88,6 +91,7 @@ export function AlbumRail({
                   if (server) void loadAlbum(server, album.id)
                   onOpen?.(album)
                 }}
+                {...longPress(album)}
               >
                 <div className="rail-card-art">
                   <CoverArt
@@ -174,6 +178,7 @@ export function SongRail({
     null,
   )
   const [addSong, setAddSong] = useState<Song | null>(null)
+  const longPress = useLongPress<Song>((song) => openActionSheet({ kind: 'song', song }))
 
   if (!loading && songs.length === 0) return null
 
@@ -231,6 +236,7 @@ export function SongRail({
                     e.preventDefault()
                     setMenu({ song, x: e.clientX, y: e.clientY })
                   }}
+                  {...longPress(song)}
                 >
                   <CoverArt
                     id={song.coverArt || song.albumId || song.id}
@@ -294,9 +300,10 @@ export function SongRail({
                     className="icon-btn"
                     title="More"
                     aria-label={`More for ${song.title}`}
-                    onClick={(e) =>
-                      setMenu({ song, x: e.clientX, y: e.clientY })
-                    }
+                    onClick={(e) => {
+                      if (prefersSheet()) openActionSheet({ kind: 'song', song })
+                      else setMenu({ song, x: e.clientX, y: e.clientY })
+                    }}
                   >
                     <IconMore size={13} />
                   </button>

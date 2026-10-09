@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import type { Song } from '../api/types'
+import type { Artist, Playlist, Song } from '../api/types'
+import { useLongPress } from '../lib/use-long-press'
+import { openActionSheet } from '../stores/actionSheet'
 import { useConfigStore } from '../stores/config'
 import { useLibraryStore, type AlbumSortId } from '../stores/library'
 import { usePlayerStore } from '../stores/player'
@@ -125,6 +127,10 @@ function formatDb(db: number): string {
 
 export function MainView() {
   const server = useConfigStore((s) => s.server)
+  const artistPress = useLongPress<Artist>((artist) => openActionSheet({ kind: 'artist', artist }))
+  const playlistPress = useLongPress<Playlist>((playlist) =>
+    openActionSheet({ kind: 'playlist', playlist }),
+  )
   const {
     view,
     recentAlbums,
@@ -1071,6 +1077,7 @@ export function MainView() {
                   id={showLetter ? `artist-letter-${L}` : undefined}
                   className="artist-card"
                   onClick={() => loadArtist(server, a.id)}
+                  {...artistPress(a)}
                 >
                   <CoverArt
                     id={a.coverArt || a.id}
@@ -1120,6 +1127,7 @@ export function MainView() {
                   type="button"
                   className="playlist-row"
                   onClick={() => loadPlaylist(server, p.id)}
+                  {...playlistPress(p)}
                 >
                   <CoverArt id={p.coverArt || p.id} size={120} className="playlist-cover" />
                   <div>

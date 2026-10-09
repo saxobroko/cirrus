@@ -22,6 +22,9 @@ import { SongContextMenu } from './SongContextMenu'
 import { CoverArt } from './CoverArt'
 import { ExplicitBadge } from './ExplicitBadge'
 import { isExplicit } from '../lib/explicit'
+import { useLongPress } from '../lib/use-long-press'
+import { addToQueue } from '../lib/media-actions'
+import { openActionSheet, prefersSheet } from '../stores/actionSheet'
 
 type SortColumn = 'num' | 'title' | 'album' | 'duration'
 
@@ -71,6 +74,9 @@ export function SongTable({
     x: number
     y: number
   } | null>(null)
+  const longPress = useLongPress<Song>((song) => openActionSheet({ kind: 'song', song }), {
+    onSwipeLeft: (song) => addToQueue(song),
+  })
 
   // Quick in-view filtering
   const filteredSongs = useMemo(() => {
@@ -135,7 +141,8 @@ export function SongTable({
   const openMenu = (e: React.MouseEvent, song: Song) => {
     e.preventDefault()
     e.stopPropagation()
-    setMenu({ song, x: e.clientX, y: e.clientY })
+    if (prefersSheet()) openActionSheet({ kind: 'song', song })
+    else setMenu({ song, x: e.clientX, y: e.clientY })
   }
 
   return (
@@ -238,6 +245,7 @@ export function SongTable({
                   onClick={() => playQueue(processedSongs, i)}
                   onDoubleClick={() => playQueue(processedSongs, i)}
                   onContextMenu={(e) => openMenu(e, song)}
+                  {...longPress(song)}
                 >
                   <span className="col-num">
                     {currentId === song.id && isPlaying ? (

@@ -34,6 +34,7 @@ import { PlayerBar } from './components/PlayerBar'
 import { InstallPrompt } from './components/InstallPrompt'
 import { IntroSplash } from './components/IntroSplash'
 import { Toast } from './components/Toast'
+import { ActionSheetHost } from './components/ActionSheet'
 import { CommandPalette } from './components/CommandPalette'
 import { ShortcutsHelp } from './components/ShortcutsHelp'
 import { DynamicCoverBg } from './components/DynamicCoverBg'
@@ -559,6 +560,7 @@ export default function App() {
       </div>
       {!remoteMode && <DynamicCoverBg />}
       {body}
+      <ActionSheetHost />
       <Toast />
       {showIntro && !remoteMode && (
         <IntroSplash ready={appReady} onDone={dismissIntro} />
