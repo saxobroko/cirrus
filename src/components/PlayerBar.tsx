@@ -290,6 +290,12 @@ export function PlayerBar() {
   }
   /** Last known good position — restored if iOS resets currentTime on lock-screen play */
   const savedPosRef = useRef(0)
+  /** Wall-clock when the current src began — used when iOS zeros currentTime on `ended` */
+  const trackLoadedAtRef = useRef(0)
+  /** Prevent ended-watchdog ↔ handleEnded re-entry */
+  const endingRef = useRef(false)
+  /** Latest handleEnded for the []-dep watchdog */
+  const handleEndedRef = useRef<() => void>(() => {})
   /** Song id we last sent a now-playing report for, and when */
   const nowPlayingReportedRef = useRef<string | null>(null)
   const nowPlayingReportedAtRef = useRef(0)
@@ -534,36 +540,15 @@ export function PlayerBar() {
   }, [])
 
   /**
-   * Near the end of a track, stage the next downloaded file on the standby
-   * <audio> so handleEnded can cut over without a cold load gap.
+   * Gapless standby cutover is disabled: on iOS the incoming element fires
+   * `ended` within ~50ms of the swap (see gapless-advance → ended-suppressed
+   * pairs), suppressEnded then leaves the queue stuck until a manual skip.
+   * Next-track downloads still warm via syncPlaybackCache; advance goes through
+   * the normal onEnded → next() → track-load path.
    */
-  const maybeArmGaplessNext = useCallback((audio: HTMLAudioElement) => {
-    if (casting || draggingRef.current) return
-    const remaining = mediaDuration(audio) - mediaTime(audio)
-    if (remaining > 18 || remaining < 0.4) return
-    const st = usePlayerStore.getState()
-    if (!st.isPlaying) return
-    const next = st.queue[st.queueIndex + 1]
-    if (!next) return
-    const local = localTrackSrc(next.id)
-    if (!local) return
-    if (gaplessNextIdRef.current === next.id) return
-    const standby = standbyAudio()
-    if (!standby || standby === audio) return
-    gaplessNextIdRef.current = next.id
-    try {
-      standby.muted = true
-      standby.preload = 'auto'
-      if (standby.src !== local) {
-        standby.src = local
-        standby.load()
-      }
-      standby.currentTime = 0
-      logPlayback('gapless-arm', { songId: next.id, title: next.title, remaining: Math.round(remaining) })
-    } catch {
-      gaplessNextIdRef.current = null
-    }
-  }, [casting])
+  const maybeArmGaplessNext = useCallback((_audio: HTMLAudioElement) => {
+    /* intentionally no-op — see comment above */
+  }, [])
 
   useEffect(() => {
     syncActiveAudio()
@@ -1159,6 +1144,8 @@ export function PlayerBar() {
     streamUrlRef.current = src
     baseOffsetRef.current = offset
     loadTokenRef.current += 1
+    trackLoadedAtRef.current = Date.now()
+    endingRef.current = false
     warmedNextRef.current = null
     gaplessNextIdRef.current = null
 
@@ -1550,6 +1537,17 @@ export function PlayerBar() {
         stallRef.current = { time: -1, since: 0 }
         return
       }
+      // iOS sometimes reaches ended without delivering the event (esp. after
+      // dual-element swaps). Advance the queue instead of sitting silent.
+      if (a.ended && !endingRef.current && !ignoreEndedRef.current && loadedSongIdRef.current) {
+        logPlayback('ended-watchdog', {
+          songId: loadedSongIdRef.current,
+          title: songRef.current?.title,
+          hidden,
+        })
+        handleEndedRef.current()
+        return
+      }
       if (!hidden) {
         // Errored element: play() can never succeed, reload the stream instead
         if (a.error && loadedSongIdRef.current) {
@@ -1764,6 +1762,12 @@ export function PlayerBar() {
       })
       return
     }
+    if (endingRef.current) return
+    endingRef.current = true
+    const finish = () => {
+      endingRef.current = false
+    }
+
     const audio = audioRef.current
     const expected =
       (song?.duration && song.duration > 0 ? song.duration : uiDuration) || 0
@@ -1781,11 +1785,21 @@ export function PlayerBar() {
       audio && Number.isFinite(audio.duration) && audio.duration > 0
         ? baseOffsetRef.current + audio.duration
         : 0
+    const listenedMs = trackLoadedAtRef.current
+      ? Date.now() - trackLoadedAtRef.current
+      : 0
+    // If we've been on this src for most of the expected duration but the
+    // playhead reads ~0 (iOS ended quirk), treat it as a real finish.
+    const naturalByListen =
+      expected > 20 && listenedMs >= Math.min(expected * 0.75, expected - 8) * 1000
     const naturalByMeta = expected > 0 && pos >= expected * 0.88
     const naturalByElement =
       elementDur > 20 && (pos >= elementDur * 0.88 || elementPos >= elementDur - 0.75)
     const isNaturalEnd =
-      naturalByMeta || naturalByElement || (expected > 0 && expected <= 20 && pos >= 1)
+      naturalByMeta ||
+      naturalByElement ||
+      naturalByListen ||
+      (expected > 0 && expected <= 20 && pos >= 1)
 
     // Premature end — recover instead of advancing. Src teardown used to slip
     // through with pos≈0; ignoreEnded covers most of those, and a near-zero
@@ -1794,13 +1808,15 @@ export function PlayerBar() {
     // just evicted (playback-cache used to delete the playing file).
     const wasLocalUrl = Boolean(streamUrlRef.current && !/^https?:/i.test(streamUrlRef.current))
     if (!isNaturalEnd && expected > 20) {
-      if (pos < 2 && elementPos < 2) {
+      if (pos < 2 && elementPos < 2 && listenedMs < 3000) {
         logPlayback('ended-ignored-teardown', {
           songId,
           title: songRef.current?.title,
           elementPos: Math.round(elementPos * 10) / 10,
           expected: Math.round(expected),
+          listenedMs,
         })
+        finish()
         return
       }
       const local = songId ? localTrackSrc(songId) : null
@@ -1819,9 +1835,11 @@ export function PlayerBar() {
         })
         if (isOffline()) {
           skipUnavailableTrack(usePlayerStore.getState(), 'local-failed')
+          finish()
           return
         }
         recoverStream(`early ended local (expected ${expected.toFixed(0)}s)`)
+        finish()
         return
       }
       logPlayback('early-ended', {
@@ -1833,70 +1851,19 @@ export function PlayerBar() {
         via: 'stream',
       })
       recoverStream(`early ended (expected ${expected.toFixed(0)}s)`)
+      finish()
       return
     }
 
-    // Natural end — cut to a pre-armed next download when available (no gap)
-    if (usePlayerStore.getState().repeat !== 'one') {
-      const st = usePlayerStore.getState()
-      const next = st.queue[st.queueIndex + 1]
-      const standby = standbyAudio()
-      if (
-        next &&
-        gaplessNextIdRef.current === next.id &&
-        standby &&
-        audio &&
-        standby !== audio &&
-        standby.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
-      ) {
-        const local = localTrackSrc(next.id)
-        const nextSrc = local || standby.src
-        if (nextSrc) {
-          try {
-            standby.currentTime = 0
-          } catch {
-            /* ignore */
-          }
-          void standby.play().catch(() => {})
-          standby.muted = false
-          pauseIntentionally(audio)
-          swapActiveSlot()
-          suppressEnded(400)
-          clearStandby(audio)
-          loadedSongIdRef.current = next.id
-          streamUrlRef.current = nextSrc
-          baseOffsetRef.current = 0
-          recoverCountRef.current = 0
-          savedPosRef.current = 0
-          gaplessNextIdRef.current = null
-          warmedNextRef.current = null
-          const localQuality = local
-            ? useDownloadsStore.getState().tracks[next.id]?.quality
-            : undefined
-          setHeardPlayback({
-            songId: next.id,
-            kind: 'local',
-            localQuality,
-            opts:
-              localQuality === 'mp3-192'
-                ? { maxBitRate: 192, format: 'mp3' }
-                : localQuality === 'mp3-320'
-                  ? { maxBitRate: 320, format: 'mp3' }
-                  : { format: 'raw' },
-          })
-          logPlayback('gapless-advance', { songId: next.id, title: next.title })
-          usePlayerStore.getState().submitScrobble(server)
-          usePlayerStore.setState({
-            queueIndex: st.queueIndex + 1,
-            currentTime: 0,
-            duration: next.duration ?? 0,
-            scrobbled: false,
-          })
-          publishClock(0)
-          return
-        }
-      }
-    }
+    logPlayback('natural-end', {
+      songId,
+      title: songRef.current?.title,
+      pos: Math.round(pos * 10) / 10,
+      elementPos: Math.round(elementPos * 10) / 10,
+      expected: Math.round(expected),
+      listenedMs,
+      via: naturalByListen && !naturalByMeta ? 'listened' : naturalByElement ? 'element' : 'meta',
+    })
 
     if (usePlayerStore.getState().repeat === 'one' && audio) {
       // Each loop is its own play: count this one, arm the next
@@ -1906,11 +1873,16 @@ export function PlayerBar() {
       publishClock(0)
       setCurrentTime(0)
       setPlaying(true)
+      trackLoadedAtRef.current = Date.now()
+      endingRef.current = false
       void safePlay(audio, playGenerationRef.current)
       return
     }
     onEndedStore(server)
+    // next() will remount src via the songId effect; allow ended again after
+    window.setTimeout(finish, 500)
   }
+  handleEndedRef.current = handleEnded
 
   const handleError = () => {
     const audio = audioRef.current
