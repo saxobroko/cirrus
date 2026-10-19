@@ -96,6 +96,8 @@ export interface Playlist {
   created?: string
   changed?: string
   coverArt?: string
+  /** OpenSubsonic: track list is server-managed (Navidrome smart / synced playlists) */
+  readonly?: boolean
   entry?: Song[]
 }
 

@@ -29,7 +29,7 @@ export function setToken(token: string | null) {
   }
 }
 
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
+export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getToken()
   const url = apiUrl(path)
   const headers: Record<string, string> = {
@@ -357,6 +357,31 @@ export async function savePreferences(preferences: Record<string, unknown>) {
   )
 }
 
+export async function translateLyricsOnServer(lines: string[], targetLang: string) {
+  return api<{
+    translations: string[]
+    sourceLang: string | null
+    targetLang: string
+    provider: 'gtx' | 'mymemory' | 'passthrough'
+  }>('/api/lyrics/translate', {
+    method: 'POST',
+    body: JSON.stringify({ lines, targetLang }),
+  })
+}
+
+export async function requestLyricsGeneration(song: {
+  title: string
+  artist?: string
+  duration?: number
+}) {
+  return api<{
+    status: 'queued' | 'already-queued' | 'has-lyrics' | 'not-in-library' | 'disabled'
+  }>('/api/lyrics/generate', {
+    method: 'POST',
+    body: JSON.stringify(song),
+  })
+}
+
 export async function updateProfile(displayName: string) {
   return api<{ user: AccountUser }>('/api/me/profile', {
     method: 'PUT',
@@ -423,6 +448,17 @@ export interface BeetsJob {
   endedAt: string | null
   exitCode: number | null
   lineCount: number
+  progress: BeetsProgress | null
+}
+
+export interface BeetsProgress {
+  step: number
+  steps: number
+  label: string
+  unit: 'songs' | 'albums' | null
+  done: number
+  total: number | null
+  stepStartedAt: string
 }
 
 export interface BeetsAction {
@@ -463,6 +499,27 @@ export async function adminBeetsJob(id: string, since = 0) {
   return api<{ job: BeetsJob; lines: string[]; next: number }>(
     `/api/admin/beets/jobs/${encodeURIComponent(id)}?since=${since}`,
   )
+}
+
+export interface BeetsNeed {
+  count: number
+  of: number | null
+  unit: 'songs' | 'albums'
+  text: string
+  clear?: string
+}
+
+export interface BeetsNeeds {
+  computedAt: string
+  beetsSongs: number | null
+  beetsAlbums: number | null
+  librarySongs: number | null
+  items: Record<string, BeetsNeed[]>
+  error: string | null
+}
+
+export async function adminBeetsNeeds(refresh = false) {
+  return api<BeetsNeeds>(`/api/admin/beets/needs${refresh ? '?refresh=1' : ''}`)
 }
 
 export async function adminBeetsCancel() {

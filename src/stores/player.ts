@@ -3,10 +3,12 @@ import { persist } from 'zustand/middleware'
 import type { Song } from '../api/types'
 import type { ServerConfig } from '../api/types'
 import { getRandomSongs, scrobble } from '../api/subsonic'
+import { reportPlayingNow, submitListen } from '../api/listens'
 import { audioEngine } from '../lib/audio-engine'
 import { isNetworkError, isOffline } from '../lib/network'
 import { useHistoryStore } from './history'
 import { useOutboxStore } from './outbox'
+import { usePlaylistPlaysStore } from './playlistPlays'
 import { usePrefsStore } from './prefs'
 
 export type RepeatMode = 'off' | 'all' | 'one'
@@ -26,6 +28,8 @@ export interface PlayQueueOpts {
   autoplay?: boolean
   source?: QueueSource
   sourceLabel?: string | null
+  /** Playlist id when the queue is a playlist — feeds per-playlist play counts */
+  sourceId?: string | null
   /**
    * When true and the same song stays current, do not reset currentTime
    * or bump seekToken (keeps audio playing through queue reshapes).
@@ -67,6 +71,7 @@ interface PlayerState {
   /** Playback source badge in queue dock */
   queueSource: QueueSource
   queueSourceLabel: string | null
+  queueSourceId: string | null
   /** Right-side queue dock open */
   queueOpen: boolean
 
@@ -81,7 +86,12 @@ interface PlayerState {
    */
   replaceUpcoming: (
     songs: Song[],
-    opts?: { source?: QueueSource; sourceLabel?: string | null; autoplay?: boolean },
+    opts?: {
+      source?: QueueSource
+      sourceLabel?: string | null
+      sourceId?: string | null
+      autoplay?: boolean
+    },
   ) => void
   togglePlay: () => void
   setPlaying: (playing: boolean) => void
@@ -160,6 +170,7 @@ export const usePlayerStore = create<PlayerState>()(
       autoplayFilling: false,
       queueSource: null,
       queueSourceLabel: null,
+      queueSourceId: null,
       queueOpen: false,
 
       playSong: (song, queue, opts) => {
@@ -178,6 +189,7 @@ export const usePlayerStore = create<PlayerState>()(
           autoplay: false,
           queueSource: opts?.source ?? 'manual',
           queueSourceLabel: opts?.sourceLabel ?? null,
+          queueSourceId: opts?.sourceId ?? null,
           // Force audio restart even when the same song is already loaded
           seekToken: sameTrack ? get().seekToken + 1 : get().seekToken,
         })
@@ -210,6 +222,7 @@ export const usePlayerStore = create<PlayerState>()(
           queueSource:
             opts?.source ?? (isAuto ? 'autoplay' : 'manual'),
           queueSourceLabel: opts?.sourceLabel ?? null,
+          queueSourceId: opts?.sourceId ?? null,
           // Never bump seekToken on soft same-track updates
           seekToken: soft
             ? get().seekToken
@@ -264,6 +277,8 @@ export const usePlayerStore = create<PlayerState>()(
             opts?.sourceLabel !== undefined
               ? opts.sourceLabel
               : get().queueSourceLabel,
+          queueSourceId:
+            opts?.sourceId !== undefined ? opts.sourceId : opts?.source ? null : get().queueSourceId,
           // Do not touch isPlaying / currentTime / seekToken
         })
       },
@@ -474,6 +489,7 @@ export const usePlayerStore = create<PlayerState>()(
           autoplay: false,
           queueSource: null,
           queueSourceLabel: null,
+          queueSourceId: null,
         }),
 
       restartCurrent: () =>
@@ -488,7 +504,7 @@ export const usePlayerStore = create<PlayerState>()(
       setQueueOpen: (queueOpen) => set({ queueOpen }),
       toggleQueueOpen: () => set((s) => ({ queueOpen: !s.queueOpen })),
       setQueueSource: (queueSource, queueSourceLabel = null) =>
-        set({ queueSource, queueSourceLabel: queueSourceLabel ?? null }),
+        set({ queueSource, queueSourceLabel: queueSourceLabel ?? null, queueSourceId: null }),
 
       patchSongInQueue: (id, patch) => {
         const { queue, originalQueue } = get()
@@ -547,6 +563,7 @@ export const usePlayerStore = create<PlayerState>()(
         const song = queue[queueIndex]
         const scrobbleOn = usePrefsStore.getState().scrobbleEnabled !== false
         if (!config || !song || !scrobbleOn || isOffline()) return
+        reportPlayingNow(song)
         void scrobble(config, song.id, false).catch((err) => {
           console.warn('[cirrus] now-playing report failed', err)
         })
@@ -561,6 +578,7 @@ export const usePlayerStore = create<PlayerState>()(
         const scrobbleOn = usePrefsStore.getState().scrobbleEnabled !== false
         if (!config || !scrobbleOn) return
         const time = Date.now()
+        submitListen(song, time)
         const outbox = useOutboxStore.getState()
         void scrobble(config, song.id, true, time).then(
           () => void outbox.flush(config),
@@ -591,9 +609,12 @@ export const usePlayerStore = create<PlayerState>()(
       },
 
       onPlayStart: (config) => {
-        const { queue, queueIndex, autoplay } = get()
+        const { queue, queueIndex, autoplay, queueSource, queueSourceId } = get()
         const song = queue[queueIndex]
         if (song) useHistoryStore.getState().pushSong(song)
+        if (song && queueSource === 'playlist' && queueSourceId) {
+          usePlaylistPlaysStore.getState().record(queueSourceId)
+        }
         get().reportNowPlaying(config)
         if (config && autoplay) {
           void get().refillAutoplay(config)

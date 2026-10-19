@@ -16,6 +16,7 @@ import {
   IconDownload,
   IconSpeaker,
   IconChart,
+  IconPlusCircle,
 } from './Icons'
 import { offlineSupported } from '../lib/offline-media'
 import { cloudflareModeLabel } from '../lib/sw-bridge'
@@ -34,6 +35,7 @@ const nav: { id: ViewId; label: string; icon: typeof IconHome }[] = [
   { id: 'history', label: 'History', icon: IconList },
   { id: 'stats', label: 'Stats', icon: IconChart },
   { id: 'libraryHealth', label: 'Library health', icon: IconShield },
+  { id: 'getMusic', label: 'Get music', icon: IconPlusCircle },
   { id: 'settings', label: 'You', icon: IconSettings },
 ]
 
@@ -65,7 +67,9 @@ export function Sidebar() {
         {(offlineSupported()
           ? [...nav.slice(0, -1), { id: 'downloads' as ViewId, label: 'Downloads', icon: IconDownload }, ...nav.slice(-1)]
           : nav
-        ).map((item) => {
+        )
+          .filter((item) => !(direct && item.id === 'getMusic'))
+          .map((item) => {
           const active =
             view === item.id ||
             (item.id === 'albums' && view === 'album') ||

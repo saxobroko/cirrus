@@ -5,6 +5,8 @@ import { useLibraryStore } from '../stores/library'
 import { useConfigStore } from '../stores/config'
 import { playAlbum, queueAlbum, goToArtist } from '../lib/media-actions'
 import { IconPlay, IconRefresh, IconPlus, IconUsers } from './Icons'
+import { useLongPress } from '../lib/use-long-press'
+import { openActionSheet } from '../stores/actionSheet'
 
 export function AlbumGrid({
   albums,
@@ -27,6 +29,7 @@ export function AlbumGrid({
 }) {
   const server = useConfigStore((s) => s.server)
   const loadAlbum = useLibraryStore((s) => s.loadAlbum)
+  const longPress = useLongPress<Album>((album) => openActionSheet({ kind: 'album', album }))
 
   const showLoading = Boolean(loading && albums.length === 0)
 
@@ -68,6 +71,7 @@ export function AlbumGrid({
               type="button"
               className="album-card"
               onClick={() => server && loadAlbum(server, album.id)}
+              {...longPress(album)}
             >
               <div className="album-card-art">
                 <CoverArt

@@ -39,6 +39,8 @@ export type PresenceSong = {
   bitRate?: number
   suffix?: string
   size?: number
+  /** Library path — lyric clients use the filename when tags are weak */
+  path?: string
 }
 
 export type PresencePlaybackState = {
@@ -60,6 +62,19 @@ export type PresencePlaybackState = {
   queuePreview?: PresenceSong[]
   /** Index of `song` in the queue the controller sent (server-driven renderers) */
   queueIndex?: number
+}
+
+/** Lyrics as shown on the playing device — remotes mirror these instead of re-looking them up. */
+export type PresenceLyrics = {
+  songId: string
+  synced: boolean
+  lines: {
+    start?: number
+    text: string
+    translation?: string
+    words?: { text: string; start: number; end: number }[]
+  }[]
+  updatedAt: number
 }
 
 export type PresenceCommandType =
@@ -97,6 +112,8 @@ type PollWaiter = {
 }
 
 type DeviceInternal = PresenceDevice & {
+  lyrics: PresenceLyrics | null
+  lyricsListeners: Set<(lyrics: PresenceLyrics | null) => void>
   stateListeners: Set<(state: PresencePlaybackState | null) => void>
   commandListeners: Set<(cmd: PresenceCommand) => void>
   pollWaiters: Set<PollWaiter>
@@ -152,6 +169,8 @@ export function registerDevice(input: {
     platform: input.platform || 'unknown',
     lastSeen: now,
     state: null,
+    lyrics: null,
+    lyricsListeners: new Set(),
     stateListeners: new Set(),
     commandListeners: new Set(),
     pollWaiters: new Set(),
@@ -201,6 +220,40 @@ export function updateDeviceState(
     }
   }
   return publicDevice(d)
+}
+
+export function updateDeviceLyrics(
+  userId: string,
+  deviceId: string,
+  lyrics: Omit<PresenceLyrics, 'updatedAt'>,
+): boolean {
+  const d = devices.get(key(userId, deviceId))
+  if (!d) return false
+  const next: PresenceLyrics = { ...lyrics, updatedAt: Date.now() }
+  d.lyrics = next
+  d.lastSeen = Date.now()
+  for (const listener of d.lyricsListeners) {
+    try {
+      listener(next)
+    } catch {
+      /* ignore */
+    }
+  }
+  return true
+}
+
+export function subscribeLyrics(
+  userId: string,
+  deviceId: string,
+  listener: (lyrics: PresenceLyrics | null) => void,
+): (() => void) | null {
+  const d = devices.get(key(userId, deviceId))
+  if (!d) return null
+  d.lyricsListeners.add(listener)
+  if (d.lyrics) listener(d.lyrics)
+  return () => {
+    d.lyricsListeners.delete(listener)
+  }
 }
 
 export function listDevices(userId: string): PresenceDevice[] {

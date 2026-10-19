@@ -1,6 +1,12 @@
 import { create } from 'zustand'
 import type { Album, AlbumListType, Artist, Genre, Playlist, Song } from '../api/types'
 import type { ServerConfig } from '../api/types'
+import { isLocalLibrary } from '../api/types'
+import {
+  getNavidromePlaylist,
+  getNavidromePlaylists,
+  type NavidromePlaylist,
+} from '../api/navidrome'
 import {
   getAlbum,
   getAlbumList2,
@@ -12,11 +18,17 @@ import {
   getRandomSongs,
   getStarred2,
   getTopSongs,
+  onRatingSaved,
   peekAlbum,
   peekArtist,
   peekPlaylist,
   search3,
 } from '../api/subsonic'
+import {
+  getRecommendations,
+  noteRating,
+  type Recommendations,
+} from '../api/recommendations'
 import { idbGet, idbSet } from '../lib/idb'
 import {
   loadBecauseYouPlayed,
@@ -28,6 +40,7 @@ import { useHistoryStore } from './history'
 import { useLikedStore } from './liked'
 import { usePrefsStore } from './prefs'
 import { isNetworkError, isOffline } from '../lib/network'
+import { isDirectMode } from '../lib/connection-mode'
 import { downloadedSongs, useDownloadsStore } from './downloads'
 
 export type ViewId =
@@ -48,6 +61,8 @@ export type ViewId =
   | 'libraryHealth'
   | 'downloads'
   | 'libraryTools'
+  | 'forYou'
+  | 'getMusic'
 
 export type AlbumSortId =
   | 'alphabeticalByName'
@@ -71,6 +86,16 @@ interface LibraryState {
   quickPicks: Song[]
   homeExtrasLoading: boolean
 
+  /** Rating-based recommendations of unrated library songs */
+  forYou: Song[]
+  forYouReasons: Record<string, string>
+  forYouBpm: Record<string, number>
+  forYouAnalysis: Recommendations['analysis'] | null
+  /** `unavailable` on the built-in library, direct mode, or non-Navidrome servers */
+  forYouStatus: 'idle' | 'ok' | 'needsRatings' | 'unavailable'
+  forYouLoading: boolean
+  forYouSyncedAt: number | null
+
   albums: Album[]
   albumsLoading: boolean
   albumsSyncedAt: number | null
@@ -83,6 +108,10 @@ interface LibraryState {
   playlists: Playlist[]
   playlistsLoading: boolean
   playlistsSyncedAt: number | null
+  /** Navidrome-native extras (smart rules, refresh time) keyed by playlist id */
+  playlistMeta: Record<string, NavidromePlaylist>
+  /** null until checked; false on the built-in library or non-Navidrome servers */
+  smartPlaylistsAvailable: boolean | null
 
   genres: Genre[]
   genresLoading: boolean
@@ -123,6 +152,7 @@ interface LibraryState {
   navigate: (view: ViewId, param?: string | null) => void
   /** Load recently-added only if empty, unless force */
   loadHome: (config: ServerConfig, opts?: { force?: boolean }) => Promise<void>
+  loadForYou: (config: ServerConfig, opts?: { force?: boolean }) => Promise<void>
   loadAlbums: (
     config: ServerConfig,
     opts?: { force?: boolean; sort?: AlbumSortId },
@@ -136,6 +166,9 @@ interface LibraryState {
   loadAlbum: (config: ServerConfig, id: string) => Promise<void>
   loadArtist: (config: ServerConfig, id: string) => Promise<void>
   loadPlaylist: (config: ServerConfig, id: string) => Promise<void>
+  loadPlaylistMeta: (config: ServerConfig) => Promise<void>
+  /** Merge a playlist returned by the smart-playlist editor */
+  setPlaylistMeta: (meta: NavidromePlaylist) => void
   search: (config: ServerConfig, query: string) => Promise<void>
   shuffleAll: (config: ServerConfig) => Promise<Song[]>
   /** Warm caches after connect without blocking UI */
@@ -159,6 +192,12 @@ const SNAPSHOT_KEYS = [
   'frequentAlbums',
   'randomAlbums',
   'quickPicks',
+  'forYou',
+  'forYouReasons',
+  'forYouBpm',
+  'forYouAnalysis',
+  'forYouStatus',
+  'forYouSyncedAt',
   'becauseSongs',
   'becauseReason',
   'deepCutSongs',
@@ -172,6 +211,8 @@ const SNAPSHOT_KEYS = [
   'artistsSyncedAt',
   'playlists',
   'playlistsSyncedAt',
+  'playlistMeta',
+  'smartPlaylistsAvailable',
   'genres',
   'genresSyncedAt',
   'libraryStats',
@@ -240,6 +281,13 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   randomAlbums: [],
   quickPicks: [],
   homeExtrasLoading: false,
+  forYou: [],
+  forYouReasons: {},
+  forYouBpm: {},
+  forYouAnalysis: null,
+  forYouStatus: 'idle',
+  forYouLoading: false,
+  forYouSyncedAt: null,
   albums: [],
   albumsLoading: false,
   albumsSyncedAt: null,
@@ -250,6 +298,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   playlists: [],
   playlistsLoading: false,
   playlistsSyncedAt: null,
+  playlistMeta: {},
+  smartPlaylistsAvailable: null,
   genres: [],
   genresLoading: false,
   genresSyncedAt: null,
@@ -277,6 +327,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 
   loadHome: async (config, opts) => {
     await restoreSnapshot(config)
+    void get().loadForYou(config, opts)
     const { recentAlbums, recentAlbumsSyncedAt } = get()
     const cached = recentAlbums.length > 0
     if (!opts?.force && cached && (isFresh(recentAlbumsSyncedAt, HOME_FRESH_MS) || isOffline())) {
@@ -350,6 +401,43 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     }
   },
 
+  loadForYou: async (config, opts) => {
+    // Direct mode has no Cirrus server to read ratings from Navidrome for us
+    if (isLocalLibrary(config) || isDirectMode()) {
+      set({ forYouStatus: 'unavailable', forYou: [] })
+      return
+    }
+    const { forYouSyncedAt, forYouStatus } = get()
+    const cached = forYouStatus === 'ok' || forYouStatus === 'needsRatings'
+    if (!opts?.force && cached && (isFresh(forYouSyncedAt, HOME_FRESH_MS) || isOffline())) return
+    if (inflight.has('forYou')) return
+    inflight.add('forYou')
+    set({ forYouLoading: true })
+    try {
+      const r = await getRecommendations({ count: 40 })
+      set({
+        forYou: r.songs,
+        forYouReasons: r.reasons,
+        forYouBpm: r.bpm ?? {},
+        forYouAnalysis: r.analysis ?? null,
+        forYouStatus: r.status,
+        forYouSyncedAt: Date.now(),
+        forYouLoading: false,
+      })
+      saveSnapshot(config)
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : ''
+      set({
+        forYouLoading: false,
+        ...(/need a Navidrome server|Connect a music server/i.test(msg)
+          ? { forYouStatus: 'unavailable' as const, forYou: [] }
+          : {}),
+      })
+    } finally {
+      inflight.delete('forYou')
+    }
+  },
+
   loadAlbums: async (config, opts) => {
     await restoreSnapshot(config)
     const sort = opts?.sort ?? get().albumSort
@@ -400,12 +488,14 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const { playlists, playlistsSyncedAt } = get()
     const cached = playlists.length > 0
     if (!opts?.force && cached && (isFresh(playlistsSyncedAt, PLAYLISTS_FRESH_MS) || isOffline())) {
+      if (get().smartPlaylistsAvailable === null && !isOffline()) void get().loadPlaylistMeta(config)
       return
     }
     if (inflight.has('playlists')) return
     inflight.add('playlists')
 
     set({ playlistsLoading: !cached, error: null })
+    void get().loadPlaylistMeta(config)
     try {
       const list = await getPlaylists(config)
       set({
@@ -553,11 +643,45 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       if (playlist) {
         useDownloadsStore.getState().syncCollection(config, 'playlist', id, playlist.entry ?? [])
       }
+      // getPlaylist re-evaluates smart playlists, so read the fresh refresh time after it
+      if (get().smartPlaylistsAvailable && !isLocalLibrary(config)) {
+        void getNavidromePlaylist(id)
+          .then((meta) => get().setPlaylistMeta(meta))
+          .catch(() => {})
+      }
     } catch (e) {
       if (!stillHere()) return
       set({ detailLoading: false, error: shown ? null : loadError(e) })
     }
   },
+
+  loadPlaylistMeta: async (config) => {
+    // Direct mode has no Cirrus server to log in to Navidrome's native API for us
+    if (isLocalLibrary(config) || isDirectMode()) {
+      set({ smartPlaylistsAvailable: false, playlistMeta: {} })
+      return
+    }
+    if (inflight.has('playlistMeta')) return
+    inflight.add('playlistMeta')
+    try {
+      const list = await getNavidromePlaylists()
+      set({
+        playlistMeta: Object.fromEntries(list.map((p) => [p.id, p])),
+        smartPlaylistsAvailable: true,
+      })
+      saveSnapshot(config)
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : ''
+      if (/need a Navidrome server|Connect a music server/i.test(msg)) {
+        set({ smartPlaylistsAvailable: false, playlistMeta: {} })
+      }
+    } finally {
+      inflight.delete('playlistMeta')
+    }
+  },
+
+  setPlaylistMeta: (meta) =>
+    set((s) => ({ playlistMeta: { ...s.playlistMeta, [meta.id]: meta } })),
 
   search: async (config, query) => {
     set({
@@ -710,6 +834,17 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 
   clearError: () => set({ error: null }),
 }))
+
+// A rated song has had its verdict — it leaves "For you", and the next round learns from it
+onRatingSaved((config, id, rating) => {
+  const { forYou, forYouStatus } = useLibraryStore.getState()
+  if (rating > 0 && forYou.some((s) => s.id === id)) {
+    useLibraryStore.setState({ forYou: forYou.filter((s) => s.id !== id) })
+    saveSnapshot(config)
+  }
+  if (forYouStatus === 'unavailable' || isLocalLibrary(config) || isDirectMode()) return
+  void noteRating(id, rating).catch(() => {})
+})
 
 function loadError(e: unknown): string {
   if (isNetworkError(e)) {

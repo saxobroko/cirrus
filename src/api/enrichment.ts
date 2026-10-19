@@ -205,6 +205,8 @@ async function fetchLrclibFromBase(
 ): Promise<LrcLibHit | null> {
   const root = base.replace(/\/+$/, '')
   const headers = { 'Lrclib-Client': LRCLIB_CLIENT }
+  /** A request errored (network / 5xx) — a miss here isn't a real "no lyrics" */
+  let failed = false
 
   const tryGet = async (): Promise<LrcLibHit | null> => {
     if (!title) return null
@@ -217,9 +219,13 @@ async function fetchLrclibFromBase(
     try {
       const res = await fetch(`${root}/api/get?${params}`, { headers })
       if (res.status === 404) return null
-      if (!res.ok) return null
+      if (!res.ok) {
+        failed = true
+        return null
+      }
       return (await res.json()) as LrcLibHit
     } catch {
+      failed = true
       return null
     }
   }
@@ -234,7 +240,10 @@ async function fetchLrclibFromBase(
     if (!title) params.set('q', q)
     try {
       const res = await fetch(`${root}/api/search?${params}`, { headers })
-      if (!res.ok) return null
+      if (!res.ok) {
+        failed = true
+        return null
+      }
       const hits = (await res.json()) as LrcLibHit[]
       if (!Array.isArray(hits) || !hits.length) return null
       let best: LrcLibHit | null = null
@@ -248,6 +257,7 @@ async function fetchLrclibFromBase(
       }
       return best
     } catch {
+      failed = true
       return null
     }
   }
@@ -256,7 +266,16 @@ async function fetchLrclibFromBase(
   if (!hit || (!hit.syncedLyrics && !hit.plainLyrics)) {
     hit = await trySearch()
   }
+  if (!hit && failed) throw new LrclibUnavailableError(root)
   return hit
+}
+
+/** LRCLIB couldn't be asked (vs. answered "not found") — callers should retry later */
+export class LrclibUnavailableError extends Error {
+  constructor(base: string) {
+    super(`LRCLIB unavailable: ${base}`)
+    this.name = 'LrclibUnavailableError'
+  }
 }
 
 async function fetchLrclib(
@@ -274,12 +293,20 @@ async function fetchLrclib(
   const ordered = sources
     ? sources.flatMap((s) => tagged.filter((t) => t.source === s))
     : tagged
+  let unavailable: unknown = null
   for (const { base, source } of ordered) {
-    const hit = await fetchLrclibFromBase(base, title, artist, album, duration)
+    let hit: LrcLibHit | null
+    try {
+      hit = await fetchLrclibFromBase(base, title, artist, album, duration)
+    } catch (err) {
+      unavailable = err
+      continue
+    }
     if (!hit) continue
     const enriched = hitToEnriched(hit, source)
     if (enriched) return enriched
   }
+  if (unavailable) throw unavailable
   return null
 }
 
@@ -648,7 +675,7 @@ export async function enrichTrack(
   const identity = resolveSearchIdentity(song)
   const [cover, lyrics] = await Promise.all([
     enrichCover(song),
-    enrichLyrics(song, opts),
+    enrichLyrics(song, opts).catch(() => null),
   ])
   return {
     songId: song.id,

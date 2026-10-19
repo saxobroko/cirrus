@@ -1,11 +1,13 @@
 /**
- * Client-side lyric translation (no Cirrus server required).
+ * Client-side lyric translation (works without a Cirrus server).
  *
- * Native (Capacitor): Google gtx via CapacitorHttp — no CORS.
- * Web: Chrome Translator API, then MyMemory (CORS-friendly).
+ * Google gtx first (CapacitorHttp on native — no CORS). Chunks Google refuses
+ * (it rate-limits free use with an HTML "unusual traffic" page) fall back to
+ * the Cirrus server when signed in, then the Chrome Translator API, then MyMemory.
  */
 
 import { CapacitorHttp } from '@capacitor/core'
+import { getToken, translateLyricsOnServer } from './account'
 import { isNativeShell } from '../lib/api-base'
 import type { LyricLine } from '../lib/lyrics'
 
@@ -148,40 +150,43 @@ async function gtxChunk(
   return null
 }
 
+const GTX_RETRY_DELAY_MS = 800
+
+/**
+ * Translate via gtx chunk by chunk. A refused chunk is retried once; lines in
+ * chunks that still fail are reported in `missing` so another provider can
+ * fill them without discarding the chunks that worked. Null when nothing did.
+ */
 async function translateViaGtx(
   lines: string[],
+  workIdx: number[],
   targetLang: string,
-): Promise<TranslateLyricsResult | null> {
+): Promise<(TranslateLyricsResult & { missing: number[] }) | null> {
   const out: string[] = new Array(lines.length).fill('')
-  const workIdx: number[] = []
-  const workText: string[] = []
-  for (let i = 0; i < lines.length; i++) {
-    if (isBlankLyric(lines[i] ?? '')) continue
-    workIdx.push(i)
-    workText.push(lines[i]!)
-  }
-  if (!workText.length) {
-    return {
-      translations: out,
-      sourceLang: null,
-      targetLang,
-      provider: 'passthrough',
-    }
-  }
-
+  const missing: number[] = []
   let sourceLang: string | null = null
-  for (let start = 0; start < workText.length; start += GTX_CHUNK) {
-    const chunk = workText.slice(start, start + GTX_CHUNK)
-    const hit = await gtxChunk(chunk, targetLang)
-    if (!hit || hit.translations.length !== chunk.length) return null
+
+  for (let start = 0; start < workIdx.length; start += GTX_CHUNK) {
+    const idx = workIdx.slice(start, start + GTX_CHUNK)
+    const chunk = idx.map((i) => lines[i]!)
+    let hit = await gtxChunk(chunk, targetLang)
+    if (!hit || hit.translations.length !== chunk.length) {
+      await new Promise((r) => setTimeout(r, GTX_RETRY_DELAY_MS))
+      hit = await gtxChunk(chunk, targetLang)
+    }
+    if (!hit || hit.translations.length !== chunk.length) {
+      missing.push(...idx)
+      continue
+    }
     if (!sourceLang) sourceLang = hit.sourceLang
     for (let j = 0; j < chunk.length; j++) {
       const tr = hit.translations[j]!.replace(/\n$/, '').trim()
       const original = chunk[j]!.trim()
-      out[workIdx[start + j]!] =
-        tr && tr.toLowerCase() !== original.toLowerCase() ? tr : ''
+      out[idx[j]!] = tr && tr.toLowerCase() !== original.toLowerCase() ? tr : ''
     }
   }
+
+  if (missing.length === workIdx.length) return null
 
   if (
     sourceLang &&
@@ -192,6 +197,7 @@ async function translateViaGtx(
       sourceLang,
       targetLang,
       provider: 'passthrough',
+      missing: [],
     }
   }
 
@@ -200,8 +206,35 @@ async function translateViaGtx(
     sourceLang,
     targetLang,
     provider: 'gtx',
+    missing,
   }
 }
+
+async function translateViaServer(
+  lines: string[],
+  targetLang: string,
+): Promise<TranslateLyricsResult | null> {
+  if (!getToken()) return null
+  try {
+    const res = await translateLyricsOnServer(lines, targetLang)
+    if (!Array.isArray(res.translations) || res.translations.length !== lines.length) {
+      return null
+    }
+    // The server reports "passthrough" whenever nothing came back, even on
+    // upstream failure — only trust it when it saw the source language.
+    if (!res.translations.some((t) => t?.trim())) {
+      const sameLang =
+        res.sourceLang &&
+        res.sourceLang.toLowerCase().startsWith(targetLang.toLowerCase())
+      return sameLang ? { ...res, provider: 'passthrough' } : null
+    }
+    return { ...res, provider: `server-${res.provider}` }
+  } catch {
+    return null
+  }
+}
+
+const BROWSER_TRANSLATE_TIMEOUT_MS = 15_000
 
 type BrowserTranslator = {
   translate: (input: string) => Promise<string>
@@ -234,13 +267,17 @@ async function translateViaBrowserApi(
     }
   }
   if (!g.Translator) return null
+  const Translator = g.Translator
+  const LanguageDetector = g.LanguageDetector
 
-  try {
-    let sourceLanguage = 'es'
-    if (g.LanguageDetector) {
-      const detAvail = await g.LanguageDetector.availability()
-      if (detAvail === 'available' || detAvail === 'downloadable') {
-        const detector = await g.LanguageDetector.create()
+  // Model downloads need a user gesture; outside one, create() can reject or
+  // hang — so only use models already on disk, and never wait forever.
+  const run = async (): Promise<TranslateLyricsResult | null> => {
+    let sourceLanguage: string | null = null
+    if (LanguageDetector) {
+      const detAvail = await LanguageDetector.availability()
+      if (detAvail === 'available') {
+        const detector = await LanguageDetector.create()
         const sample = lines.find((l) => !isBlankLyric(l)) || ''
         if (sample) {
           const detected = await detector.detect(sample.slice(0, 200))
@@ -250,6 +287,7 @@ async function translateViaBrowserApi(
         detector.destroy?.()
       }
     }
+    if (!sourceLanguage) return null
 
     if (sourceLanguage.toLowerCase().startsWith(targetLang.toLowerCase())) {
       return {
@@ -260,13 +298,13 @@ async function translateViaBrowserApi(
       }
     }
 
-    const avail = await g.Translator.availability({
+    const avail = await Translator.availability({
       sourceLanguage,
       targetLanguage: targetLang,
     })
-    if (avail !== 'available' && avail !== 'downloadable') return null
+    if (avail !== 'available') return null
 
-    const translator = await g.Translator.create({
+    const translator = await Translator.create({
       sourceLanguage,
       targetLanguage: targetLang,
     })
@@ -286,6 +324,13 @@ async function translateViaBrowserApi(
       targetLang,
       provider: 'browser',
     }
+  }
+
+  try {
+    return await Promise.race([
+      run(),
+      new Promise<null>((r) => setTimeout(() => r(null), BROWSER_TRANSLATE_TIMEOUT_MS)),
+    ])
   } catch {
     return null
   }
@@ -359,29 +404,66 @@ export async function translateLyricTexts(
     if (pending) return pending
   }
 
-  const work = (async () => {
-    const gtx = await translateViaGtx(lines, targetLang)
-    if (
-      gtx &&
-      (gtx.provider === 'passthrough' ||
-        gtx.translations.some((t) => t.trim()))
-    ) {
+  const work = (async (): Promise<TranslateLyricsResult> => {
+    const workIdx: number[] = []
+    for (let i = 0; i < lines.length; i++) {
+      if (!isBlankLyric(lines[i] ?? '')) workIdx.push(i)
+    }
+    const translations: string[] = new Array(lines.length).fill('')
+    if (!workIdx.length) {
+      return { translations, sourceLang: null, targetLang, provider: 'passthrough' }
+    }
+
+    let sourceLang: string | null = null
+    const providers: string[] = []
+    let missing = workIdx
+
+    const gtx = await translateViaGtx(lines, workIdx, targetLang)
+    if (gtx?.provider === 'passthrough') {
       sessionCache.set(key, gtx)
       return gtx
     }
-
-    const browser = await translateViaBrowserApi(lines, targetLang)
-    if (
-      browser &&
-      (browser.provider === 'passthrough' ||
-        browser.translations.some((t) => t.trim()))
-    ) {
-      sessionCache.set(key, browser)
-      return browser
+    if (gtx) {
+      gtx.translations.forEach((t, i) => {
+        if (t) translations[i] = t
+      })
+      sourceLang = gtx.sourceLang
+      providers.push('gtx')
+      missing = gtx.missing
     }
 
-    const result = await translateViaMyMemory(lines, targetLang)
-    sessionCache.set(key, result)
+    const fallbacks = [translateViaServer, translateViaBrowserApi, translateViaMyMemory]
+    for (const fallback of fallbacks) {
+      if (!missing.length) break
+      const subset = missing.map((i) => lines[i]!)
+      const res = await fallback(subset, targetLang)
+      if (!res) continue
+      if (res.provider === 'passthrough') {
+        if (providers.length) break
+        sessionCache.set(key, { ...res, translations })
+        return { ...res, translations }
+      }
+      if (!res.translations.some((t) => t?.trim())) continue
+      missing.forEach((lineIdx, j) => {
+        const tr = res.translations[j]?.trim()
+        if (tr && tr.toLowerCase() !== lines[lineIdx]!.trim().toLowerCase()) {
+          translations[lineIdx] = tr
+        }
+      })
+      sourceLang ??= res.sourceLang
+      providers.push(res.provider)
+      missing = []
+    }
+
+    const result: TranslateLyricsResult = {
+      translations,
+      sourceLang,
+      targetLang,
+      provider: providers.join('+') || 'none',
+    }
+    // Every provider failing is usually transient (rate limits) — let the
+    // next attempt try again instead of pinning an empty result for the session.
+    if (translations.some((t) => t)) sessionCache.set(key, result)
     return result
   })()
 
@@ -389,7 +471,7 @@ export async function translateLyricTexts(
   try {
     return await work
   } finally {
-    inflight.delete(key)
+    if (inflight.get(key) === work) inflight.delete(key)
   }
 }
 

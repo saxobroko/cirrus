@@ -9,7 +9,6 @@
 import { create } from 'zustand'
 import type { ServerConfig } from '../api/types'
 import { coverArtUrl, nativeMediaHeaders } from '../api/subsonic'
-import { isOffline } from './network'
 import {
   loadOfflineDirs,
   offlineDirs,
@@ -21,8 +20,10 @@ import {
 
 /** Size buckets CoverArt requests (see coverRequestSize) */
 const SIZES = [128, 200, 300, 400, 600, 800, 1200]
+/** Tiny first paint while the display-sized cover is still downloading */
+export const THUMB_COVER_SIZE = 128
 export const PINNED_COVER_SIZE = 600
-const CACHE_MAX_FILES = 1500
+const CACHE_MAX_FILES = 2000
 const MAX_CONCURRENT = 4
 
 const cached = new Set<string>()
@@ -141,26 +142,44 @@ function srcFor(file: string): string | null {
 }
 
 /**
- * Cached cover for `id` at `size` if one is on disk: exact size first, then a
- * larger one; offline, any size beats a placeholder.
+ * Best on-disk cover for `id` toward `preferSize`: exact first, then a larger
+ * one, then any smaller. Preferring disk over network stops downloaded/pinned
+ * art from re-streaming when the UI asks for a bigger bucket.
  */
-export function cachedCoverSrc(id: string | undefined, size: number): string | null {
+export function bestCachedCover(
+  id: string | undefined,
+  preferSize: number,
+): { src: string; size: number } | null {
   if (!id || !useCoverCacheStore.getState().ready) return null
-  const exact = srcFor(coverFile(id, size))
-  if (exact) return exact
+  const exact = srcFor(coverFile(id, preferSize))
+  if (exact) return { src: exact, size: preferSize }
   for (const s of SIZES) {
-    if (s <= size) continue
+    if (s <= preferSize) continue
     const hit = srcFor(coverFile(id, s))
-    if (hit) return hit
+    if (hit) return { src: hit, size: s }
   }
-  if (isOffline()) {
-    for (const s of [...SIZES].reverse()) {
-      if (s >= size) continue
-      const hit = srcFor(coverFile(id, s))
-      if (hit) return hit
-    }
+  for (const s of [...SIZES].reverse()) {
+    if (s >= preferSize) continue
+    const hit = srcFor(coverFile(id, s))
+    if (hit) return { src: hit, size: s }
   }
   return null
+}
+
+/** Cached cover URL for `id` at/near `size` (null when nothing is on disk). */
+export function cachedCoverSrc(id: string | undefined, size: number): string | null {
+  return bestCachedCover(id, size)?.src ?? null
+}
+
+/** True when any size of this cover is already on disk (pinned or cached). */
+export function isCoverOnDisk(id: string | undefined): boolean {
+  return Boolean(id && cachedCoverSrc(id, PINNED_COVER_SIZE))
+}
+
+/** True when disk already has this cover at `size` or larger. */
+export function hasCoverAtLeast(id: string | undefined, size: number): boolean {
+  const best = bestCachedCover(id, size)
+  return Boolean(best && best.size >= size)
 }
 
 /** A cached file failed to load (iOS can purge Caches) — forget it so it's fetched again */
@@ -258,4 +277,26 @@ export async function clearCoverCache(): Promise<void> {
   await OfflineMedia.clearCoverCache().catch(() => {})
   cached.clear()
   saveIndex()
+}
+
+/**
+ * Quietly pin tiny thumbs for covers the user already cares about (recent
+ * albums / songs). Runs after launch so Home / History / Jump-back-in paint
+ * from disk instead of a blank placeholder — even for music that isn't
+ * downloaded. Full display sizes still load progressively on first view.
+ */
+export async function warmFrequentCovers(
+  config: ServerConfig,
+  ids: Array<string | undefined | null>,
+): Promise<void> {
+  if (!coverCacheEnabled()) return
+  await initCoverCache()
+  const seen = new Set<string>()
+  for (const id of ids) {
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    if (seen.size > 64) break
+    if (hasCoverAtLeast(id, THUMB_COVER_SIZE)) continue
+    void ensureCoverCached(config, id, THUMB_COVER_SIZE).catch(() => {})
+  }
 }

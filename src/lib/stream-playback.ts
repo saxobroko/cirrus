@@ -3,8 +3,10 @@
  * and a human label for the Now Playing quality badge.
  */
 
+import { useSyncExternalStore } from 'react'
 import { Capacitor } from '@capacitor/core'
 import type { Song } from '../api/types'
+import type { DownloadQuality } from '../api/subsonic'
 import { streamMaxBitRate, usePrefsStore, type StreamQuality } from '../stores/prefs'
 import { useConfigStore } from '../stores/config'
 import { musicOnLan } from './lan-route'
@@ -21,6 +23,44 @@ export type StreamContext = {
   onLan?: boolean
   losslessOnLan?: boolean
   songId?: string | null
+  /**
+   * What the audio element is actually playing right now (set by PlayerBar).
+   * Prefs alone lie mid-song and on iOS where "Original" is remapped to MP3.
+   */
+  heard?: HeardPlayback | null
+}
+
+/** Sticky description of the loaded track's audio source */
+export type HeardPlayback = {
+  songId: string
+  kind: 'local' | 'stream'
+  localQuality?: DownloadQuality
+  opts: StreamPlaybackOpts
+}
+
+let heardPlayback: HeardPlayback | null = null
+const heardListeners = new Set<() => void>()
+
+export function setHeardPlayback(next: HeardPlayback | null) {
+  heardPlayback = next
+  heardListeners.forEach((fn) => fn())
+}
+
+export function getHeardPlayback(): HeardPlayback | null {
+  return heardPlayback
+}
+
+export function useHeardPlayback(): HeardPlayback | null {
+  return useSyncExternalStore(
+    (onStoreChange) => {
+      heardListeners.add(onStoreChange)
+      return () => {
+        heardListeners.delete(onStoreChange)
+      }
+    },
+    getHeardPlayback,
+    () => null,
+  )
 }
 
 /** Songs whose original file the device could not decode this session */
@@ -114,18 +154,7 @@ export type PlaybackQuality = {
   sourceLabel: string
 }
 
-/**
- * Badge for "what you're hearing" based on stream prefs + platform,
- * not just the tagged source file.
- */
-export function playbackQuality(
-  song: SongFormat,
-  quality: StreamQuality,
-  ctx: StreamContext = {},
-): PlaybackQuality {
-  const sourceLabel = sourceFormatLabel(song)
-  const opts = resolveStreamOpts(quality, ctx)
-
+function labelFromOpts(song: SongFormat, opts: StreamPlaybackOpts, sourceLabel: string): PlaybackQuality {
   if (opts.format === 'raw' || opts.maxBitRate == null || opts.maxBitRate <= 0) {
     return { label: sourceLabel, transcoded: false, sourceLabel }
   }
@@ -145,4 +174,59 @@ export function playbackQuality(
     transcoded: true,
     sourceLabel,
   }
+}
+
+function labelFromLocal(
+  song: SongFormat,
+  localQuality: DownloadQuality | undefined,
+  sourceLabel: string,
+): PlaybackQuality {
+  if (!localQuality || localQuality === 'original') {
+    return { label: sourceLabel, transcoded: false, sourceLabel }
+  }
+  const cap = localQuality === 'mp3-192' ? 192 : 320
+  return labelFromOpts(song, { maxBitRate: cap, format: 'mp3' }, sourceLabel)
+}
+
+/**
+ * Badge for "what you're hearing". Prefers the sticky PlayerBar source
+ * (download / actual stream opts) over live prefs so changing settings mid-song
+ * — or iOS remapping Original → MP3 — doesn't lie on the quality chip.
+ */
+export function playbackQuality(
+  song: SongFormat,
+  quality: StreamQuality,
+  ctx: StreamContext = {},
+): PlaybackQuality {
+  const sourceLabel = sourceFormatLabel(song)
+  const heard = ctx.heard ?? (ctx.songId ? getHeardPlayback() : null)
+  if (heard && ctx.songId && heard.songId === ctx.songId) {
+    if (heard.kind === 'local') {
+      return labelFromLocal(song, heard.localQuality, sourceLabel)
+    }
+    return labelFromOpts(song, heard.opts, sourceLabel)
+  }
+
+  return labelFromOpts(song, resolveStreamOpts(quality, ctx), sourceLabel)
+}
+
+/** What the next track load will request, for settings footnotes */
+export function plannedPlaybackQuality(
+  song: SongFormat,
+  quality: StreamQuality,
+  ctx: StreamContext = {},
+): PlaybackQuality {
+  const sourceLabel = sourceFormatLabel(song)
+  return labelFromOpts(song, resolveStreamOpts(quality, ctx), sourceLabel)
+}
+
+/** True when iOS remaps "Original" to MP3 because the device can't take FLAC/Opus. */
+export function iosForcesTranscode(quality: StreamQuality, ctx: StreamContext = {}): boolean {
+  try {
+    if (Capacitor.getPlatform() !== 'ios') return false
+  } catch {
+    return false
+  }
+  if (ctx.onLan && ctx.losslessOnLan) return false
+  return !streamMaxBitRate(quality)
 }

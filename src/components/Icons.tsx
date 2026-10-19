@@ -62,9 +62,10 @@ export function IconChart(p: IconProps) {
   )
 }
 
-export function IconStar(p: IconProps) {
+export function IconStar(p: IconProps & { filled?: boolean }) {
+  const { filled, ...rest } = p
   return (
-    <svg {...base(p)}>
+    <svg {...base({ ...rest, fill: filled ? 'currentColor' : 'none' })}>
       <path d="m12 3 2.6 5.6L21 9.3l-4.5 4.2L17.7 21 12 17.8 6.3 21l1.2-7.5L3 9.3l6.4-.7L12 3z" />
     </svg>
   )
@@ -366,6 +367,14 @@ export function IconChevronLeft(p: IconProps) {
   return (
     <svg {...base(p)}>
       <path d="m15 18-6-6 6-6" />
+    </svg>
+  )
+}
+
+export function IconChevronRight(p: IconProps) {
+  return (
+    <svg {...base(p)}>
+      <path d="m9 18 6-6-6-6" />
     </svg>
   )
 }

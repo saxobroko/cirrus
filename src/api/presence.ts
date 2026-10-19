@@ -8,6 +8,7 @@
  */
 
 import type { Song } from './types'
+import type { LyricLine } from '../lib/lyrics'
 import { getToken } from './account'
 import { apiUrl, getHostAccessHeaders } from '../lib/api-base'
 import { cirrusFetch } from '../lib/cirrus-fetch'
@@ -31,6 +32,7 @@ export type PresenceSong = Pick<
   | 'bitRate'
   | 'suffix'
   | 'size'
+  | 'path'
 >
 
 export type PresencePlaybackState = {
@@ -45,6 +47,14 @@ export type PresencePlaybackState = {
   updatedAt: number
   queuePreview?: PresenceSong[]
   queueIndex?: number
+}
+
+/** Lyrics as shown on the playing device. */
+export type PresenceLyrics = {
+  songId: string
+  synced: boolean
+  lines: LyricLine[]
+  updatedAt?: number
 }
 
 export type PresenceDevice = {
@@ -126,6 +136,8 @@ export function songToPresence(song: Song | null | undefined): PresenceSong | nu
     bitRate: song.bitRate,
     suffix: song.suffix,
     size: song.size,
+    // Weakly tagged files fall back to "Artist - Title" filename matching
+    path: song.path,
   }
 }
 
@@ -191,6 +203,16 @@ export async function publishPresenceState(
       body: JSON.stringify(state),
     },
   )
+}
+
+export async function publishPresenceLyrics(
+  deviceId: string,
+  lyrics: Omit<PresenceLyrics, 'updatedAt'>,
+): Promise<void> {
+  await presenceApi(`/api/presence/${encodeURIComponent(deviceId)}/lyrics`, {
+    method: 'PUT',
+    body: JSON.stringify(lyrics),
+  })
 }
 
 /** Server `Date.now()` for clock-offset sampling. */
@@ -264,6 +286,7 @@ export function presenceEventSourceUrl(
 
 export type PresenceSseHandlers = {
   onState?: (state: PresencePlaybackState | null) => void
+  onLyrics?: (lyrics: PresenceLyrics | null) => void
   onCommand?: (command: PresenceCommand) => void
   onError?: (err: Event) => void
 }
@@ -292,6 +315,16 @@ export function openPresenceSse(
             state: PresencePlaybackState | null
           }
           handlers.onState?.(data.state)
+        } catch {
+          /* ignore */
+        }
+      })
+      es.addEventListener('lyrics', (ev) => {
+        try {
+          const data = JSON.parse((ev as MessageEvent).data) as {
+            lyrics: PresenceLyrics | null
+          }
+          handlers.onLyrics?.(data.lyrics)
         } catch {
           /* ignore */
         }
@@ -354,9 +387,11 @@ export function openPresenceSse(
           try {
             const parsed = JSON.parse(data) as {
               state?: PresencePlaybackState | null
+              lyrics?: PresenceLyrics | null
               command?: PresenceCommand
             }
             if (event === 'state') handlers.onState?.(parsed.state ?? null)
+            if (event === 'lyrics') handlers.onLyrics?.(parsed.lyrics ?? null)
             if (event === 'command' && parsed.command) {
               handlers.onCommand?.(parsed.command)
             }

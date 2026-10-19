@@ -6,6 +6,8 @@ import { usePlayerStore } from '../stores/player'
 import { useSearchHistoryStore } from '../stores/searchHistory'
 import { useHistoryStore } from '../stores/history'
 import { highlightMatch } from '../lib/highlight'
+import { useLongPress } from '../lib/use-long-press'
+import { openActionSheet, type ActionSheetTarget } from '../stores/actionSheet'
 import {
   playSongs,
   playNext,
@@ -23,8 +25,10 @@ import { SongRail } from './HorizontalRail'
 import { EmptyState } from './EmptyState'
 import { LoadingState } from './LoadingState'
 import { MediaActionBar } from './MediaActionBar'
+import { useConnectionStore } from '../lib/connection-mode'
 import {
   IconDisc,
+  IconDownload,
   IconHeart,
   IconPlay,
   IconPlus,
@@ -71,6 +75,8 @@ export function SearchView({
   const removeSearch = useSearchHistoryStore((s) => s.remove)
   const clearSearches = useSearchHistoryStore((s) => s.clear)
   const historySongs = useHistoryStore((s) => s.recentSongs)
+  const press = useLongPress<ActionSheetTarget>(openActionSheet)
+  const canRequest = useConnectionStore((s) => s.mode !== 'direct')
 
   const [filter, setFilter] = useState<FilterId>('all')
   const [active, setActive] = useState(0)
@@ -360,6 +366,7 @@ export function SearchView({
                           label: q,
                         })
                       }
+                      {...press({ kind: 'song', song })}
                     >
                       <CoverArt
                         id={song.coverArt || song.albumId}
@@ -411,6 +418,7 @@ export function SearchView({
                         type="button"
                         className="search-hit-main"
                         onClick={() => server && goToAlbum(server, album.id)}
+                        {...press({ kind: 'album', album })}
                       >
                         <CoverArt
                           album={album}
@@ -479,6 +487,7 @@ export function SearchView({
                       type="button"
                       className="search-hit-main"
                       onClick={() => server && void loadArtist(server, a.id)}
+                      {...press({ kind: 'artist', artist: a })}
                     >
                       <CoverArt
                         id={a.coverArt || a.id}
@@ -516,6 +525,7 @@ export function SearchView({
                       type="button"
                       className="search-hit-main"
                       onClick={() => goToPlaylist(server, p.id)}
+                      {...press({ kind: 'playlist', playlist: p })}
                     >
                       <CoverArt
                         id={p.coverArt || p.id}
@@ -556,6 +566,17 @@ export function SearchView({
           body={`Nothing matched “${q}”. Try a different spelling or browse the library.`}
           icon={<IconSearch size={28} />}
           primary={
+            canRequest ? (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => navigate('getMusic', q)}
+              >
+                <IconDownload size={14} /> Request “{q}”
+              </button>
+            ) : undefined
+          }
+          secondary={
             <button
               type="button"
               className="btn btn-secondary btn-sm"
@@ -565,6 +586,16 @@ export function SearchView({
             </button>
           }
         />
+      )}
+
+      {!searchLoading && hasResults && canRequest && (
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm search-request-more"
+          onClick={() => navigate('getMusic', q)}
+        >
+          <IconDownload size={14} /> Not here? Request “{q}”
+        </button>
       )}
 
       <p className="search-kb-hint muted">

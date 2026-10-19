@@ -24,6 +24,7 @@ import { useHistoryStore } from '../stores/history'
 import { useLikedStore } from '../stores/liked'
 import { type QueueSource, usePlayerStore } from '../stores/player'
 import { getHostAccessHeaders } from './api-base'
+import { cachedCoverSrc } from './cover-cache'
 import { formatDuration } from './format'
 
 interface PlayTarget {
@@ -88,6 +89,7 @@ interface SongList {
   songs: Song[]
   source: QueueSource
   label: string
+  sourceId?: string
 }
 
 /** Tracks from the last page shown per node, so a tap plays without refetching. */
@@ -116,7 +118,9 @@ function waitForServer(): Promise<ServerConfig> {
 }
 
 function art(cfg: ServerConfig, id: string | undefined): string | undefined {
-  return coverArtUrl(cfg, id, ARTWORK_PX) ?? undefined
+  // Prefer on-disk when available; CarPlay still accepts capacitor file URLs
+  // for rows that were already cached with downloads / browsing.
+  return cachedCoverSrc(id, ARTWORK_PX) ?? coverArtUrl(cfg, id, ARTWORK_PX) ?? undefined
 }
 
 function currentSongId(): string | undefined {
@@ -155,8 +159,9 @@ function songPage(
   songs: Song[],
   source: QueueSource,
   withArt: boolean,
+  sourceId?: string,
 ): CarPlayPage {
-  songLists.set(node, { songs, source, label: title })
+  songLists.set(node, { songs, source, label: title, sourceId })
   const shuffle: CarPlayRow = {
     title: 'Shuffle',
     symbol: 'shuffle',
@@ -326,7 +331,7 @@ async function browse(node: string): Promise<CarPlayPage> {
 
     case 'playlist': {
       const playlist = await getPlaylist(cfg, arg)
-      return songPage(cfg, node, playlist?.name ?? 'Playlist', playlist?.entry ?? [], 'playlist', true)
+      return songPage(cfg, node, playlist?.name ?? 'Playlist', playlist?.entry ?? [], 'playlist', true, arg)
     }
 
     case 'liked':
@@ -383,11 +388,12 @@ async function play(target: PlayTarget): Promise<void> {
   }
 
   if (target.node === 'queue') {
-    const { queue, queueSource, queueSourceLabel, autoplay } = player
+    const { queue, queueSource, queueSourceLabel, queueSourceId, autoplay } = player
     if (target.index == null || !queue[target.index]) throw new Error('That track left the queue.')
     player.playQueue(queue, target.index, {
       source: queueSource ?? undefined,
       sourceLabel: queueSourceLabel,
+      sourceId: queueSourceId,
       autoplay,
     })
     return
@@ -402,7 +408,11 @@ async function play(target: PlayTarget): Promise<void> {
 
   const songs = target.shuffle ? shuffled(list.songs) : list.songs
   const index = target.songId ? Math.max(0, songs.findIndex((s) => s.id === target.songId)) : 0
-  player.playQueue(songs, index, { source: list.source, sourceLabel: list.label })
+  player.playQueue(songs, index, {
+    source: list.source,
+    sourceLabel: list.label,
+    sourceId: list.sourceId,
+  })
 }
 
 function artworkHeaders(): Record<string, string> {

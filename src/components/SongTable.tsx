@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import type { Song } from '../api/types'
 import { useConfigStore } from '../stores/config'
-import { usePlayerStore } from '../stores/player'
+import { usePlayerStore, type PlayQueueOpts } from '../stores/player'
 import { useLikedStore } from '../stores/liked'
 import { useLibraryStore } from '../stores/library'
 import { formatDuration } from '../lib/format'
@@ -22,6 +22,9 @@ import { SongContextMenu } from './SongContextMenu'
 import { CoverArt } from './CoverArt'
 import { ExplicitBadge } from './ExplicitBadge'
 import { isExplicit } from '../lib/explicit'
+import { useLongPress } from '../lib/use-long-press'
+import { addToQueue } from '../lib/media-actions'
+import { openActionSheet, prefersSheet } from '../stores/actionSheet'
 
 type SortColumn = 'num' | 'title' | 'album' | 'duration'
 
@@ -35,6 +38,9 @@ export function SongTable({
   numberOldestAtBottom = false,
   emptyMessage = 'No songs',
   emptyAction,
+  renderSubtitle,
+  renderRowActions,
+  playOpts,
 }: {
   songs: Song[]
   showAlbum?: boolean
@@ -45,6 +51,12 @@ export function SongTable({
   numberOldestAtBottom?: boolean
   emptyMessage?: string
   emptyAction?: React.ReactNode
+  /** Extra line under the artist (e.g. why a song was recommended) */
+  renderSubtitle?: (song: Song) => React.ReactNode
+  /** Buttons before the row's own actions; kept visible on phones */
+  renderRowActions?: (song: Song) => React.ReactNode
+  /** Queue source for row taps (e.g. the playlist this table belongs to) */
+  playOpts?: PlayQueueOpts
 }) {
   const server = useConfigStore((s) => s.server)
   const playQueue = usePlayerStore((s) => s.playQueue)
@@ -71,6 +83,9 @@ export function SongTable({
     x: number
     y: number
   } | null>(null)
+  const longPress = useLongPress<Song>((song) => openActionSheet({ kind: 'song', song }), {
+    onSwipeLeft: (song) => addToQueue(song),
+  })
 
   // Quick in-view filtering
   const filteredSongs = useMemo(() => {
@@ -135,7 +150,8 @@ export function SongTable({
   const openMenu = (e: React.MouseEvent, song: Song) => {
     e.preventDefault()
     e.stopPropagation()
-    setMenu({ song, x: e.clientX, y: e.clientY })
+    if (prefersSheet()) openActionSheet({ kind: 'song', song })
+    else setMenu({ song, x: e.clientX, y: e.clientY })
   }
 
   return (
@@ -235,9 +251,10 @@ export function SongTable({
                   } ${showCover ? 'with-cover' : ''} ${
                     currentId === song.id ? 'playing' : ''
                   }`}
-                  onClick={() => playQueue(processedSongs, i)}
-                  onDoubleClick={() => playQueue(processedSongs, i)}
+                  onClick={() => playQueue(processedSongs, i, playOpts)}
+                  onDoubleClick={() => playQueue(processedSongs, i, playOpts)}
                   onContextMenu={(e) => openMenu(e, song)}
+                  {...longPress(song)}
                 >
                   <span className="col-num">
                     {currentId === song.id && isPlaying ? (
@@ -310,6 +327,9 @@ export function SongTable({
                         identity.artist || song.artist || 'Unknown artist'
                       )}
                     </span>
+                    {renderSubtitle && (
+                      <span className="song-subtitle">{renderSubtitle(song)}</span>
+                    )}
                   </span>
                   {showAlbum && (
                     <span className="col-album">
@@ -334,6 +354,9 @@ export function SongTable({
                   {hasActions && <span className="col-actions" />}
                 </button>
                 <div className="song-row-actions">
+                  {renderRowActions && (
+                    <span className="song-row-extra">{renderRowActions(song)}</span>
+                  )}
                   {allowLike && (
                     <button
                       type="button"

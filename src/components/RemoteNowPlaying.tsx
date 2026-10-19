@@ -17,6 +17,7 @@ import {
   presenceSongToSong,
   sendPresenceCommand,
   type PresenceDevice,
+  type PresenceLyrics,
   type PresencePlaybackState,
 } from '../api/presence'
 import {
@@ -66,6 +67,7 @@ import {
   IconX,
 } from './Icons'
 import { useMediaQuery } from '../lib/use-media-query'
+import { useIdleChrome } from '../lib/use-idle-chrome'
 
 function useActiveLyricIndex(
   lines: LyricLine[],
@@ -317,6 +319,134 @@ function PlatformIcon({ platform }: { platform: PresenceDevice['platform'] }) {
   return <IconPhone size={20} />
 }
 
+const PLAYER_EXIT_MS = 450
+const STREAM_READY_FALLBACK_MS = 2500
+
+/** Keeps the last non-null value for `ms` after it clears, so the outgoing view can animate out */
+function useLinger<T>(value: T | null, ms: number): { value: T | null; leaving: boolean } {
+  const last = useRef<T | null>(null)
+  const [, rerender] = useState(0)
+  const has = value != null
+  useEffect(() => {
+    if (has || !last.current) return
+    const t = window.setTimeout(() => {
+      last.current = null
+      rerender((n) => n + 1)
+    }, ms)
+    return () => window.clearTimeout(t)
+  }, [has, ms])
+  if (has) {
+    last.current = value
+    return { value, leaving: false }
+  }
+  return { value: last.current, leaving: last.current != null }
+}
+
+function useMinuteClock(): Date {
+  const [now, setNow] = useState(() => new Date())
+  useEffect(() => {
+    let timer = 0
+    const tick = () => {
+      const d = new Date()
+      setNow(d)
+      timer = window.setTimeout(tick, 60_000 - (d.getTime() % 60_000) + 50)
+    }
+    timer = window.setTimeout(tick, 60_000 - (Date.now() % 60_000) + 50)
+    return () => window.clearTimeout(timer)
+  }, [])
+  return now
+}
+
+const timeFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
+const dateFormat = new Intl.DateTimeFormat(undefined, {
+  weekday: 'long',
+  day: 'numeric',
+  month: 'long',
+})
+
+/** Shown instead of the player when the selected device has nothing loaded */
+const RemoteIdle = memo(function RemoteIdle({
+  selected,
+  elsewhere,
+  onPick,
+  leaving = false,
+}: {
+  selected: PresenceDevice | null
+  elsewhere: PresenceDevice[]
+  onPick: (deviceId: string) => void
+  /** Fading out over the incoming player */
+  leaving?: boolean
+}) {
+  const now = useMinuteClock()
+  const parts = timeFormat.formatToParts(now)
+  const clock = parts
+    .filter((p) => p.type !== 'dayPeriod')
+    .map((p) => p.value)
+    .join('')
+    .trim()
+  const dayPeriod = parts.find((p) => p.type === 'dayPeriod')?.value
+
+  const headline = selected ? `Nothing playing on ${selected.name}` : 'No players online'
+  const hint = selected
+    ? 'Start something from Cirrus on any device and it’ll show up here.'
+    : 'Open Cirrus on your phone.'
+
+  return (
+    <section
+      className={`remote-idle ${leaving ? 'remote-idle--leaving' : ''}`}
+      aria-label="Nothing playing"
+      aria-hidden={leaving || undefined}
+    >
+      <div className="remote-idle-glow" aria-hidden>
+        <span />
+        <span />
+        <span />
+      </div>
+      <div className="remote-idle-clock">
+        <time dateTime={now.toISOString()}>
+          {clock}
+          {dayPeriod && <small>{dayPeriod}</small>}
+        </time>
+        <span>{dateFormat.format(now)}</span>
+      </div>
+      <div className="remote-idle-copy">
+        <h1>{headline}</h1>
+        <p>{hint}</p>
+      </div>
+      {elsewhere.length > 0 && (
+        <div className="remote-idle-elsewhere" data-idle-keep>
+          <h2>On your other devices</h2>
+          {elsewhere.map((d) => {
+            const s = d.state!.song!
+            return (
+              <button key={d.deviceId} type="button" onClick={() => onPick(d.deviceId)}>
+                <CoverArt
+                  song={presenceSongToSong(s)}
+                  id={s.coverArt || s.albumId}
+                  size={120}
+                  className="remote-idle-elsewhere-cover"
+                  alt=""
+                />
+                <span>
+                  <strong>{s.title}</strong>
+                  <small>
+                    {s.artist} · on {d.name}
+                  </small>
+                </span>
+                {d.state?.isPlaying ? (
+                  <span className="remote-desk-live" aria-label="Playing" />
+                ) : (
+                  <IconPause size={16} aria-label="Paused" />
+                )}
+              </button>
+            )
+          })}
+        </div>
+      )}
+    </section>
+  )
+})
+
 /** Corrections smaller than this ease in; larger ones (seek, stall) jump */
 const SNAP_THRESHOLD_S = 0.3
 const SLEW_TAU_MS = 800
@@ -350,6 +480,8 @@ function formatOffset(s: number): string {
   return s > 0 ? `+${s.toFixed(1)}s` : `${s.toFixed(1)}s`
 }
 const LYRICS_HIDDEN_KEY = 'cirrus.remote.lyricsHidden'
+const LYRICS_RETRY_DELAYS_MS = [2_000, 6_000]
+const TRANSLATE_RETRY_DELAYS_MS = [5_000, 20_000]
 
 export function RemoteNowPlaying() {
   const server = useConfigStore((s) => s.server)
@@ -422,6 +554,11 @@ export function RemoteNowPlaying() {
   const [lyricsLoading, setLyricsLoading] = useState(false)
   const [lyricsError, setLyricsError] = useState<string | null>(null)
   const [translating, setTranslating] = useState(false)
+  const [deviceLyrics, setDeviceLyrics] = useState<PresenceLyrics | null>(null)
+  const deviceLyricsRef = useRef<PresenceLyrics | null>(null)
+  deviceLyricsRef.current = deviceLyrics
+  /** Bumped when the lyric set is replaced wholesale, so translation re-checks it */
+  const [lyricsRev, setLyricsRev] = useState(0)
   const stateRef = useRef<PresencePlaybackState | null>(null)
   /** Gap between the previous display position and a new snapshot, decaying to 0 */
   const slewRef = useRef({ residual: 0, at: 0 })
@@ -520,21 +657,41 @@ export function RemoteNowPlaying() {
     return () => window.clearInterval(id)
   }, [refreshDevices, direct])
 
+  // Device whose first stream state has arrived — until then the idle screen
+  // would flash before a playing device's song shows up
+  const [streamFor, setStreamFor] = useState<string | null>(null)
+
   useEffect(() => {
     applyState(null)
+    setDeviceLyrics(null)
     if (!deviceId || direct) return
+    const ready = () => setStreamFor(deviceId)
+    const fallback = window.setTimeout(ready, STREAM_READY_FALLBACK_MS)
     const stop = openPresenceSse('stream', deviceId, {
-      onState: applyState,
+      onState: (s) => {
+        ready()
+        applyState(s)
+      },
+      onLyrics: setDeviceLyrics,
       onError: () => {
         void refreshDevices()
       },
     })
-    return stop
+    return () => {
+      window.clearTimeout(fallback)
+      stop()
+    }
   }, [deviceId, refreshDevices, direct, applyState])
 
-  const song: Song | null = state?.song
-    ? presenceSongToSong(state.song)
+  const liveSong: Song | null = state?.song
+    ? (() => {
+        const s = presenceSongToSong(state.song)
+        return s.duration || !state.duration ? s : { ...s, duration: state.duration }
+      })()
     : null
+  const { value: song, leaving } = useLinger(liveSong, PLAYER_EXIT_MS)
+  const songRef = useRef(song)
+  songRef.current = song
 
   // Lyrics fetch (same cascade as NowPlaying)
   useEffect(() => {
@@ -545,16 +702,46 @@ export function RemoteNowPlaying() {
       setLyricsLoading(false)
       return
     }
+    const songId = song.id
+    const mirroredAtStart = deviceLyricsRef.current
+    if (mirroredAtStart?.songId === songId && mirroredAtStart.lines.length) return
     let cancelled = false
     const ac = new AbortController()
-    const songId = song.id
+    let attempt = 0
+    let retryTimer = 0
+
+    const lookup = (force = false) => {
+      const s = songRef.current
+      if (cancelled || !s || s.id !== songId) return
+      void fetchLyricsBackground({
+        server,
+        song: s,
+        fetchExternal: enrichmentEnabled
+          ? (sg, sources) => ensureLyrics(sg, sources)
+          : undefined,
+        // Later attempts get longer: the server's own LRCLIB lookup is cold right
+        // at track change, while the playing device is querying it too
+        timeoutMs: 10_000 + attempt * 5_000,
+        force,
+        signal: ac.signal,
+      }).then(apply)
+    }
 
     const apply = (result: {
       lines: LyricLine[]
       synced: boolean
       unavailable: boolean
+      timedOut?: boolean
     }) => {
       if (cancelled) return
+      // The playing device's own lyrics already won — don't replace them
+      const mirrored = deviceLyricsRef.current
+      if (mirrored?.songId === songId && mirrored.lines.length) return
+      if (!result.lines.length && result.timedOut && attempt < LYRICS_RETRY_DELAYS_MS.length) {
+        retryTimer = window.setTimeout(() => lookup(true), LYRICS_RETRY_DELAYS_MS[attempt])
+        attempt += 1
+        return
+      }
       if (result.lines.length) {
         const next = result.synced
           ? attachWordTimings(result.lines)
@@ -585,21 +772,36 @@ export function RemoteNowPlaying() {
     setLines([])
     setSynced(false)
 
-    void fetchLyricsBackground({
-      server,
-      song,
-      fetchExternal: enrichmentEnabled
-        ? (sg, sources) => ensureLyrics(sg, sources)
-        : undefined,
-      timeoutMs: 10_000,
-      signal: ac.signal,
-    }).then(apply)
+    lookup()
 
     return () => {
       cancelled = true
       ac.abort()
+      window.clearTimeout(retryTimer)
     }
   }, [song?.id, server, enrichmentEnabled, ensureLyrics])
+
+  // Prefer the playing device's lyrics: same timings, and its translations
+  useEffect(() => {
+    const songId = song?.id
+    if (!songId || deviceLyrics?.songId !== songId || !deviceLyrics.lines.length) return
+    const incoming = deviceLyrics.synced
+      ? attachWordTimings(deviceLyrics.lines)
+      : deviceLyrics.lines
+    setLines((prev) =>
+      incoming.map((line, i) => {
+        if (line.translation?.trim()) return line
+        const old = prev[i]
+        return old?.translation && old.text === line.text
+          ? { ...line, translation: old.translation }
+          : line
+      }),
+    )
+    setSynced(deviceLyrics.synced)
+    setLyricsError(null)
+    setLyricsLoading(false)
+    setLyricsRev((r) => r + 1)
+  }, [deviceLyrics, song?.id])
 
   const cmd = useCallback(
     async (
@@ -713,37 +915,100 @@ export function RemoteNowPlaying() {
     return () => window.removeEventListener('keydown', onKey)
   }, [wide, cmd, seekTo, displayTime, toggleDevices, toggleLyricsPanel])
 
-  const toggleTranslate = useCallback(async () => {
-    if (!song || !lines.length) return
-    if (lyricsShowTranslation) {
-      setLyricsShowTranslation(false)
-      return
-    }
-    setLyricsShowTranslation(true)
-    const needs = lines.some((l) => !l.translation && l.text.trim())
-    if (!needs) return
-    setTranslating(true)
-    try {
-      const result = await translateLyricTexts(
-        song.id,
-        lines.map((l) => l.text),
-        preferredLyricsLang(),
-      )
-      if (result.provider === 'passthrough') return
-      setLines((prev) => {
-        const next = applyTranslations(prev, result.translations)
-        updateCachedLyricsLines(song.id, next)
-        return next
-      })
-    } catch {
-      /* ignore */
-    } finally {
-      setTranslating(false)
-    }
-  }, [song, lines, lyricsShowTranslation, setLyricsShowTranslation])
+  const songId = song?.id ?? null
+  const linesRef = useRef(lines)
+  linesRef.current = lines
+  const translateGenRef = useRef(0)
+  const translateRetryRef = useRef(0)
+
+  const runTranslate = useCallback(
+    async (opts?: { force?: boolean }) => {
+      const current = linesRef.current
+      if (!songId || !current.length) return
+      const gen = ++translateGenRef.current
+      setTranslating(true)
+      try {
+        let result = await translateLyricTexts(
+          songId,
+          current.map((l) => l.text),
+          preferredLyricsLang(),
+          opts,
+        )
+        if (
+          result.provider === 'passthrough' &&
+          result.targetLang !== 'en' &&
+          gen === translateGenRef.current
+        ) {
+          result = await translateLyricTexts(
+            songId,
+            current.map((l) => l.text),
+            'en',
+            { force: true },
+          )
+        }
+        if (gen !== translateGenRef.current) return
+        if (result.provider === 'passthrough') return
+        if (!result.translations.some((t) => t.trim())) {
+          const delay = TRANSLATE_RETRY_DELAYS_MS[translateRetryRef.current]
+          if (delay != null) {
+            translateRetryRef.current += 1
+            window.setTimeout(() => {
+              if (gen === translateGenRef.current) void runTranslate()
+            }, delay)
+          }
+          return
+        }
+        setLines((prev) => {
+          // Lyrics were swapped (e.g. for the device's copy) while translating
+          if (
+            prev.length !== current.length ||
+            prev.some((l, i) => l.text !== current[i]!.text)
+          ) {
+            return prev
+          }
+          const next = applyTranslations(prev, result.translations, {
+            overwrite: opts?.force,
+          })
+          updateCachedLyricsLines(songId, next)
+          return next
+        })
+      } catch {
+        /* ignore */
+      } finally {
+        if (gen === translateGenRef.current) setTranslating(false)
+      }
+    },
+    [songId],
+  )
+
+  useEffect(() => {
+    translateGenRef.current++
+    translateRetryRef.current = 0
+    setTranslating(false)
+  }, [songId])
+
+  useEffect(() => {
+    if (!lyricsShowTranslation) return
+    if (lyricsLoading || !lines.length) return
+    const needsWork = lines.some(
+      (l) => Boolean(l.text.trim()) && !l.translation?.trim(),
+    )
+    if (!needsWork) return
+    void runTranslate()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [songId, lyricsShowTranslation, lyricsLoading, lines.length, synced, lyricsRev, runTranslate])
+
+  const toggleTranslate = useCallback(() => {
+    const next = !lyricsShowTranslation
+    setLyricsShowTranslation(next)
+    if (next) void runTranslate({ force: true })
+  }, [lyricsShowTranslation, setLyricsShowTranslation, runTranslate])
 
   const selected = devices.find((d) => d.deviceId === deviceId) ?? null
   const isPlaying = Boolean(state?.isPlaying)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const idle = useIdleChrome(rootRef, song ? isPlaying : devices.length > 0)
+  const elsewhere = devices.filter((d) => d.deviceId !== deviceId && d.state?.song)
   const duration =
     state?.duration && state.duration > 0
       ? state.duration
@@ -926,25 +1191,34 @@ export function RemoteNowPlaying() {
     </div>
   )
 
-  const status = (loadingDevices || error || devices.length === 0) && (
+  const status = error && (
     <div className="remote-np-status" role="status">
-      {loadingDevices && <p>Looking for devices…</p>}
-      {!loadingDevices && devices.length === 0 && !error && (
-        <p>
-          No players online. Open Cirrus on your phone and play something — this
-          page will pick it up live.
-        </p>
-      )}
-      {error && <p className="remote-np-status-error">{error}</p>}
+      <p className="remote-np-status-error">{error}</p>
     </div>
+  )
+
+  const pending = loadingDevices || (Boolean(deviceId) && streamFor !== deviceId)
+  const idleScreen =
+    !song &&
+    (pending ? (
+      <div className="remote-idle" aria-hidden />
+    ) : (
+      <RemoteIdle selected={selected} elsewhere={elsewhere} onPick={setDeviceId} />
+    ))
+  const { leaving: idleLeaving } = useLinger(song || pending ? null : true, PLAYER_EXIT_MS)
+  const idleExit = idleLeaving && song && (
+    <RemoteIdle selected={selected} elsewhere={elsewhere} onPick={setDeviceId} leaving />
   )
 
   if (wide) {
     const upNext = state?.queuePreview ?? []
     return (
       <div
+        ref={rootRef}
         className={`remote-desk ${devicesHidden ? 'remote-desk--no-devices' : ''} ${
           lyricsHidden ? 'remote-desk--no-lyrics' : ''
+        } ${song ? '' : 'remote-desk--empty'} ${leaving ? 'is-leaving' : ''} ${
+          idle ? 'is-idle' : ''
         }`}
         role="main"
         aria-label="Remote now playing"
@@ -965,6 +1239,7 @@ export function RemoteNowPlaying() {
           <button
             type="button"
             className="remote-desk-reveal"
+            data-idle-keep
             onClick={toggleDevices}
             title="Show devices (F)"
             aria-label="Show devices"
@@ -972,7 +1247,7 @@ export function RemoteNowPlaying() {
             <IconSidebar size={18} />
           </button>
         ) : (
-          <aside className="remote-desk-devices">
+          <aside className="remote-desk-devices" data-idle-keep>
             <div className="remote-desk-devices-top">
               <a href="/" className="remote-desk-back">
                 <IconChevronLeft size={18} /> Library
@@ -1023,6 +1298,8 @@ export function RemoteNowPlaying() {
           </aside>
         )}
 
+        {idleScreen || (
+        <>
         <main className="remote-desk-player">
           <div className="remote-desk-cover">
             {song ? (
@@ -1052,7 +1329,7 @@ export function RemoteNowPlaying() {
             {albumLine && <p className="remote-desk-album">{albumLine}</p>}
             {stars}
           </div>
-          <div className="remote-desk-dock">
+          <div className="remote-desk-dock" data-idle-keep>
             <RemoteProgress duration={duration} onSeek={seekTo} />
             {transport}
             {volumeRow}
@@ -1085,6 +1362,7 @@ export function RemoteNowPlaying() {
           <button
             type="button"
             className="remote-desk-reveal remote-desk-reveal--lyrics"
+            data-idle-keep
             onClick={toggleLyricsPanel}
             title="Show lyrics (L)"
             aria-label="Show lyrics"
@@ -1093,7 +1371,7 @@ export function RemoteNowPlaying() {
           </button>
         ) : (
           <section className="remote-desk-lyrics" aria-label="Lyrics">
-            <header>
+            <header data-idle-keep>
               <h2 className="remote-desk-heading">Lyrics</h2>
               <div className="remote-desk-lyrics-actions">
                 {lyricsTools}
@@ -1111,6 +1389,9 @@ export function RemoteNowPlaying() {
             <div className="remote-desk-lyrics-body">{lyricsBody}</div>
           </section>
         )}
+        </>
+        )}
+        {idleExit}
 
         {status}
       </div>
@@ -1119,8 +1400,11 @@ export function RemoteNowPlaying() {
 
   return (
     <div
+      ref={rootRef}
       className={`now-playing now-playing--open now-playing--settled remote-np ${
-        lyricsFocus ? 'now-playing--lyrics-focus' : ''
+        lyricsFocus && song ? 'now-playing--lyrics-focus' : ''
+      } ${song ? '' : 'remote-np--empty'} ${leaving ? 'is-leaving' : ''} ${
+        idle ? 'is-idle' : ''
       }`}
       role="main"
       aria-label="Remote now playing"
@@ -1130,7 +1414,7 @@ export function RemoteNowPlaying() {
       </div>
 
       <div className="now-playing-panel np-stage">
-        <header className="np-stage-top remote-np-top">
+        <header className="np-stage-top remote-np-top" data-idle-keep>
           <a href="/" className="now-playing-close" title="Back to library">
             <IconChevronLeft size={20} />
           </a>
@@ -1170,6 +1454,7 @@ export function RemoteNowPlaying() {
           </button>
         </header>
 
+        {idleScreen || (
         <div className="now-playing-body now-playing-body--room">
           <div
             className={`now-playing-art-col np-stage-art ${
@@ -1232,7 +1517,7 @@ export function RemoteNowPlaying() {
               </div>
             )}
 
-            <footer className="np-stage-dock">
+            <footer className="np-stage-dock" data-idle-keep>
               <RemoteProgress
                 duration={duration}
                 onSeek={seekTo}
@@ -1244,6 +1529,8 @@ export function RemoteNowPlaying() {
             </footer>
           </div>
         </div>
+        )}
+        {idleExit}
 
         {status}
       </div>

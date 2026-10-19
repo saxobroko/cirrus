@@ -17,6 +17,9 @@ LRCLIB_URL="${CIRRUS_LRCLIB_URL:-https://lrclib.saxobroko.com}"
 PUBLIC_HOST="${CIRRUS_PUBLIC_HOST:-cirrus.saxobroko.com}"
 # DLNA receivers to probe directly — SSDP multicast can't leave the bridged container
 RENDERERS="${CIRRUS_RENDERERS:-192.168.2.30}"
+MUSICDASH_URL="${CIRRUS_MUSICDASH_URL:-http://$NAS_HOST:30590}"
+LRCSMITH_IMAGE="${LRCSMITH_IMAGE:-lrcsmith:xpu}"
+LRCSMITH_ROOT="/mnt/SSDs/Castiel/Apps/lrcsmith"
 
 info() { echo "[INFO] $*"; }
 err() { echo "[ERROR] $*" >&2; }
@@ -68,7 +71,7 @@ fi
 
 info "Writing .env on NAS..."
 SECRET_FOR_ENV="${CIRRUS_SECRET:-}"
-ssh_cmd "APP_ROOT='$NAS_APP_ROOT' LRCLIB_URL='$LRCLIB_URL' CIRRUS_PORT='$CIRRUS_PORT' SECRET_FOR_ENV='$SECRET_FOR_ENV' RENDERERS='$RENDERERS' LAN_URL='http://$NAS_HOST:$CIRRUS_PORT' python3 -" <<'PY'
+ssh_cmd "APP_ROOT='$NAS_APP_ROOT' LRCLIB_URL='$LRCLIB_URL' CIRRUS_PORT='$CIRRUS_PORT' SECRET_FOR_ENV='$SECRET_FOR_ENV' RENDERERS='$RENDERERS' LAN_URL='http://$NAS_HOST:$CIRRUS_PORT' MUSICDASH_URL='$MUSICDASH_URL' python3 -" <<'PY'
 import os, secrets
 from pathlib import Path
 
@@ -91,6 +94,7 @@ lines = [
     f"PORT={os.environ['CIRRUS_PORT']}",
     f"CIRRUS_RENDERERS={os.environ['RENDERERS']}",
     f"CIRRUS_LAN_URL={os.environ['LAN_URL']}",
+    f"CIRRUS_MUSICDASH_URL={os.environ['MUSICDASH_URL']}",
     "TZ=Australia/Melbourne",
 ]
 env_path.write_text("\n".join(lines) + "\n")
@@ -130,7 +134,8 @@ compose = {
             "ports": [f"{port}:{port}"],
             "volumes": [
                 f"{app_root / 'data'}:/app/data",
-                f"{music_host}:/music:ro",
+                # Writable: Library tools (beets) tags and moves files here
+                f"{music_host}:/music",
             ],
             "environment": {
                 "PORT": port,
@@ -141,6 +146,9 @@ compose = {
                 "CIRRUS_LRCLIB_URL": env.get("CIRRUS_LRCLIB_URL", "https://lrclib.saxobroko.com"),
                 "CIRRUS_RENDERERS": env.get("CIRRUS_RENDERERS", ""),
                 "CIRRUS_LAN_URL": env.get("CIRRUS_LAN_URL", f"http://{nas_host}:{port}"),
+                "CIRRUS_MUSICDASH_URL": env.get("CIRRUS_MUSICDASH_URL", ""),
+                # Drained by the lrcsmith-worker container (see below)
+                "CIRRUS_LRCSMITH_QUEUE_DIR": "/app/data/lrcsmith",
                 "TZ": env.get("TZ", "Australia/Melbourne"),
                 "NODE_ENV": "production",
             },
@@ -219,6 +227,25 @@ for i in $(seq 1 40); do
   fi
   sleep 2
 done
+
+info "Starting lrcsmith worker (generates lyrics for queued tracks)..."
+if ssh_cmd "sudo docker image inspect '$LRCSMITH_IMAGE' >/dev/null 2>&1"; then
+  ssh_cmd "mkdir -p '$NAS_DATA_DIR/lrcsmith' '$LRCSMITH_ROOT' && chmod 777 '$NAS_DATA_DIR/lrcsmith' && cat > '$LRCSMITH_ROOT/worker.sh' && chmod 755 '$LRCSMITH_ROOT/worker.sh'" \
+    < "$SCRIPT_DIR/lrcsmith-worker.sh"
+  ssh_cmd "sudo docker rm -f lrcsmith-worker >/dev/null 2>&1; sudo docker run -d --name lrcsmith-worker \
+    --restart unless-stopped --user 3000:0 --network host --cpus 8 \
+    --device /dev/dri/renderD129 --device /dev/dri/card1 --group-add 107 \
+    -v '$NAS_MUSIC:/music' \
+    -v '$LRCSMITH_ROOT/cache:/cache' \
+    -v '$NAS_DATA_DIR/lrcsmith:/queue' \
+    -v '$LRCSMITH_ROOT/worker.sh:/worker.sh:ro' \
+    --entrypoint sh '$LRCSMITH_IMAGE' /worker.sh \
+    --asr-fallback --demucs-device xpu \
+    --asr-backend openvino --asr-device GPU --align-device xpu \
+    --lrclib-url $LRCLIB_URL/api --lrclib-url https://lrclib.net/api"
+else
+  info "  $LRCSMITH_IMAGE not built on the NAS; skipping (lyrics requests will queue up)"
+fi
 
 info "Recent logs:"
 ssh_cmd "sudo docker logs cirrus --tail 40" || true

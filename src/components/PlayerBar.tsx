@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type SyntheticEvent,
 } from 'react'
 import { useConfigStore } from '../stores/config'
 import {
@@ -14,16 +15,30 @@ import {
 } from '../stores/player'
 import { useEnrichmentStore } from '../stores/enrichment'
 import {
+  forgetTranscode,
+  noteTranscodeStarted,
   prefetchStream,
   preloadTrackAudio,
   streamUrl,
+  transcodeLikelyCached,
   coverArtUrl,
   musicDirectHeaders,
 } from '../api/subsonic'
+import { logPlayback } from '../lib/playback-log'
 import { recheckLanRoutes } from '../lib/lan-route'
-import { cachedCoverSrc } from '../lib/cover-cache'
+import { cachedCoverSrc, ensureCoverCached } from '../lib/cover-cache'
 import { isOffline, useNetworkStore } from '../lib/network'
-import { isDownloaded, localTrackSrc, markLocalTrackBroken } from '../stores/downloads'
+import {
+  downloadsReady,
+  isDownloaded,
+  localTrackSrc,
+  markLocalTrackBroken,
+  isLocalTrackBroken,
+  mustPlayLocal,
+  PLAYBACK_CACHE_AHEAD,
+  useDownloadsStore,
+  whenDownloadsReady,
+} from '../stores/downloads'
 import { useToastStore } from '../stores/toast'
 import { CoverArt } from './CoverArt'
 import { ExplicitBadge } from './ExplicitBadge'
@@ -51,6 +66,7 @@ import {
   bufferedAhead,
   waitForPlaybackReady,
 } from '../lib/audio-buffer'
+import { clearStandby, handoffToUrl } from '../lib/audio-handoff'
 import { useLikedStore } from '../stores/liked'
 import { applyAccent, usePrefsStore } from '../stores/prefs'
 import {
@@ -58,6 +74,7 @@ import {
   markRawFailed,
   playbackQuality,
   resolveStreamOpts,
+  setHeardPlayback,
 } from '../lib/stream-playback'
 import type { Song } from '../api/types'
 import {
@@ -175,13 +192,79 @@ function inRanges(ranges: TimeRanges, t: number): boolean {
   return false
 }
 
+/** Advance to the next playable downloaded track, or stop if none remain. */
+function skipUnavailableTrack(
+  st: ReturnType<typeof usePlayerStore.getState>,
+  reason: 'offline' | 'local-failed' = 'offline',
+) {
+  const q = st.queue
+  let target = -1
+  for (let k = 1; k < q.length; k++) {
+    const idx = (st.queueIndex + k) % q.length
+    if (isDownloaded(q[idx].id) && localTrackSrc(q[idx].id)) {
+      target = idx
+      break
+    }
+  }
+  if (target >= 0 && target !== st.queueIndex) {
+    usePlayerStore.setState({
+      queueIndex: target,
+      currentTime: 0,
+      duration: q[target].duration ?? 0,
+      scrobbled: false,
+    })
+    useToastStore
+      .getState()
+      .show(
+        reason === 'local-failed'
+          ? 'Skipped a downloaded file that wouldn’t play'
+          : "Offline — skipped songs that aren't downloaded",
+      )
+  } else {
+    usePlayerStore.getState().setPlaying(false)
+    useToastStore
+      .getState()
+      .show(
+        reason === 'local-failed'
+          ? "Downloaded file wouldn’t play"
+          : "You're offline and this song isn't downloaded",
+      )
+  }
+}
+
 /**
- * Single <audio> element; src only changes when songId changes.
+ * Dual <audio> slots: one plays, the other arms seamless mid-song URL upgrades
+ * (live→cached, stream→download). `audioRef` always points at the active slot.
  * Mid-stream disconnects resume instead of skipping/restarting.
  */
 export function PlayerBar() {
   const server = useConfigStore((s) => s.server)
-  const audioRef = useRef<HTMLAudioElement>(null)
+  const slotARef = useRef<HTMLAudioElement>(null)
+  const slotBRef = useRef<HTMLAudioElement>(null)
+  /** Which DOM slot is currently the playing element */
+  const activeSlotRef = useRef<'a' | 'b'>('a')
+  /** Always the playing element — updated on mount and after handoff swaps */
+  const audioRef = useRef<HTMLAudioElement | null>(null)
+  const syncActiveAudio = () => {
+    audioRef.current =
+      activeSlotRef.current === 'a' ? slotARef.current : slotBRef.current
+  }
+  const standbyAudio = () =>
+    activeSlotRef.current === 'a' ? slotBRef.current : slotARef.current
+  const swapActiveSlot = () => {
+    activeSlotRef.current = activeSlotRef.current === 'a' ? 'b' : 'a'
+    syncActiveAudio()
+  }
+  /** Abort in-flight seamless handoff (seek / skip / pause / new track) */
+  const handoffAbortRef = useRef<AbortController | null>(null)
+  /** URL we've already armed (or completed) a handoff for this track */
+  const handoffArmedUrlRef = useRef<string | null>(null)
+  const abortHandoff = () => {
+    handoffAbortRef.current?.abort()
+    handoffAbortRef.current = null
+    handoffArmedUrlRef.current = null
+    clearStandby(standbyAudio())
+  }
   const loadedSongIdRef = useRef<string | null>(null)
   const streamUrlRef = useRef<string | null>(null)
   const playGenerationRef = useRef(0)
@@ -193,6 +276,18 @@ export function PlayerBar() {
   const recoverCountRef = useRef(0)
   /** When true, ignore the next audio 'pause' event (intentional stop / track change) */
   const intentionalPauseRef = useRef(false)
+  /**
+   * Suppress `ended` while we tear down / replace src. Clearing src or calling
+   * load() on the active element fires `ended` in WKWebView — that was skipping
+   * the queue mid-song (handoffs and recovers).
+   */
+  const ignoreEndedRef = useRef(false)
+  const suppressEnded = (ms = 500) => {
+    ignoreEndedRef.current = true
+    window.setTimeout(() => {
+      ignoreEndedRef.current = false
+    }, ms)
+  }
   /** Last known good position — restored if iOS resets currentTime on lock-screen play */
   const savedPosRef = useRef(0)
   /** Song id we last sent a now-playing report for, and when */
@@ -202,6 +297,8 @@ export function PlayerBar() {
   const lastRecoverPosRef = useRef(-1)
   /** Stall detector: last observed playhead + when it last moved */
   const stallRef = useRef({ time: -1, since: 0 })
+  /** Element went into 'waiting' (buffer ran dry) — logged once it plays again */
+  const waitingRef = useRef<{ songId: string | null; at: number; since: number } | null>(null)
   /** Latest recoverStream for the []-dep watchdog effect */
   const recoverStreamRef = useRef<(reason: string) => void>(() => {})
   /** Previous isPlaying, to detect a paused → playing edge */
@@ -213,6 +310,10 @@ export function PlayerBar() {
   const loadTokenRef = useRef(0)
   /** Seek target held while dragging when it needs a stream restart */
   const pendingLocalSeekRef = useRef<number | null>(null)
+  /** Latest startStreamAt for interval effects */
+  const startStreamAtRef = useRef<
+    (audio: HTMLAudioElement, t: number) => 'local' | 'cached' | 'live' | null
+  >(() => null)
   /** Latest seekMedia for the []-dep effects */
   const seekMediaRef = useRef<(audio: HTMLAudioElement, t: number, fast?: boolean) => void>(
     () => {},
@@ -268,6 +369,11 @@ export function PlayerBar() {
 
   const song = queue[queueIndex] ?? null
   const songId = song?.id ?? null
+  /** Re-run load once the offline catalogue is ready so downloads win over streams */
+  const downloadsInitialized = useDownloadsStore((s) => s.initialized)
+  const currentDownloaded = useDownloadsStore((s) =>
+    songId ? Boolean(s.tracks[songId]) : false,
+  )
   const queueSource = usePlayerStore((s) => s.queueSource)
   const replayGainMode = usePrefsStore((s) => s.replayGainMode)
   const replayGainPreamp = usePrefsStore((s) => s.replayGainPreamp)
@@ -351,37 +457,155 @@ export function PlayerBar() {
   // Warm the NEXT track once the current one is healthy — but only lightly
   // (metadata + small range, never a full second download that steals bandwidth).
   const warmedNextRef = useRef<string | null>(null)
+  /** Next track whose server-side transcode we've already kicked off */
+  const transcodeWarmedRef = useRef<string | null>(null)
+  /**
+   * Track that started on a live (still-transcoding) stream. Once the server
+   * has cached it, we seamless-handoff onto the rangeable URL via standby
+   * <audio> — never reload the playing element (that is the audible pause).
+   */
+  const startedLiveRef = useRef<string | null>(null)
+  const trySeamlessHandoffRef = useRef<(url: string, reason: string) => Promise<boolean>>(
+    async () => false,
+  )
+  const streamOptsRef = useRef(streamOpts)
+  streamOptsRef.current = streamOpts
+
+  /**
+   * Arm live→cached handoff when the server is likely done. Called from
+   * `timeupdate` (fires while audio plays with the phone locked) — setInterval
+   * is throttled to near-zero in the background on iOS, which is why handoff
+   * never ran overnight and skipping came back.
+   */
+  const maybeArmLiveHandoff = useCallback((audio: HTMLAudioElement) => {
+    const liveId = startedLiveRef.current
+    if (!liveId || liveId !== loadedSongIdRef.current) return
+    // Downloaded (or handed-off to download) — never arm a network cache URL
+    if (localTrackSrc(liveId) || mustPlayLocal(liveId)) {
+      startedLiveRef.current = null
+      return
+    }
+    if (audio.paused || draggingRef.current) return
+    const remaining = mediaDuration(audio) - mediaTime(audio)
+    if (remaining <= 15) return
+    const opts = streamOptsRef.current(liveId)
+    if (!transcodeLikelyCached(liveId, opts)) return
+    const cfg = useConfigStore.getState().server
+    if (!cfg) return
+    const cachedUrl = streamUrl(cfg, liveId, opts)
+    if (!cachedUrl || handoffArmedUrlRef.current === cachedUrl) return
+    if (streamUrlRef.current === cachedUrl) return
+    void trySeamlessHandoffRef.current(cachedUrl, 'live-to-cache')
+  }, [])
+
+  /** Next song id loaded onto the standby slot for gapless advance */
+  const gaplessNextIdRef = useRef<string | null>(null)
+
+  /** Light next-track warm — also from timeupdate so it works while locked */
+  const maybeWarmUpcoming = useCallback((audio: HTMLAudioElement) => {
+    const cfg = useConfigStore.getState().server
+    if (!cfg || isOffline()) return
+    const st = usePlayerStore.getState()
+    if (!st.isPlaying) return
+    const ahead = bufferedAhead(audio)
+    const t = mediaTime(audio)
+    const upcoming = st.queue[st.queueIndex + 1]
+    if (
+      upcoming &&
+      transcodeWarmedRef.current !== upcoming.id &&
+      t >= 5 &&
+      ahead >= 3 &&
+      !isDownloaded(upcoming.id)
+    ) {
+      const opts = streamOptsRef.current(upcoming.id)
+      transcodeWarmedRef.current = upcoming.id
+      if (opts.maxBitRate) prefetchStream(cfg, upcoming.id, opts)
+    }
+    const remaining = mediaDuration(audio) - t
+    const healthy = (ahead >= 12 && remaining <= 60) || remaining <= 35
+    if (!healthy) return
+    const nextSong = st.queue[st.queueIndex + 1]
+    if (!nextSong || warmedNextRef.current === nextSong.id) return
+    if (isDownloaded(nextSong.id)) return
+    warmedNextRef.current = nextSong.id
+    const opts = streamOptsRef.current(nextSong.id)
+    prefetchStream(cfg, nextSong.id, opts)
+    preloadTrackAudio(cfg, nextSong.id, opts)
+  }, [])
+
+  /**
+   * Near the end of a track, stage the next downloaded file on the standby
+   * <audio> so handleEnded can cut over without a cold load gap.
+   */
+  const maybeArmGaplessNext = useCallback((audio: HTMLAudioElement) => {
+    if (casting || draggingRef.current) return
+    const remaining = mediaDuration(audio) - mediaTime(audio)
+    if (remaining > 18 || remaining < 0.4) return
+    const st = usePlayerStore.getState()
+    if (!st.isPlaying) return
+    const next = st.queue[st.queueIndex + 1]
+    if (!next) return
+    const local = localTrackSrc(next.id)
+    if (!local) return
+    if (gaplessNextIdRef.current === next.id) return
+    const standby = standbyAudio()
+    if (!standby || standby === audio) return
+    gaplessNextIdRef.current = next.id
+    try {
+      standby.muted = true
+      standby.preload = 'auto'
+      if (standby.src !== local) {
+        standby.src = local
+        standby.load()
+      }
+      standby.currentTime = 0
+      logPlayback('gapless-arm', { songId: next.id, title: next.title, remaining: Math.round(remaining) })
+    } catch {
+      gaplessNextIdRef.current = null
+    }
+  }, [casting])
+
+  useEffect(() => {
+    syncActiveAudio()
+  }, [])
+
+  // Foreground-only backup for warm-up when timeupdate is sparse (paused UI)
   useEffect(() => {
     if (!server) return
     const iv = window.setInterval(() => {
       const audio = audioRef.current
-      if (!audio) return
-      const st = usePlayerStore.getState()
-      if (!st.isPlaying) return
-      const dur = mediaDuration(audio)
-      if (dur <= 0) return
-      const ahead = bufferedAhead(audio)
-      const remaining = dur - mediaTime(audio)
-      // Need a solid buffer on the current track first; prefer late warm-up
-      // so we don't compete mid-track on slow links
-      const healthy =
-        (ahead >= 12 && remaining <= 60) || remaining <= 35
-      if (!healthy) return
-      const nextSong = st.queue[st.queueIndex + 1]
-      if (!nextSong || warmedNextRef.current === nextSong.id) return
-      if (isDownloaded(nextSong.id) || isOffline()) return
-      warmedNextRef.current = nextSong.id
-      const opts = streamOpts(nextSong.id)
-      prefetchStream(server, nextSong.id, opts)
-      preloadTrackAudio(server, nextSong.id, opts)
+      if (!audio || audio.paused) return
+      if (!usePlayerStore.getState().isPlaying) return
+      maybeArmLiveHandoff(audio)
+      maybeWarmUpcoming(audio)
+      maybeArmGaplessNext(audio)
     }, 2500)
     return () => window.clearInterval(iv)
-  }, [server, streamOpts])
+  }, [server, maybeArmLiveHandoff, maybeWarmUpcoming, maybeArmGaplessNext])
 
   useEffect(() => {
     if (!server || !autoplay) return
     void refillAutoplay(server)
   }, [server, autoplay, queueIndex, queue.length, refillAutoplay])
+
+  // Keep the current track + next few on disk. MUST include the current song —
+  // evicting it mid-play deleted the file after ~10s of buffer and fired
+  // early-ended → recover → gap/skip (see playback logs: early-ended @ 10.1s
+  // on almost every download while locked at work).
+  const playbackCacheKey = queue
+    .slice(queueIndex, queueIndex + 1 + PLAYBACK_CACHE_AHEAD)
+    .map((s) => s.id)
+    .join(',')
+  useEffect(() => {
+    if (!server) return
+    const keep = queue.slice(queueIndex, queueIndex + 1 + PLAYBACK_CACHE_AHEAD)
+    const t = window.setTimeout(() => {
+      void useDownloadsStore.getState().syncPlaybackCache(server, keep)
+    }, 400)
+    return () => window.clearTimeout(t)
+    // keep is derived from playbackCacheKey; queue/queueIndex omitted on purpose
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [server, playbackCacheKey])
 
   /**
    * Pause without triggering the "unexpected pause" auto-resume. The 'pause'
@@ -396,6 +620,101 @@ export function PlayerBar() {
       intentionalPauseRef.current = false
     }, 300)
   }, [])
+
+  /** Seamless upgrade to `url` on the standby slot; swaps active on success. */
+  const trySeamlessHandoff = useCallback(
+    async (url: string, reason: string) => {
+      const primary = audioRef.current
+      const standby = standbyAudio()
+      if (!primary || !standby || casting || draggingRef.current) return false
+      if (!url || handoffArmedUrlRef.current === url) return false
+      if (streamUrlRef.current === url) return false
+      const songId = loadedSongIdRef.current
+      if (!songId) return false
+
+      handoffAbortRef.current?.abort()
+      const ac = new AbortController()
+      handoffAbortRef.current = ac
+      handoffArmedUrlRef.current = url
+
+      const { result, driftMs, at } = await handoffToUrl({
+        primary,
+        standby,
+        url,
+        trackTime: () => mediaTime(primary),
+        signal: ac.signal,
+        pausePrimary: pauseIntentionally,
+      })
+
+      if (handoffAbortRef.current === ac) handoffAbortRef.current = null
+
+      if (result !== 'swapped') {
+        // Allow a later retry of the same URL unless a newer handoff took over
+        if (handoffArmedUrlRef.current === url) handoffArmedUrlRef.current = null
+        if (result !== 'aborted') {
+          logPlayback('handoff-failed', {
+            songId,
+            reason,
+            result,
+            pos: at != null ? Math.round(at * 10) / 10 : undefined,
+          })
+          clearStandby(standby)
+          // Emergency: primary is already starving — hard reload is better than silence
+          const primaryNow = audioRef.current
+          if (
+            primaryNow &&
+            reason === 'live-to-cache' &&
+            (Boolean(waitingRef.current) || bufferedAhead(primaryNow) < 1.5)
+          ) {
+            startStreamAtRef.current(primaryNow, mediaTime(primaryNow))
+          }
+        }
+        return false
+      }
+
+      // Swap first so tearing down the outgoing element can't fire `ended` on
+      // the active slot (that was advancing the queue mid-song).
+      swapActiveSlot()
+      streamUrlRef.current = url
+      baseOffsetRef.current = 0
+      loadTokenRef.current += 1
+      stallRef.current = { time: -1, since: 0 }
+      if (startedLiveRef.current === songId) startedLiveRef.current = null
+      // Carry volume from the outgoing element (standby started muted at 1.0)
+      standby.volume = primary.volume
+      audioEngine.attach(standby)
+      if (reason === 'stream-to-download' && songId) {
+        const localQuality = useDownloadsStore.getState().tracks[songId]?.quality
+        setHeardPlayback({
+          songId,
+          kind: 'local',
+          localQuality,
+          opts:
+            localQuality === 'mp3-192'
+              ? { maxBitRate: 192, format: 'mp3' }
+              : localQuality === 'mp3-320'
+                ? { maxBitRate: 320, format: 'mp3' }
+                : { format: 'raw' },
+        })
+      } else if (reason === 'live-to-cache' && songId) {
+        const opts = streamOptsRef.current(songId)
+        setHeardPlayback({ songId, kind: 'stream', opts })
+      }
+      suppressEnded(400)
+      clearStandby(primary)
+      logPlayback('handoff', {
+        songId,
+        title: songRef.current?.title,
+        reason,
+        pos: at != null ? Math.round(at * 10) / 10 : undefined,
+        driftMs,
+      })
+      return true
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [casting, pauseIntentionally],
+  )
+  trySeamlessHandoffRef.current = trySeamlessHandoff
 
   const safePlay = useCallback(
     async (audio: HTMLAudioElement, generation: number) => {
@@ -421,7 +740,10 @@ export function PlayerBar() {
         if (name === 'AbortError') return false
         if (generation === playGenerationRef.current) {
           // Don't flip to paused on transient errors — let recover handle it
-          console.warn('[cirrus] play() failed', err)
+          logPlayback('play-failed', {
+            songId: loadedSongIdRef.current,
+            error: name || (err instanceof Error ? err.message : String(err)),
+          })
         }
         return false
       } finally {
@@ -452,7 +774,13 @@ export function PlayerBar() {
    * ignored `timeOffset` (pass-through file, or no transcode support) it sent
    * the whole track — fall back to a normal seek on it.
    */
-  const armStartPosition = (audio: HTMLAudioElement, t: number, onReady?: () => void) => {
+  const armStartPosition = (
+    audio: HTMLAudioElement,
+    t: number,
+    onReady?: () => void,
+    /** Full-track load that turned out to be a live (unseekable) transcode */
+    onUnseekable?: () => void,
+  ) => {
     const token = loadTokenRef.current
     const onMeta = () => {
       if (token !== loadTokenRef.current) return
@@ -463,6 +791,10 @@ export function PlayerBar() {
         syncDuration(audio)
       }
       const rel = t - baseOffsetRef.current
+      if (onUnseekable && rel > 1 && !(Number.isFinite(audio.duration) && audio.duration > rel)) {
+        onUnseekable()
+        return
+      }
       try {
         if (rel > 1) audio.currentTime = rel
       } catch {
@@ -473,14 +805,26 @@ export function PlayerBar() {
     audio.addEventListener('loadedmetadata', onMeta, { once: true })
   }
 
-  /** Reload the current track's stream so playback continues from track time `t` */
-  const startStreamAt = (audio: HTMLAudioElement, t: number) => {
+  /**
+   * Reload the current track's stream so playback continues from track time `t`.
+   * A transcode the server has finished caching is reloaded whole and seeked
+   * (byte-range resumable); otherwise a live transcode restarts at `t`.
+   */
+  const startStreamAt = (
+    audio: HTMLAudioElement,
+    t: number,
+    forceLive = false,
+  ): 'local' | 'cached' | 'live' | null => {
     const cfg = useConfigStore.getState().server
     const s = songRef.current
-    if (!cfg || !s || loadedSongIdRef.current !== s.id) return
+    if (!cfg || !s || loadedSongIdRef.current !== s.id) return null
     const local = localTrackSrc(s.id)
-    const offset = !local && t > 1 && seeksViaOffset(s) ? Math.floor(t) : 0
-    const fresh = local ?? streamUrl(cfg, s.id, { ...streamOpts(s.id), timeOffset: offset })
+    if (mustPlayLocal(s.id) && !local) return null
+    const opts = streamOpts(s.id)
+    const viaOffset = !local && t > 1 && seeksViaOffset(s)
+    const fromCache = viaOffset && !forceLive && transcodeLikelyCached(s.id, opts)
+    const offset = viaOffset && !fromCache ? Math.floor(t) : 0
+    const fresh = local ?? streamUrl(cfg, s.id, { ...opts, timeOffset: offset })
     // Re-use the same stable stream URL (do not regenerate auth mid-play)
     // unless the route, format or offset changed
     const prev = streamUrlRef.current
@@ -489,14 +833,44 @@ export function PlayerBar() {
     baseOffsetRef.current = offset
     loadTokenRef.current += 1
     stallRef.current = { time: -1, since: 0 }
+    const localQuality = local
+      ? useDownloadsStore.getState().tracks[s.id]?.quality
+      : undefined
+    setHeardPlayback({
+      songId: s.id,
+      kind: local ? 'local' : 'stream',
+      localQuality,
+      opts: local
+        ? localQuality === 'mp3-192'
+          ? { maxBitRate: 192, format: 'mp3' }
+          : localQuality === 'mp3-320'
+            ? { maxBitRate: 320, format: 'mp3' }
+            : { format: 'raw' }
+        : opts,
+    })
     const generation = playGenerationRef.current
     // Assigning src aborts any in-flight play() (releases the play lock)
+    suppressEnded()
     audio.src = src
     audio.load()
-    armStartPosition(audio, t, () => {
-      if (usePlayerStore.getState().isPlaying) void safePlay(audio, generation)
-    })
+    const songId = s.id
+    armStartPosition(
+      audio,
+      t,
+      () => {
+        if (usePlayerStore.getState().isPlaying) void safePlay(audio, generation)
+      },
+      fromCache
+        ? () => {
+            forgetTranscode(songId, opts)
+            logPlayback('cache-miss', { songId, at: Math.round(t) })
+            startStreamAt(audio, t, true)
+          }
+        : undefined,
+    )
+    return local ? 'local' : fromCache ? 'cached' : 'live'
   }
+  startStreamAtRef.current = startStreamAt
 
   /** Seek to track time `t`, restarting the stream when the element can't get there */
   const seekMedia = (audio: HTMLAudioElement, t: number, fast = false) => {
@@ -532,16 +906,49 @@ export function PlayerBar() {
       if (!audio || !cfg || !songId) return
       if (loadedSongIdRef.current !== songId) return
       if (recoverCountRef.current >= 2) {
-        setPlaying(false)
+        logPlayback('recover-gave-up', { songId, title: songRef.current?.title, reason })
+        usePlayerStore.getState().next()
         return
       }
       recoverCountRef.current += 1
       const t = audio.currentTime
         ? mediaTime(audio)
         : savedPosRef.current || usePlayerStore.getState().currentTime || 0
-      console.warn('[cirrus] recovering stream at', t.toFixed(1), '—', reason)
       lastRecoverPosRef.current = t
-      startStreamAt(audio, t)
+      const mode = startStreamAt(audio, t)
+      if (!mode) {
+        // mustPlayLocal blocked stream and local missing — don't burn retries silently
+        logPlayback('recover-noop', {
+          songId,
+          title: songRef.current?.title,
+          pos: Math.round(t * 10) / 10,
+          reason,
+          attempt: recoverCountRef.current,
+        })
+        if (mustPlayLocal(songId) && isOffline()) {
+          skipUnavailableTrack(usePlayerStore.getState(), 'local-failed')
+        } else if (isDownloaded(songId)) {
+          markLocalTrackBroken(songId)
+          const streamed = startStreamAt(audio, t)
+          logPlayback('recover', {
+            songId,
+            title: songRef.current?.title,
+            pos: Math.round(t * 10) / 10,
+            reason: `${reason} → stream`,
+            attempt: recoverCountRef.current,
+            mode: streamed,
+          })
+        }
+        return
+      }
+      logPlayback('recover', {
+        songId,
+        title: songRef.current?.title,
+        pos: Math.round(t * 10) / 10,
+        reason,
+        attempt: recoverCountRef.current,
+        mode,
+      })
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [songId, safePlay, setPlaying, streamOpts],
@@ -638,6 +1045,7 @@ export function PlayerBar() {
       streamUrlRef.current = null
       baseOffsetRef.current = 0
       loadTokenRef.current += 1
+      setHeardPlayback(null)
       pauseIntentionally(audio)
       audio.removeAttribute('src')
       audio.load()
@@ -654,7 +1062,39 @@ export function PlayerBar() {
       return
     }
 
+    // Wait for the offline catalogue before picking stream vs download, so a
+    // downloaded track never burns a cold network start on launch / resume.
+    if (!downloadsReady()) {
+      void whenDownloadsReady().then(() => {
+        if (usePlayerStore.getState().queue[usePlayerStore.getState().queueIndex]?.id !== songId) {
+          return
+        }
+        setHeldBackRetry((n) => n + 1)
+      })
+      return
+    }
+
     const local = localTrackSrc(songId)
+    // Downloaded tracks must never open a network stream.
+    if (mustPlayLocal(songId) && !local) {
+      loadedSongIdRef.current = null
+      streamUrlRef.current = null
+      heldBackRef.current = songId
+      // File marked unplayable this session — skip rather than stream
+      if (isLocalTrackBroken(songId)) {
+        const st = usePlayerStore.getState()
+        if (st.isPlaying) skipUnavailableTrack(st, 'local-failed')
+        return
+      }
+      // Dirs still hydrating — wait, do not fall through to streamUrl
+      void whenDownloadsReady().then(() => {
+        if (usePlayerStore.getState().queue[usePlayerStore.getState().queueIndex]?.id !== songId) {
+          return
+        }
+        setHeldBackRetry((n) => n + 1)
+      })
+      return
+    }
     if (!local && offline) {
       loadedSongIdRef.current = null
       streamUrlRef.current = null
@@ -662,34 +1102,16 @@ export function PlayerBar() {
       // Paused (e.g. restored session): wait until play is pressed
       heldBackRef.current = songId
       if (!st.isPlaying) return
-      // Can't stream: move on to the next downloaded track in the queue
-      const q = st.queue
-      let target = -1
-      for (let k = 1; k < q.length; k++) {
-        const idx = (st.queueIndex + k) % q.length
-        if (isDownloaded(q[idx].id)) {
-          target = idx
-          break
-        }
-      }
-      if (target >= 0 && target !== st.queueIndex) {
-        usePlayerStore.setState({
-          queueIndex: target,
-          currentTime: 0,
-          duration: q[target].duration ?? 0,
-          scrobbled: false,
-        })
-        useToastStore.getState().show("Offline — skipped songs that aren't downloaded")
-      } else {
-        pauseIntentionally(audio)
-        setPlaying(false)
-        useToastStore.getState().show("You're offline and this song isn't downloaded")
-      }
+      skipUnavailableTrack(st)
       return
     }
 
     heldBackRef.current = null
+    abortHandoff()
+    syncActiveAudio()
     const generation = ++playGenerationRef.current
+    const prevSongId = loadedSongIdRef.current
+    const prevAt = savedPosRef.current
     loadedSongIdRef.current = songId
     lastSeekTokenRef.current = usePlayerStore.getState().seekToken
     recoverCountRef.current = 0
@@ -706,10 +1128,39 @@ export function PlayerBar() {
 
     const opts = streamOpts(songId)
     const src = local ?? streamUrl(cfg, songId, { ...opts, timeOffset: offset })
+    const warm = !local && Boolean(opts.maxBitRate) && transcodeLikelyCached(songId, opts)
+    if (!local && !offset && opts.maxBitRate) noteTranscodeStarted(songId, opts)
+    startedLiveRef.current = !local && !offset && opts.maxBitRate && !warm ? songId : null
+    const localQuality = local
+      ? useDownloadsStore.getState().tracks[songId]?.quality
+      : undefined
+    setHeardPlayback({
+      songId,
+      kind: local ? 'local' : 'stream',
+      localQuality,
+      opts: local
+        ? localQuality === 'mp3-192'
+          ? { maxBitRate: 192, format: 'mp3' }
+          : localQuality === 'mp3-320'
+            ? { maxBitRate: 320, format: 'mp3' }
+            : { format: 'raw' }
+        : opts,
+    })
+    logPlayback('track-load', {
+      songId,
+      title: songRef.current?.title,
+      artist: songRef.current?.artist,
+      stream: local ? 'download' : opts.format === 'raw' ? 'raw' : `${opts.format}-${opts.maxBitRate}`,
+      warm,
+      startAt: Math.round(startAt),
+      prevSongId,
+      prevAt: prevSongId ? Math.round(prevAt) : undefined,
+    })
     streamUrlRef.current = src
     baseOffsetRef.current = offset
     loadTokenRef.current += 1
     warmedNextRef.current = null
+    gaplessNextIdRef.current = null
 
     // NOTE: no prefetchStream here — the <audio> element is about to request
     // this exact URL itself. A parallel range fetch doubled server load
@@ -718,6 +1169,7 @@ export function PlayerBar() {
     pauseIntentionally(audio)
     audio.preload = 'auto'
     // Avoid double-load thrash: set src then load once
+    suppressEnded()
     if (audio.src !== src) {
       audio.src = src
     }
@@ -744,8 +1196,9 @@ export function PlayerBar() {
       if (!usePlayerStore.getState().isPlaying) return
       playStarted = true
       void waitForPlaybackReady(audio, {
-        minAhead: opts.maxBitRate ? 0.7 : 1.2,
-        timeoutMs: opts.maxBitRate ? 2500 : 4000,
+        // Local files are complete — don't invent a multi-second gap between tracks
+        minAhead: local ? 0 : opts.maxBitRate ? 0.7 : 1.2,
+        timeoutMs: local ? 400 : opts.maxBitRate ? 2500 : 4000,
         signal: ac.signal,
       }).then(() => {
         if (generation !== playGenerationRef.current) return
@@ -786,6 +1239,26 @@ export function PlayerBar() {
     }
   }, [isPlaying, songId])
 
+  // Downloads finished hydrating / this track landed on disk while we were still
+  // on a network URL — seamless handoff to the local file (skip if already deep in).
+  useEffect(() => {
+    if (!songId || casting || !downloadsInitialized || !currentDownloaded) return
+    const audio = audioRef.current
+    const src = streamUrlRef.current
+    if (!audio || !src || !/^https?:/i.test(src)) return
+    const local = localTrackSrc(songId)
+    if (!local) return
+    const t = mediaTime(audio)
+    if (t > 20) return
+    void trySeamlessHandoffRef.current(local, 'stream-to-download')
+  }, [songId, casting, downloadsInitialized, currentDownloaded])
+
+  // Abort any armed handoff when the track or a user seek changes
+  useEffect(() => {
+    abortHandoff()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [songId, seekToken, casting])
+
   /**
    * Server-side "now playing" + local history. Driven by the 'playing' event
    * so it covers every start path (buffer-ready play, tap after paused load,
@@ -793,6 +1266,14 @@ export function PlayerBar() {
    * Navidrome's entry doesn't expire while the track is still going.
    */
   const handlePlaying = useCallback(() => {
+    const waited = waitingRef.current
+    waitingRef.current = null
+    if (waited && waited.songId === loadedSongIdRef.current) {
+      const ms = Date.now() - waited.since
+      if (ms >= 1000) {
+        logPlayback('buffer-wait', { songId: waited.songId, at: Math.round(waited.at), ms })
+      }
+    }
     const cfg = useConfigStore.getState().server
     const st = usePlayerStore.getState()
     const current = st.queue[st.queueIndex]
@@ -847,6 +1328,7 @@ export function PlayerBar() {
       }
       if (audio.paused) void safePlay(audio, generation)
     } else if (!audio.paused) {
+      abortHandoff()
       pauseIntentionally(audio)
     }
   }, [isPlaying, songId, casting, safePlay, pauseIntentionally, recoverStream])
@@ -932,7 +1414,8 @@ export function PlayerBar() {
     }
 
     let cancelled = false
-    const url = cachedCoverSrc(coverId, 200) ?? coverArtUrl(cfg, coverId, 200)
+    // Prefer disk — never pull HTTP just for a palette wash when art is cached
+    const url = cachedCoverSrc(coverId, 200) ?? (isNativeShell() ? null : coverArtUrl(cfg, coverId, 200))
     if (!url) {
       applyCoverPalette(null)
       applyAccent(accent)
@@ -1055,25 +1538,29 @@ export function PlayerBar() {
     window.addEventListener('pageshow', onPageShow)
     window.addEventListener('focus', resumeIfNeeded)
 
-    // Gentle watchdog — only when foreground so lock-screen pause stays paused
+    // Gentle watchdog. Resuming a paused element is foreground-only so a
+    // lock-screen pause stays paused; a frozen playhead is fixed either way
+    // (the screen is usually off when listening at work).
     const STALL_MS = 10_000
     const watchdog = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return
+      const hidden = document.visibilityState === 'hidden'
       const a = audioRef.current
       if (!a || isCasting()) return
       if (!usePlayerStore.getState().isPlaying) {
         stallRef.current = { time: -1, since: 0 }
         return
       }
-      // Errored element: play() can never succeed, reload the stream instead
-      if (a.error && loadedSongIdRef.current) {
-        recoverStreamRef.current(`watchdog: errored element (code ${a.error.code})`)
-        return
-      }
-      if (a.paused && !a.ended && a.readyState >= 2) {
-        restorePositionIfReset(a)
-        void a.play().catch(() => {})
-        return
+      if (!hidden) {
+        // Errored element: play() can never succeed, reload the stream instead
+        if (a.error && loadedSongIdRef.current) {
+          recoverStreamRef.current(`watchdog: errored element (code ${a.error.code})`)
+          return
+        }
+        if (a.paused && !a.ended && a.readyState >= 2) {
+          restorePositionIfReset(a)
+          void a.play().catch(() => {})
+          return
+        }
       }
       // "Playing" but the playhead isn't moving: iOS tends to do this after a
       // pause/resume on a transcoded stream (range request the server can't
@@ -1223,17 +1710,20 @@ export function PlayerBar() {
     const cfg = useConfigStore.getState().server
     const coverId = song.coverArt || song.albumId
     const enriched = useEnrichmentStore.getState().cache[song.id]?.cover?.url
-    const remote =
-      cachedCoverSrc(coverId, 600) ||
-      (cfg && coverId ? coverArtUrl(cfg, coverId, 600) : null) ||
-      enriched ||
-      null
-    if (!remote) return
-
-    const cfHeaders = cfg ? musicDirectHeaders(cfg) : undefined
 
     void (async () => {
       try {
+        let remote = cachedCoverSrc(coverId, 600) || enriched || null
+        // Native: land on disk first — never feed Subsonic HTTP to Media Session
+        if (!remote && cfg && coverId && isNativeShell()) {
+          remote = await ensureCoverCached(cfg, coverId, 600)
+        }
+        if (!remote && cfg && coverId && !isNativeShell()) {
+          remote = coverArtUrl(cfg, coverId, 600)
+        }
+        if (!remote || cancelled) return
+
+        const cfHeaders = cfg ? musicDirectHeaders(cfg) : undefined
         if (isNativeShell()) {
           const blob = await fetchCoverBlob(remote, cfHeaders)
           const src = await coverBlobToDataUrl(blob)
@@ -1267,15 +1757,114 @@ export function PlayerBar() {
   }, [isPlaying])
 
   const handleEnded = () => {
+    if (ignoreEndedRef.current) {
+      logPlayback('ended-suppressed', {
+        songId,
+        title: songRef.current?.title,
+      })
+      return
+    }
     const audio = audioRef.current
     const expected =
       (song?.duration && song.duration > 0 ? song.duration : uiDuration) || 0
     const pos = audio ? mediaTime(audio) : getClockTime()
 
-    // Early "ended" (proxy drop / network) — resume instead of restarting queue
-    if (expected > 20 && pos > 2 && pos < expected * 0.88) {
+    // Premature end — including at ~0 (src teardown used to slip through).
+    // Recover instead of advancing; for local files, fall back to stream.
+    // Also treat capacitor file URLs as local even if the catalogue entry was
+    // just evicted (playback-cache used to delete the playing file).
+    const wasLocalUrl = Boolean(streamUrlRef.current && !/^https?:/i.test(streamUrlRef.current))
+    if (expected > 20 && pos < expected * 0.88) {
+      const local = songId ? localTrackSrc(songId) : null
+      if ((local || wasLocalUrl) && songId) {
+        // Truncated/corrupt/deleted download — don't reload the same bad file
+        if (recoverCountRef.current >= 1 || pos < 2 || (wasLocalUrl && !local)) {
+          markLocalTrackBroken(songId)
+        }
+        logPlayback('early-ended', {
+          songId,
+          title: songRef.current?.title,
+          pos: Math.round(pos * 10) / 10,
+          expected: Math.round(expected),
+          via: wasLocalUrl && !local ? 'evicted-local' : 'download',
+        })
+        if (isOffline()) {
+          skipUnavailableTrack(usePlayerStore.getState(), 'local-failed')
+          return
+        }
+        recoverStream(`early ended local (expected ${expected.toFixed(0)}s)`)
+        return
+      }
+      logPlayback('early-ended', {
+        songId,
+        title: songRef.current?.title,
+        pos: Math.round(pos * 10) / 10,
+        expected: Math.round(expected),
+        via: 'stream',
+      })
       recoverStream(`early ended (expected ${expected.toFixed(0)}s)`)
       return
+    }
+
+    // Natural end — cut to a pre-armed next download when available (no gap)
+    if (usePlayerStore.getState().repeat !== 'one') {
+      const st = usePlayerStore.getState()
+      const next = st.queue[st.queueIndex + 1]
+      const standby = standbyAudio()
+      if (
+        next &&
+        gaplessNextIdRef.current === next.id &&
+        standby &&
+        audio &&
+        standby !== audio &&
+        standby.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
+      ) {
+        const local = localTrackSrc(next.id)
+        const nextSrc = local || standby.src
+        if (nextSrc) {
+          try {
+            standby.currentTime = 0
+          } catch {
+            /* ignore */
+          }
+          void standby.play().catch(() => {})
+          standby.muted = false
+          pauseIntentionally(audio)
+          swapActiveSlot()
+          suppressEnded(400)
+          clearStandby(audio)
+          loadedSongIdRef.current = next.id
+          streamUrlRef.current = nextSrc
+          baseOffsetRef.current = 0
+          recoverCountRef.current = 0
+          gaplessNextIdRef.current = null
+          warmedNextRef.current = null
+          const localQuality = local
+            ? useDownloadsStore.getState().tracks[next.id]?.quality
+            : undefined
+          setHeardPlayback({
+            songId: next.id,
+            kind: 'local',
+            localQuality,
+            opts:
+              localQuality === 'mp3-192'
+                ? { maxBitRate: 192, format: 'mp3' }
+                : localQuality === 'mp3-320'
+                  ? { maxBitRate: 320, format: 'mp3' }
+                  : { format: 'raw' },
+          })
+          logPlayback('gapless-advance', { songId: next.id, title: next.title })
+          usePlayerStore.getState().submitScrobble(server)
+          usePlayerStore.setState({
+            queueIndex: st.queueIndex + 1,
+            currentTime: 0,
+            duration: next.duration ?? 0,
+            scrobbled: false,
+          })
+          publishClock(0)
+          return
+        }
+      }
     }
 
     if (usePlayerStore.getState().repeat === 'one' && audio) {
@@ -1304,14 +1893,34 @@ export function PlayerBar() {
       recoverStream(`raw decode failed (code ${code})`)
       return
     }
-    // Downloaded file that won't play (corrupt / unsupported codec) → stream it
+    // Local file errors are often transient on iOS (handoff / interruption).
+    // Retry the same file first; only mark broken + stream (or skip offline)
+    // after a hard decode failure or a second error.
     const playingLocal = Boolean(streamUrlRef.current && !/^https?:/i.test(streamUrlRef.current))
     if (playingLocal) {
-      markLocalTrackBroken(songId)
-      if (!isOffline()) {
-        recoverStream(`downloaded file failed (code ${code})`)
+      const hardFail = decodeFailed
+      logPlayback('local-file-error', {
+        songId,
+        code,
+        hardFail,
+        attempt: recoverCountRef.current,
+      })
+      if (!hardFail && recoverCountRef.current < 1) {
+        recoverStream(`local transient (code ${code})`)
         return
       }
+      markLocalTrackBroken(songId)
+      if (isOffline()) {
+        if (usePlayerStore.getState().isPlaying) {
+          skipUnavailableTrack(usePlayerStore.getState(), 'local-failed')
+        } else {
+          setPlaying(false)
+        }
+        return
+      }
+      // Online last resort — stream rather than skipping a healthy track
+      recoverStream(`downloaded file failed (code ${code})`)
+      return
     }
     // Offline and the stream dropped: carry on with the next downloaded track
     if (isOffline() && usePlayerStore.getState().isPlaying) {
@@ -1411,24 +2020,61 @@ export function PlayerBar() {
     [scrub],
   )
 
+  /** Ignore events from the standby slot — only the active element drives playback UI */
+  const ifActive =
+    (fn: (e: SyntheticEvent<HTMLAudioElement>) => void) =>
+    (e: SyntheticEvent<HTMLAudioElement>) => {
+      if (e.currentTarget !== audioRef.current) return
+      fn(e)
+    }
+
+  const audioSlotProps = {
+    preload: 'auto' as const,
+    playsInline: true,
+    onPlay: ifActive((e) => audioEngine.attach(e.currentTarget)),
+    onPlaying: ifActive(() => handlePlaying()),
+    // Fires while audio plays with the screen locked — unlike setInterval
+    onTimeUpdate: ifActive((e) => {
+      const el = e.currentTarget
+      maybeArmLiveHandoff(el)
+      maybeWarmUpcoming(el)
+      maybeArmGaplessNext(el)
+    }),
+    onDurationChange: ifActive((e) => syncDuration(e.currentTarget)),
+    onLoadedMetadata: ifActive((e) => {
+      audioEngine.attach(e.currentTarget)
+      syncDuration(e.currentTarget)
+    }),
+    onWaiting: ifActive((e) => {
+      if (waitingRef.current || e.currentTarget.paused) return
+      waitingRef.current = {
+        songId: loadedSongIdRef.current,
+        at: mediaTime(e.currentTarget),
+        since: Date.now(),
+      }
+    }),
+    onEnded: ifActive(() => handleEnded()),
+    onError: ifActive(() => handleError()),
+    onStalled: () => {
+      /* browser will retry; avoid tearing down src */
+    },
+  }
+
   return (
     <>
       <audio
-        ref={audioRef}
-        preload="auto"
-        playsInline
-        onPlay={(e) => audioEngine.attach(e.currentTarget)}
-        onPlaying={handlePlaying}
-        onDurationChange={(e) => syncDuration(e.currentTarget)}
-        onLoadedMetadata={(e) => {
-          audioEngine.attach(e.currentTarget)
-          syncDuration(e.currentTarget)
+        ref={(el) => {
+          slotARef.current = el
+          if (activeSlotRef.current === 'a') audioRef.current = el
         }}
-        onEnded={handleEnded}
-        onError={handleError}
-        onStalled={() => {
-          /* browser will retry; avoid tearing down src */
+        {...audioSlotProps}
+      />
+      <audio
+        ref={(el) => {
+          slotBRef.current = el
+          if (activeSlotRef.current === 'b') audioRef.current = el
         }}
+        {...audioSlotProps}
       />
 
       {eqOpen && <EqualizerModal onClose={() => setEqOpen(false)} />}

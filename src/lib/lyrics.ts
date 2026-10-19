@@ -12,11 +12,13 @@
  * held as fallback; otherwise the first provider with any lyrics wins.
  * Bounded by maxAttempts (default: one per enabled provider) and overall
  * timeout (~10s). Empty server stubs (e.g. Cirrus local library) still count
- * as attempts. Failures are cached so we don't thrash the network on every open.
+ * as attempts. Confirmed misses are cached so we don't thrash the network on
+ * every open; a provider that errored or timed out is retried on the next look.
  */
 
 import type { Song, ServerConfig } from '../api/types'
 import { getLyrics, getLyricsBySongId } from '../api/subsonic'
+import { getToken, requestLyricsGeneration } from '../api/account'
 import { resolveSearchIdentity } from './metadata'
 import {
   hasSelfHostedLrclib,
@@ -30,6 +32,7 @@ import {
 } from '../stores/prefs'
 import { attachWordTimings, type LyricWord } from './lyric-words'
 import { cleanLyricLines } from './lyrics-junk'
+import { logPlayback } from './playback-log'
 
 export interface LyricLine {
   start?: number
@@ -47,6 +50,8 @@ export interface LyricsResult {
   matchHint: string | null
   /** true when we exhausted attempts/timeout without lyrics */
   unavailable: boolean
+  /** Ran out of time before every provider answered — not cached, worth retrying */
+  timedOut?: boolean
 }
 
 type StructuredEntry = {
@@ -223,13 +228,14 @@ const sessionCache = new Map<string, LyricsResult>()
 /** Bumped on clear so lookups started under old settings don't repopulate */
 let cacheGeneration = 0
 
-function emptyResult(unavailable = false): LyricsResult {
+function emptyResult(unavailable = false, timedOut = false): LyricsResult {
   return {
     lines: [],
     synced: false,
     source: null,
     matchHint: null,
     unavailable,
+    ...(timedOut ? { timedOut } : {}),
   }
 }
 
@@ -499,57 +505,79 @@ export async function fetchLyricsBackground(
     const aborted = () => signal?.aborted === true
 
     const remember = (result: LyricsResult) => {
-      if (generation === cacheGeneration) sessionCache.set(song.id, result)
+      if (generation === cacheGeneration) setCachedLyrics(song.id, result)
       return result
     }
 
-    const steps: Array<() => Promise<LyricsResult | null>> = []
+    const steps: Array<{ id: string; run: () => Promise<LyricsResult | null> }> = []
     for (const p of providers) {
       if (!p.enabled) continue
       switch (p.id) {
         case 'server':
-          if (server) steps.push(() => tryServerStructured(server, song))
+          if (server) steps.push({ id: p.id, run: () => tryServerStructured(server, song) })
           break
         case 'server-plain':
-          if (server) steps.push(() => tryServerPlain(server, song))
+          if (server) steps.push({ id: p.id, run: () => tryServerPlain(server, song) })
           break
         case 'lrclib-self':
           if (fetchExternal && hasSelfHostedLrclib(prefs.lrclibBaseUrl)) {
-            steps.push(async () =>
-              externalResult(await fetchExternal(song, ['lrclib-self']), song),
-            )
+            steps.push({
+              id: p.id,
+              run: async () => externalResult(await fetchExternal(song, ['lrclib-self']), song),
+            })
           }
           break
         case 'lrclib':
           if (fetchExternal) {
-            steps.push(async () =>
-              externalResult(await fetchExternal(song, ['lrclib']), song),
-            )
+            steps.push({
+              id: p.id,
+              run: async () => externalResult(await fetchExternal(song, ['lrclib']), song),
+            })
           }
           break
       }
     }
     const maxAttempts = opts.maxAttempts ?? steps.length
+    /** Providers that errored rather than answering — don't settle on the fallback */
+    const failed: string[] = []
 
     for (const step of steps) {
       if (aborted()) return bestUnsynced ?? emptyResult(true)
       if (attempts >= maxAttempts) break
-      if (remaining() <= 0) break
+      if (remaining() <= 0) return bestUnsynced ?? emptyResult(true, true)
 
       attempts += 1
       await yieldToMain()
       if (aborted()) return bestUnsynced ?? emptyResult(true)
 
-      const result = await withTimeout(step(), remaining())
+      const result = await withTimeout(
+        step.run().catch((err: unknown) => {
+          const why = err instanceof Error ? err.message : String(err)
+          failed.push(`${step.id}: ${why.slice(0, 120)}`)
+          return 'failed' as const
+        }),
+        remaining(),
+      )
       if (result === 'timeout') {
-        return bestUnsynced ?? emptyResult(true)
+        logLyricsOutcome(song, bestUnsynced, 'timeout', [...failed, `${step.id}: timed out`])
+        return bestUnsynced ? { ...bestUnsynced, timedOut: true } : emptyResult(true, true)
       }
+      if (result === 'failed') continue
       if (result && result.lines.length) {
-        if (result.synced || !preferSynced) return remember(result)
+        if (result.synced || !preferSynced) {
+          logLyricsOutcome(song, result, 'found')
+          return remember(result)
+        }
         if (!bestUnsynced) bestUnsynced = result
       }
     }
 
+    if (failed.length) {
+      logLyricsOutcome(song, bestUnsynced, 'provider-failed', failed)
+      return bestUnsynced ? { ...bestUnsynced, timedOut: true } : emptyResult(true, true)
+    }
+    logLyricsOutcome(song, bestUnsynced, 'no-synced')
+    if (generation === cacheGeneration) requestGeneration(song)
     return remember(bestUnsynced ?? emptyResult(true))
   })()
 
@@ -559,6 +587,40 @@ export async function fetchLyricsBackground(
   } finally {
     if (inflight.get(song.id) === work) inflight.delete(song.id)
   }
+}
+
+function logLyricsOutcome(
+  song: Song,
+  result: LyricsResult | null,
+  outcome: 'found' | 'no-synced' | 'timeout' | 'provider-failed',
+  failures?: string[],
+) {
+  logPlayback('lyrics', {
+    songId: song.id,
+    title: song.title,
+    outcome,
+    synced: Boolean(result?.synced),
+    provider: result?.source ?? null,
+    failures,
+  })
+}
+
+const generationRequested = new Set<string>()
+
+/**
+ * Every provider answered and none had synced lyrics: ask the Cirrus server to
+ * queue the track for lrcsmith so the next play has them.
+ */
+function requestGeneration(song: Song) {
+  if (!getToken() || !song.title || generationRequested.has(song.id)) return
+  generationRequested.add(song.id)
+  void requestLyricsGeneration({
+    title: song.title,
+    artist: song.artist || undefined,
+    duration: song.duration || undefined,
+  }).catch(() => {
+    generationRequested.delete(song.id)
+  })
 }
 
 /** Prefetch without awaiting — call when a track starts so UI has cache ready */
@@ -578,6 +640,28 @@ export function getCachedLyrics(songId: string): LyricsResult | undefined {
   return sessionCache.get(songId)
 }
 
+type LyricsCacheListener = (songId: string, result: LyricsResult) => void
+const cacheListeners = new Set<LyricsCacheListener>()
+
+/** Notified whenever a song's cached lyrics are stored or patched. */
+export function subscribeLyricsCache(fn: LyricsCacheListener): () => void {
+  cacheListeners.add(fn)
+  return () => {
+    cacheListeners.delete(fn)
+  }
+}
+
+function setCachedLyrics(songId: string, result: LyricsResult) {
+  sessionCache.set(songId, result)
+  for (const fn of cacheListeners) {
+    try {
+      fn(songId, result)
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 /** Patch cached lyric lines (e.g. after attaching translations). */
 export function updateCachedLyricsLines(
   songId: string,
@@ -585,7 +669,7 @@ export function updateCachedLyricsLines(
 ): void {
   const cached = sessionCache.get(songId)
   if (!cached) return
-  sessionCache.set(songId, { ...cached, lines })
+  setCachedLyrics(songId, { ...cached, lines })
 }
 
 export function clearLyricsSessionCache(): void {

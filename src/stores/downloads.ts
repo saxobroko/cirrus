@@ -11,7 +11,12 @@
 import { create } from 'zustand'
 import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware'
 import type { ServerConfig, Song } from '../api/types'
-import { offlineTrackSource, nativeMediaHeaders, type DownloadQuality } from '../api/subsonic'
+import {
+  offlineTrackSource,
+  nativeMediaHeaders,
+  noteTranscodeStarted,
+  type DownloadQuality,
+} from '../api/subsonic'
 import { idbDelete, idbGet, idbSet } from '../lib/idb'
 import { isOffline, onReconnect, setMeteredNetwork } from '../lib/network'
 import {
@@ -37,6 +42,14 @@ export type CollectionKind = 'album' | 'playlist' | 'liked'
 /** Why a track is on the device: a collection key, or SINGLE for one-off songs */
 export const SINGLE_REF = 'single'
 export const LIKED_KEY = 'liked'
+/** Ephemeral next-up queue cache — not shown in Downloads UI */
+export const PLAYBACK_CACHE_REF = 'playback-cache'
+/** How many upcoming queue tracks to keep on disk ahead of the playhead */
+export const PLAYBACK_CACHE_AHEAD = 3
+
+export function isPlaybackCacheOnly(refs: string[]): boolean {
+  return refs.length === 1 && refs[0] === PLAYBACK_CACHE_REF
+}
 
 export function collectionKey(kind: CollectionKind, id: string): string {
   return kind === 'liked' ? LIKED_KEY : `${kind}:${id}`
@@ -97,6 +110,14 @@ interface DownloadsState {
   retryFailed: (config: ServerConfig) => Promise<void>
   cancelAll: () => Promise<void>
   removeAll: () => Promise<void>
+  /**
+   * Keep the current + next few queue tracks on disk (mp3) so play never starts
+   * on a cold live transcode. Allows cellular. Callers must include the
+   * currently playing song — evicting it mid-play deletes the file out from
+   * under <audio> and causes the ~10s early-ended / gap pattern.
+   * Evicts tracks that fall out of the window and have no other download refs.
+   */
+  syncPlaybackCache: (config: ServerConfig, songs: Song[]) => Promise<void>
 }
 
 /* ── Persistence: IndexedDB, writes coalesced (progress bursts touch the store often) ── */
@@ -147,6 +168,10 @@ export function markLocalTrackBroken(id: string) {
   brokenLocal.add(id)
 }
 
+export function isLocalTrackBroken(id: string | null | undefined): boolean {
+  return Boolean(id && brokenLocal.has(id))
+}
+
 /** File URL for a downloaded track, or null to stream */
 export function localTrackSrc(id: string | null | undefined): string | null {
   if (!id || brokenLocal.has(id)) return null
@@ -160,8 +185,28 @@ export function isDownloaded(id: string | null | undefined): boolean {
   return Boolean(id && useDownloadsStore.getState().tracks[id])
 }
 
+/**
+ * On disk and still expected to play from disk. Broken locals are excluded so
+ * online recovery can stream once — happy-path downloads never hit the network.
+ */
+export function mustPlayLocal(id: string | null | undefined): boolean {
+  return isDownloaded(id) && !isLocalTrackBroken(id)
+}
+
+/** True once the offline catalogue (and native dirs) is ready — or immediately off iOS */
+export function downloadsReady(): boolean {
+  return !offlineSupported() || useDownloadsStore.getState().initialized
+}
+
+/** Resolve when downloads can be consulted before choosing stream vs local */
+export function whenDownloadsReady(): Promise<void> {
+  if (downloadsReady()) return Promise.resolve()
+  return useDownloadsStore.getState().init()
+}
+
 export function downloadedSongs(): Song[] {
   return Object.values(useDownloadsStore.getState().tracks)
+    .filter((t) => !isPlaybackCacheOnly(t.refs))
     .sort((a, b) => b.addedAt - a.addedAt)
     .map((t) => t.song)
 }
@@ -335,7 +380,8 @@ export const useDownloadsStore = create<DownloadsState>()(
               file: j.file,
               url: offlineTrackSource(config, j.song, j.quality).url,
               headers,
-              wifiOnly,
+              // Playback-cache must keep working on cellular
+              wifiOnly: j.refs.includes(PLAYBACK_CACHE_REF) ? false : wifiOnly,
             }))
           for (let i = 0; i < items.length; i += ENQUEUE_CHUNK) {
             void OfflineMedia.download({ items: items.slice(i, i + ENQUEUE_CHUNK) }).catch(() => {})
@@ -435,6 +481,102 @@ export const useDownloadsStore = create<DownloadsState>()(
           if (offlineSupported()) await OfflineMedia.removeAllTracks().catch(() => {})
           forgetAllPinnedCovers()
         },
+
+        syncPlaybackCache: (() => {
+          let chain: Promise<void> = Promise.resolve()
+          return (config: ServerConfig, songs: Song[]) => {
+            chain = chain
+              .catch(() => {})
+              .then(async () => {
+                if (!offlineSupported()) return
+                await get().init()
+                const playable = songs.filter((s) => !s.isDir && !s.isVideo)
+                const want = new Set(playable.map((s) => s.id))
+
+                // Drop the playback-cache ref from anything no longer upcoming
+                const evict: string[] = []
+                for (const [id, t] of Object.entries(get().tracks)) {
+                  if (t.refs.includes(PLAYBACK_CACHE_REF) && !want.has(id)) evict.push(id)
+                }
+                for (const [id, j] of Object.entries(get().jobs)) {
+                  if (j.refs.includes(PLAYBACK_CACHE_REF) && !want.has(id)) evict.push(id)
+                }
+                if (evict.length) await dropRefs([...new Set(evict)], PLAYBACK_CACHE_REF)
+
+                // Already on disk (any quality) — just hold a ref so prune won't delete it
+                const tracks = { ...get().tracks }
+                const jobs = { ...get().jobs }
+                let touched = false
+                for (const song of playable) {
+                  if (tracks[song.id]) {
+                    const next = withRef(tracks[song.id].refs, PLAYBACK_CACHE_REF)
+                    if (next !== tracks[song.id].refs) {
+                      tracks[song.id] = { ...tracks[song.id], refs: next }
+                      touched = true
+                    }
+                    continue
+                  }
+                  const existing = jobs[song.id]
+                  if (existing && existing.status !== 'failed') {
+                    const next = withRef(existing.refs, PLAYBACK_CACHE_REF)
+                    if (next !== existing.refs) {
+                      jobs[song.id] = { ...existing, refs: next }
+                      touched = true
+                    }
+                  }
+                }
+                if (touched) set({ tracks, jobs })
+
+                // Fetch missing as mp3-320 (what iOS plays) — allow cellular
+                const headers = nativeMediaHeaders(config)
+                const items: DownloadItem[] = []
+                const jobsNext = { ...get().jobs }
+                for (const song of playable) {
+                  if (get().tracks[song.id]) continue
+                  const existing = jobsNext[song.id]
+                  if (existing && existing.status !== 'failed') continue
+                  const { url, ext } = offlineTrackSource(config, song, 'mp3-320')
+                  const file = `${safeFileStem(song.id)}.${ext}`
+                  jobsNext[song.id] = {
+                    song,
+                    file,
+                    quality: 'mp3-320',
+                    refs: withRef(existing?.refs ?? [], PLAYBACK_CACHE_REF),
+                    status: 'queued',
+                    attempts: (existing?.attempts ?? 0) + 1,
+                  }
+                  items.push({
+                    id: song.id,
+                    file,
+                    url,
+                    headers,
+                    wifiOnly: false,
+                  })
+                }
+                // Covers for upcoming tracks — disk cache so NP/lock screen don't HTTP
+                const coverIds = new Set(playable.map(coverIdOf).filter(Boolean) as string[])
+                for (const id of coverIds) {
+                  void ensureCoverCached(config, id, PINNED_COVER_SIZE).catch(() => {})
+                }
+
+                if (!items.length) return
+                set({ jobs: jobsNext })
+                // Warm the server-side transcode clock for handoff later
+                for (const it of items) {
+                  noteTranscodeStarted(it.id, { maxBitRate: 320, format: 'mp3' })
+                }
+                for (let i = 0; i < items.length; i += ENQUEUE_CHUNK) {
+                  try {
+                    await OfflineMedia.download({ items: items.slice(i, i + ENQUEUE_CHUNK) })
+                  } catch (err) {
+                    const ids = items.slice(i, i + ENQUEUE_CHUNK).map((it) => it.id)
+                    markFailed(ids, err instanceof Error ? err.message : String(err))
+                  }
+                }
+              })
+            return chain
+          }
+        })(),
       }
 
       async function initialize() {

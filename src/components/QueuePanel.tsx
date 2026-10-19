@@ -18,6 +18,8 @@ import { ExplicitBadge } from './ExplicitBadge'
 import { isExplicit } from '../lib/explicit'
 import { EmptyState } from './EmptyState'
 import { formatDuration } from '../lib/format'
+import { useLongPress } from '../lib/use-long-press'
+import { openActionSheet } from '../stores/actionSheet'
 import {
   IconX,
   IconPlus,
@@ -83,6 +85,7 @@ function QueueRow({
   onDragOver?: (e: React.DragEvent, i: number) => void
   onDrop?: (i: number) => void
 }) {
+  const press = useLongPress<Song>((s) => openActionSheet({ kind: 'song', song: s }))
   return (
     <div
       className={`queue-item ${active ? 'active' : ''} ${draggable ? 'queue-item--draggable' : ''}`}
@@ -98,7 +101,7 @@ function QueueRow({
         onDrop?.(index)
       }}
     >
-      <button type="button" className="queue-item-main" onClick={onPlay}>
+      <button type="button" className="queue-item-main" onClick={onPlay} {...press(song)}>
         <CoverArt
           song={song}
           id={song.coverArt || song.albumId}

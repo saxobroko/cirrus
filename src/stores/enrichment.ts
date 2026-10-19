@@ -251,33 +251,11 @@ export const useEnrichmentStore = create<EnrichmentState>()(
             }
           })
           return lyrics
-        } catch {
-          set((s) => {
-            const prev = s.cache[song.id]
-            const next: TrackEnrichment =
-              prev && typeof prev === 'object'
-                ? prev
-                : {
-                    songId: song.id,
-                    cover: null,
-                    lyrics: null,
-                    identity: {
-                      title: song.title,
-                      artist: song.artist || '',
-                      album: song.album || '',
-                    },
-                    fetchedAt: Date.now(),
-                  }
-            return {
-              cache: trimTrackCache({ ...s.cache, [song.id]: next }),
-              loading: {
-                ...s.loading,
-                [loadKey]: false,
-                [missKey]: true,
-              },
-            }
-          })
-          return null
+        } catch (err) {
+          // LRCLIB unreachable / erroring — not a confirmed miss, so a later
+          // lookup (next open, retry) asks again instead of settling for none
+          set((s) => ({ loading: { ...s.loading, [loadKey]: false } }))
+          throw err
         }
       },
 

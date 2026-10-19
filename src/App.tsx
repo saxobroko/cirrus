@@ -34,6 +34,7 @@ import { PlayerBar } from './components/PlayerBar'
 import { InstallPrompt } from './components/InstallPrompt'
 import { IntroSplash } from './components/IntroSplash'
 import { Toast } from './components/Toast'
+import { ActionSheetHost } from './components/ActionSheet'
 import { CommandPalette } from './components/CommandPalette'
 import { ShortcutsHelp } from './components/ShortcutsHelp'
 import { DynamicCoverBg } from './components/DynamicCoverBg'
@@ -42,10 +43,12 @@ import { getCurrentSong, usePlayerStore } from './stores/player'
 import { isRemotePath, startPresenceSync } from './lib/presence-sync'
 import { startNowPlayingWidgetSync } from './lib/now-playing-widget'
 import { startCarPlayBridge } from './lib/carplay'
-import { initCoverCache } from './lib/cover-cache'
+import { initCoverCache, warmFrequentCovers } from './lib/cover-cache'
 import { useDownloadsStore } from './stores/downloads'
+import { useHistoryStore } from './stores/history'
 import { useOutboxStore } from './stores/outbox'
 import { warmStart } from './lib/warm-start'
+import { historyIndex, resetHistoryIndex, setHistoryIndex } from './lib/nav-history'
 import './App.css'
 
 function ConnectedShell({
@@ -211,7 +214,17 @@ export default function App() {
   // iOS widget: mirror now playing, run its buttons, open NP from a widget tap
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return
-    void initCoverCache()
+    void initCoverCache().then(() => {
+      const cfg = useConfigStore.getState().server
+      if (!cfg) return
+      const hist = useHistoryStore.getState()
+      const queue = usePlayerStore.getState().queue
+      void warmFrequentCovers(cfg, [
+        ...hist.recentAlbums.map((a) => a.coverArt || a.id),
+        ...hist.recentSongs.map((s) => s.coverArt || s.albumId),
+        ...queue.map((s) => s.coverArt || s.albumId),
+      ])
+    })
     void useDownloadsStore.getState().init()
     const stopWidgetSync = startNowPlayingWidgetSync()
     const stopCarPlay = startCarPlayBridge()
@@ -219,6 +232,15 @@ export default function App() {
       App.addListener('appUrlOpen', ({ url }) => {
         if (url.startsWith('cirrus://now-playing') && getCurrentSong()) {
           usePlayerStore.getState().setNowPlayingOpen(true)
+          return
+        }
+        const itemMatch = /^cirrus:\/\/(album|playlist)\/([^/?#]+)/.exec(url)
+        const cfg = useConfigStore.getState().server
+        if (itemMatch && cfg) {
+          usePlayerStore.getState().setNowPlayingOpen(false)
+          const id = decodeURIComponent(itemMatch[2])
+          const lib = useLibraryStore.getState()
+          void (itemMatch[1] === 'album' ? lib.loadAlbum(cfg, id) : lib.loadPlaylist(cfg, id))
           return
         }
         const viewMatch = /^cirrus:\/\/view\/([a-zA-Z]+)/.exec(url)
@@ -336,8 +358,7 @@ export default function App() {
       const lib = useLibraryStore.getState()
       if (start !== 'home' && lib.view === 'home') {
         lib.navigate(start)
-      }
-    }
+      }    }
   }, [server, connected, warmLibrary])
 
   // Advertise this player so /remote can control it (iOS included)
@@ -432,17 +453,21 @@ export default function App() {
   useEffect(() => {
     if (!sessionReady) return
     const lib = useLibraryStore.getState()
-    window.history.replaceState({ view: lib.view, param: lib.viewParam }, '')
+    resetHistoryIndex()
+    window.history.replaceState({ view: lib.view, param: lib.viewParam, idx: 0 }, '')
 
     const unsub = useLibraryStore.subscribe((s, prev) => {
       if (s.view === prev.view && s.viewParam === prev.viewParam) return
       if (popNavRef.current) return
-      window.history.pushState({ view: s.view, param: s.viewParam }, '')
+      const idx = historyIndex() + 1
+      setHistoryIndex(idx)
+      window.history.pushState({ view: s.view, param: s.viewParam, idx }, '')
     })
 
     const onPop = (e: PopStateEvent) => {
-      const st = (e.state ?? {}) as { view?: ViewId; param?: string | null }
+      const st = (e.state ?? {}) as { view?: ViewId; param?: string | null; idx?: number }
       if (!st.view) return
+      setHistoryIndex(st.idx ?? 0)
       const cfg = useConfigStore.getState().server
       const store = useLibraryStore.getState()
       popNavRef.current = true
@@ -559,6 +584,7 @@ export default function App() {
       </div>
       {!remoteMode && <DynamicCoverBg />}
       {body}
+      <ActionSheetHost />
       <Toast />
       {showIntro && !remoteMode && (
         <IntroSplash ready={appReady} onDone={dismissIntro} />

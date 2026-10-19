@@ -118,6 +118,13 @@ function queuePayload() {
   return { start, songs, index: s.queueIndex - start }
 }
 
+const normTitle = (s: string | undefined) => (s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
+
+/** Same queue slot and title — artist tags may have been rewritten too */
+function sameRecording(a: { title?: string }, b: PresenceSong): boolean {
+  return normTitle(a.title) === normTitle(b.title)
+}
+
 function clockFrom(st: PresencePlaybackState): RemoteClock {
   return {
     currentTime: st.currentTime,
@@ -353,7 +360,12 @@ async function pollOnce() {
       }
     } else if (now - localAt.track > LOCAL_WINS_MS && st.song && typeof st.queueIndex === 'number') {
       let li = sentOffset + st.queueIndex
-      if (s.queue[li]?.id !== st.song.id) {
+      const at = s.queue[li]
+      if (at && at.id !== st.song.id && sameRecording(at, st.song)) {
+        // The server swapped a stale id (library rescan) — keep our copy in step
+        const healed = { ...at, ...presenceSongToSong(st.song) }
+        patch.queue = s.queue.map((song, i) => (i === li ? healed : song))
+      } else if (at?.id !== st.song.id) {
         li = s.queue.findIndex((song) => song.id === st.song!.id)
       }
       if (li >= 0 && li !== s.queueIndex) {
