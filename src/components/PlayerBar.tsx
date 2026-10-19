@@ -1767,14 +1767,42 @@ export function PlayerBar() {
     const audio = audioRef.current
     const expected =
       (song?.duration && song.duration > 0 ? song.duration : uiDuration) || 0
-    const pos = audio ? mediaTime(audio) : getClockTime()
+    // WKWebView often zeros currentTime when firing `ended`. Trust the last
+    // heard playhead so a natural finish isn't mistaken for an early abort
+    // (that path recovered from 0 and never advanced the queue).
+    const elementPos = audio ? mediaTime(audio) : 0
+    const pos = Math.max(
+      elementPos,
+      savedPosRef.current || 0,
+      getClockTime() || 0,
+      usePlayerStore.getState().currentTime || 0,
+    )
+    const elementDur =
+      audio && Number.isFinite(audio.duration) && audio.duration > 0
+        ? baseOffsetRef.current + audio.duration
+        : 0
+    const naturalByMeta = expected > 0 && pos >= expected * 0.88
+    const naturalByElement =
+      elementDur > 20 && (pos >= elementDur * 0.88 || elementPos >= elementDur - 0.75)
+    const isNaturalEnd =
+      naturalByMeta || naturalByElement || (expected > 0 && expected <= 20 && pos >= 1)
 
-    // Premature end — including at ~0 (src teardown used to slip through).
-    // Recover instead of advancing; for local files, fall back to stream.
+    // Premature end — recover instead of advancing. Src teardown used to slip
+    // through with pos≈0; ignoreEnded covers most of those, and a near-zero
+    // best-known position with no real progress is treated as teardown noise.
     // Also treat capacitor file URLs as local even if the catalogue entry was
     // just evicted (playback-cache used to delete the playing file).
     const wasLocalUrl = Boolean(streamUrlRef.current && !/^https?:/i.test(streamUrlRef.current))
-    if (expected > 20 && pos < expected * 0.88) {
+    if (!isNaturalEnd && expected > 20) {
+      if (pos < 2 && elementPos < 2) {
+        logPlayback('ended-ignored-teardown', {
+          songId,
+          title: songRef.current?.title,
+          elementPos: Math.round(elementPos * 10) / 10,
+          expected: Math.round(expected),
+        })
+        return
+      }
       const local = songId ? localTrackSrc(songId) : null
       if ((local || wasLocalUrl) && songId) {
         // Truncated/corrupt/deleted download — don't reload the same bad file
@@ -1785,6 +1813,7 @@ export function PlayerBar() {
           songId,
           title: songRef.current?.title,
           pos: Math.round(pos * 10) / 10,
+          elementPos: Math.round(elementPos * 10) / 10,
           expected: Math.round(expected),
           via: wasLocalUrl && !local ? 'evicted-local' : 'download',
         })
@@ -1799,6 +1828,7 @@ export function PlayerBar() {
         songId,
         title: songRef.current?.title,
         pos: Math.round(pos * 10) / 10,
+        elementPos: Math.round(elementPos * 10) / 10,
         expected: Math.round(expected),
         via: 'stream',
       })
@@ -1837,6 +1867,7 @@ export function PlayerBar() {
           streamUrlRef.current = nextSrc
           baseOffsetRef.current = 0
           recoverCountRef.current = 0
+          savedPosRef.current = 0
           gaplessNextIdRef.current = null
           warmedNextRef.current = null
           const localQuality = local
