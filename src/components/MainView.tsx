@@ -1,13 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { Artist, Playlist, Song } from '../api/types'
 import { useLongPress } from '../lib/use-long-press'
+import { useCoverWash } from '../lib/use-cover-wash'
 import { openActionSheet } from '../stores/actionSheet'
 import { useConfigStore } from '../stores/config'
 import { useLibraryStore, type AlbumSortId } from '../stores/library'
 import { usePlayerStore } from '../stores/player'
 import { AlbumGrid } from './AlbumGrid'
 import { AlbumRail, SongRail } from './HorizontalRail'
+import { ForYouPage, ForYouRail } from './ForYouRail'
 import { MoreByArtistRow } from './MoreByArtistRow'
 import { SongTable } from './SongTable'
 import { CoverArt } from './CoverArt'
@@ -15,6 +17,9 @@ import { ExplicitBadge } from './ExplicitBadge'
 import { isExplicit } from '../lib/explicit'
 import { Setup } from './Setup'
 import { PlaylistEditor } from './PlaylistEditor'
+import { SmartPlaylistEditor } from './SmartPlaylistEditor'
+import type { NavidromePlaylist } from '../api/navidrome'
+import { describeRules } from '../lib/smart-rules'
 import { LetterIndex, firstLetter } from './LetterIndex'
 import { SearchView } from './SearchView'
 import { EmptyState } from './EmptyState'
@@ -26,10 +31,11 @@ import {
   type HomeSectionConfig,
   type HomeSectionId,
 } from '../stores/prefs'
-import { formatDuration } from '../lib/format'
+import { formatDuration, formatRelativeTime } from '../lib/format'
 import { useLikedStore } from '../stores/liked'
 import { useAuthStore } from '../stores/auth'
 import { useHistoryStore } from '../stores/history'
+import { usePlaylistPlaysStore } from '../stores/playlistPlays'
 import { useSearchHistoryStore } from '../stores/searchHistory'
 import { useSleepStore, type SleepMinutes } from '../stores/sleep'
 import { useToastStore } from '../stores/toast'
@@ -72,8 +78,12 @@ import { offlineSupported } from '../lib/offline-media'
 import { LIKED_KEY } from '../stores/downloads'
 import { ImportNavidrome } from './ImportNavidrome'
 import { ListenBrainzStats } from './ListenBrainzStats'
+import { ListenHistorySettings } from './ListenHistorySettings'
 import { LibraryTools } from './LibraryTools'
+import { GetMusic } from './GetMusic'
 import { normalizeLbUser } from '../api/listenbrainz'
+import { canGoBack, takeNavDirection, takeSkipPageAnim } from '../lib/nav-history'
+import { clearSwipeBackStyles, useSwipeBack } from '../lib/use-swipe-back'
 import type { ReplayGainMode } from '../lib/replay-gain'
 import {
   IconPlay,
@@ -98,7 +108,12 @@ import {
   IconUsers,
   IconDownload,
   IconMusic,
+  IconMore,
+  IconChevronRight,
 } from './Icons'
+import { BottomSheet } from './BottomSheet'
+
+type PlaylistSortId = 'updated' | 'played' | 'name'
 
 function greetingForHour(h: number): string {
   if (h < 5) return 'Still up?'
@@ -127,6 +142,7 @@ function formatDb(db: number): string {
 
 export function MainView() {
   const server = useConfigStore((s) => s.server)
+  const songPress = useLongPress<Song>((song) => openActionSheet({ kind: 'song', song }))
   const artistPress = useLongPress<Artist>((artist) => openActionSheet({ kind: 'artist', artist }))
   const playlistPress = useLongPress<Playlist>((playlist) =>
     openActionSheet({ kind: 'playlist', playlist }),
@@ -175,6 +191,9 @@ export function MainView() {
     loadStarred,
     loadArtist,
     loadPlaylist,
+    playlistMeta,
+    smartPlaylistsAvailable,
+    setPlaylistMeta,
     search,
     shuffleAll,
     // Shallow-compared snapshot: without this the whole page tree re-renders
@@ -225,11 +244,97 @@ export function MainView() {
     user?.username ||
     server?.username ||
     ''
+  const greetingLine = !displayName
+    ? greeting
+    : greeting.endsWith('?')
+      ? `${greeting.slice(0, -1)}, ${displayName}?`
+      : `${greeting}, ${displayName}`
   const [query, setQuery] = useState(searchQuery)
   const [showCreatePlaylist, setShowCreatePlaylist] = useState(false)
+  const [smartEditor, setSmartEditor] = useState<{ existing: NavidromePlaylist | null } | null>(
+    null,
+  )
+  const [playlistSort, setPlaylistSort] = useState<PlaylistSortId>(() => {
+    const saved = localStorage.getItem('cirrus-playlist-sort')
+    return saved === 'name' || saved === 'played' ? saved : 'updated'
+  })
+  const playlistPlays = usePlaylistPlaysStore((s) => s.plays)
+  const sortedPlaylists = useMemo(() => {
+    const list = [...playlists]
+    if (playlistSort === 'name') {
+      return list.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+    }
+    const at = (p: Playlist) => {
+      const meta = playlistMeta[p.id]
+      return Math.max(
+        Date.parse(p.changed || meta?.updatedAt || '') || 0,
+        Date.parse(meta?.evaluatedAt || '') || 0,
+      )
+    }
+    if (playlistSort === 'played') {
+      return list.sort(
+        (a, b) =>
+          (playlistPlays[b.id]?.count ?? 0) - (playlistPlays[a.id]?.count ?? 0) ||
+          (playlistPlays[b.id]?.lastAt ?? 0) - (playlistPlays[a.id]?.lastAt ?? 0) ||
+          at(b) - at(a),
+      )
+    }
+    return list.sort((a, b) => at(b) - at(a))
+  }, [playlists, playlistMeta, playlistSort, playlistPlays])
+  const detailMeta = detailPlaylist ? playlistMeta[detailPlaylist.id] : undefined
+  const detailWash = useCoverWash(
+    view === 'album'
+      ? detailAlbum?.coverArt || detailAlbum?.id
+      : view === 'playlist'
+        ? detailPlaylist?.coverArt || detailPlaylist?.id
+        : null,
+  )
+  const playlistPlayOpts = detailPlaylist
+    ? ({ source: 'playlist', sourceId: detailPlaylist.id, sourceLabel: detailPlaylist.name } as const)
+    : undefined
+  const washStyle = detailWash
+    ? ({ '--detail-wash': detailWash } as CSSProperties)
+    : undefined
+  const detailRules = useMemo(() => {
+    if (!detailMeta?.smart || !detailMeta.rules) return null
+    const names = new Map(playlists.map((p) => [p.id, p.name]))
+    return describeRules(detailMeta.rules, (id) => names.get(id))
+  }, [detailMeta, playlists])
+  const detailUpdated = (() => {
+    if (!detailPlaylist) return ''
+    // Navidrome bumps updatedAt on every smart re-evaluation, so it can't mean "rules edited"
+    if (detailMeta?.smart) {
+      const refreshed = formatRelativeTime(detailMeta.evaluatedAt || detailPlaylist.changed)
+      return refreshed ? `Refreshed ${refreshed}` : ''
+    }
+    const changed = formatRelativeTime(detailPlaylist.changed || detailMeta?.updatedAt)
+    return changed ? `Updated ${changed}` : ''
+  })()
   const [addSongs, setAddSongs] = useState<Song[] | null>(null)
   const [pageAnim, setPageAnim] = useState<'forward' | 'back' | 'none'>('none')
   const prevViewRef = useRef(view)
+  const paneRef = useRef<HTMLDivElement>(null)
+  const headerRef = useRef<HTMLElement>(null)
+  const goBackRef = useRef(() => {})
+  const swipeBackEnabled =
+    view === 'album' ||
+    view === 'artist' ||
+    view === 'playlist' ||
+    view === 'genre' ||
+    view === 'forYou' ||
+    view === 'libraryTools'
+  useSwipeBack(paneRef, () => goBackRef.current(), swipeBackEnabled)
+  useLayoutEffect(() => {
+    const pane = paneRef.current
+    const header = headerRef.current
+    if (!pane || !header) return
+    const sync = () =>
+      pane.style.setProperty('--main-header-h', `${header.offsetHeight}px`)
+    sync()
+    const ro = new ResizeObserver(sync)
+    ro.observe(header)
+    return () => ro.disconnect()
+  }, [])
   const [displayNameDraft, setDisplayNameDraft] = useState(prefs.displayName)
   const [lbDraft, setLbDraft] = useState(prefs.listenbrainzUser)
   const [pwCurrent, setPwCurrent] = useState('')
@@ -238,6 +343,32 @@ export function MainView() {
   const [accountMsg, setAccountMsg] = useState<string | null>(null)
   const [accountErr, setAccountErr] = useState<string | null>(null)
   const [accountBusy, setAccountBusy] = useState(false)
+  const [navSlotsOpen, setNavSlotsOpen] = useState(false)
+  const youName =
+    prefs.displayName?.trim() || user?.displayName || user?.username || ''
+  const youInitial = youName ? Array.from(youName)[0].toUpperCase() : ''
+  const saveDisplayName = async () => {
+    const next = displayNameDraft.trim()
+    if (next === (prefs.displayName ?? '').trim() || accountBusy) return
+    setAccountBusy(true)
+    setAccountErr(null)
+    setAccountMsg(null)
+    try {
+      prefs.setDisplayName(next)
+      if (direct) {
+        setAccountMsg('Display name saved on this device')
+      } else {
+        const { user: u } = await updateProfile(next)
+        setUser(u)
+        await prefs.pushToCloud()
+        setAccountMsg('Profile saved to your account')
+      }
+    } catch (e) {
+      setAccountErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      setAccountBusy(false)
+    }
+  }
   const [customizeHome, setCustomizeHome] = useState(false)
   const [lyricsProvidersOpen, setLyricsProvidersOpen] = useState(false)
   const [albumFavOnly, setAlbumFavOnly] = useState(false)
@@ -314,12 +445,21 @@ export function MainView() {
     hydrateLiked,
   ])
 
-  // Directional page transitions (detail → list = back slide)
-  useEffect(() => {
+  // Directional page transitions (detail → list = back slide).
+  // Layout effect so swipe-back can drop its transform before paint — clearing
+  // earlier flashes the unswiped current page for a frame.
+  useLayoutEffect(() => {
     const prev = prevViewRef.current
     prevViewRef.current = view
     if (prev === view) return
-    const detailViews = new Set(['album', 'artist', 'playlist', 'genre'])
+    if (takeSkipPageAnim()) {
+      setPageAnim('none')
+      // Pane was already slid off + hidden before navigate; just scrub leftovers
+      clearSwipeBackStyles(paneRef.current)
+      return
+    }
+    const historyDir = takeNavDirection()
+    const detailViews = new Set(['album', 'artist', 'playlist', 'genre', 'forYou'])
     const listViews = new Set([
       'albums',
       'artists',
@@ -330,14 +470,16 @@ export function MainView() {
       'search',
       'downloads',
       'stats',
+      'getMusic',
     ])
     let dir: 'forward' | 'back' = 'forward'
-    if (detailViews.has(prev) && listViews.has(view)) dir = 'back'
+    if (historyDir === 'back') dir = 'back'
+    else if (detailViews.has(prev) && listViews.has(view)) dir = 'back'
     else if (listViews.has(prev) && detailViews.has(view)) dir = 'forward'
     else if (prev === 'libraryTools' && view === 'settings') dir = 'back'
     else if (prev === 'settings' || view === 'settings') dir = 'forward'
     setPageAnim(dir)
-    const t = window.setTimeout(() => setPageAnim('none'), 240)
+    const t = window.setTimeout(() => setPageAnim('none'), 720)
     return () => window.clearTimeout(t)
   }, [view])
 
@@ -370,6 +512,10 @@ export function MainView() {
   }
 
   const goBack = () => {
+    if (canGoBack()) {
+      window.history.back()
+      return
+    }
     if (view === 'libraryTools') {
       navigate('settings')
       return
@@ -388,6 +534,7 @@ export function MainView() {
             : 'home',
     )
   }
+  goBackRef.current = goBack
 
   // Desktop: search lives in the header on every view (mobile keeps it on
   // Home/Search only — CSS hides `search-bar--persistent` on small screens).
@@ -420,12 +567,13 @@ export function MainView() {
     view === 'downloads'
 
   return (
-    <main className={`main-view page-anim page-anim--${pageAnim}`}>
-      <header className="main-header">
+    <div className="main-pane" ref={paneRef}>
+      <header className="main-header" ref={headerRef}>
         {(view === 'album' ||
           view === 'artist' ||
           view === 'playlist' ||
           view === 'genre' ||
+          view === 'forYou' ||
           view === 'libraryTools') && (
           <button
             type="button"
@@ -438,8 +586,7 @@ export function MainView() {
         {view === 'home' && (
           <div className="mobile-page-title mobile-page-title--home">
             <h1>
-              {greeting}
-              {displayName ? `, ${displayName}` : ''}
+              {greetingLine}
             </h1>
           </div>
         )}
@@ -504,6 +651,11 @@ export function MainView() {
             <h1>Library tools</h1>
           </div>
         )}
+        {view === 'getMusic' && (
+          <div className="mobile-page-title">
+            <h1>Get music</h1>
+          </div>
+        )}
         {headerSearch}
         {view === 'home' && (
           <div className="header-actions desktop-only">
@@ -548,6 +700,7 @@ export function MainView() {
         </button>
       </header>
 
+      <main className={`main-view page-anim page-anim--${pageAnim}`}>
       <OfflineBanner />
 
       {/* Mobile library segmented control */}
@@ -711,8 +864,7 @@ export function MainView() {
                     </div>
                     <div className="home-greeting">
                       <h1>
-                        {greeting}
-                        {displayName ? `, ${displayName}` : ''}
+                        {greetingLine}
                       </h1>
                       <p>
                         Browse, queue, playlists, radio, and likes — your self-hosted
@@ -806,6 +958,9 @@ export function MainView() {
                     albums={historyAlbums.slice(0, limit)}
                   />
                 )
+              }
+              if (sec.id === 'forYou') {
+                return <ForYouRail key={sec.id} size={sec.size} limit={limit} />
               }
               if (sec.id === 'quickPicks') {
                 return (
@@ -1107,21 +1262,63 @@ export function MainView() {
         <section className="content-section">
           <div className="section-title-row">
             <h2 className="section-title">Playlists</h2>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => setShowCreatePlaylist(true)}
-            >
-              <IconPlus size={14} /> New playlist
-            </button>
+            <div className="playlist-new-actions">
+              {smartPlaylistsAvailable && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setSmartEditor({ existing: null })}
+                >
+                  <IconSparkles size={14} /> Smart
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => setShowCreatePlaylist(true)}
+              >
+                <IconPlus size={14} /> New playlist
+              </button>
+            </div>
           </div>
           <p className="hint section-hint">
-            Create playlists on your Navidrome server, add tracks from any song list
-            (⋯ menu → Add to playlist), and manage them here.
+            Add tracks from any song list (⋯ menu → Add to playlist).
+            {smartPlaylistsAvailable
+              ? ' Smart playlists fill themselves from rules you set — loved tracks, play counts, genres, years and more.'
+              : ''}
           </p>
+          {playlists.length > 1 && (
+            <div className="sort-chips playlist-sort">
+              {(
+                [
+                  ['updated', 'Recently updated'],
+                  ['played', 'Most played'],
+                  ['name', 'A–Z'],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={`library-chip ${playlistSort === id ? 'on' : ''}`}
+                  onClick={() => {
+                    setPlaylistSort(id)
+                    localStorage.setItem('cirrus-playlist-sort', id)
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
           {playlistsLoading && <div className="loading">Loading…</div>}
           <div className="playlist-list">
-            {playlists.map((p) => (
+            {sortedPlaylists.map((p) => {
+              const meta = playlistMeta[p.id]
+              const smart = Boolean(meta?.smart)
+              const updated = formatRelativeTime(
+                smart ? meta?.evaluatedAt || p.changed : p.changed || meta?.updatedAt,
+              )
+              return (
               <div key={p.id} className="playlist-row-wrap">
                 <button
                   type="button"
@@ -1130,12 +1327,32 @@ export function MainView() {
                   {...playlistPress(p)}
                 >
                   <CoverArt id={p.coverArt || p.id} size={120} className="playlist-cover" />
-                  <div>
-                    <div className="playlist-name">{p.name}</div>
+                  <div className="playlist-row-text">
+                    <div className="playlist-name">
+                      {smart && (
+                        <span className="playlist-smart-badge" title="Smart playlist">
+                          <IconSparkles size={12} />
+                        </span>
+                      )}
+                      {p.name}
+                    </div>
                     <div className="playlist-meta">
                       {p.songCount ?? 0} songs
                       {p.duration != null ? ` · ${formatDuration(p.duration)}` : ''}
                     </div>
+                    {playlistSort === 'played' ? (
+                      <div className="playlist-updated">
+                        {playlistPlays[p.id]?.count
+                          ? `${playlistPlays[p.id].count} play${playlistPlays[p.id].count === 1 ? '' : 's'} · last ${formatRelativeTime(new Date(playlistPlays[p.id].lastAt).toISOString())}`
+                          : 'Not played yet'}
+                      </div>
+                    ) : (
+                      updated && (
+                        <div className="playlist-updated">
+                          {smart ? 'Refreshed' : 'Updated'} {updated}
+                        </div>
+                      )
+                    )}
                   </div>
                 </button>
                 <button
@@ -1153,6 +1370,7 @@ export function MainView() {
                     }
                     try {
                       await deletePlaylist(server, p.id)
+                      usePlaylistPlaysStore.getState().forget(p.id)
                       toast('Playlist deleted')
                       void loadPlaylists(server, { force: true })
                     } catch (err) {
@@ -1163,7 +1381,8 @@ export function MainView() {
                   <IconTrash size={16} />
                 </button>
               </div>
-            ))}
+              )
+            })}
             {!playlistsLoading && playlists.length === 0 && (
               <div className="empty empty--rich">
                 <p>No playlists yet.</p>
@@ -1174,6 +1393,15 @@ export function MainView() {
                 >
                   Create your first playlist
                 </button>
+                {smartPlaylistsAvailable && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setSmartEditor({ existing: null })}
+                  >
+                    <IconSparkles size={14} /> Or start a smart playlist
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -1245,7 +1473,11 @@ export function MainView() {
 
       {view === 'stats' && <ListenBrainzStats />}
 
+      {view === 'forYou' && <ForYouPage />}
+
       {view === 'libraryTools' && !direct && user?.isAdmin && <LibraryTools />}
+
+      {view === 'getMusic' && !direct && <GetMusic />}
 
       {view === 'history' && (
         <section className="content-section">
@@ -1310,6 +1542,7 @@ export function MainView() {
                         }
                       }
                     }}
+                    {...songPress(e.song)}
                   >
                     <CoverArt
                       id={e.song.coverArt || e.song.albumId}
@@ -1438,7 +1671,10 @@ export function MainView() {
       )}
 
       {view === 'album' && (
-        <section className="content-section detail">
+        <section
+          className={`content-section detail ${detailWash ? 'detail--washed' : ''}`}
+          style={washStyle}
+        >
           {detailLoading && <div className="loading">Loading…</div>}
           {detailAlbum && (
             <>
@@ -1446,15 +1682,17 @@ export function MainView() {
                 <CoverArt
                   album={detailAlbum}
                   id={detailAlbum.coverArt || detailAlbum.id}
-                  size={400}
+                  size={600}
                   priority
                   className="detail-cover"
                   alt={detailAlbum.name}
                 />
                 <div className="detail-info">
-                  <div className="detail-type">Album</div>
+                  <div className="detail-type">
+                    Album{detailAlbum.year ? ` · ${detailAlbum.year}` : ''}
+                  </div>
                   <h1>{detailAlbum.name}</h1>
-                  <p className="detail-meta">
+                  <p className="detail-artist">
                     {detailAlbum.artistId ? (
                       <button
                         type="button"
@@ -1466,28 +1704,33 @@ export function MainView() {
                     ) : (
                       detailAlbum.artist
                     )}
-                    {detailAlbum.year ? ` · ${detailAlbum.year}` : ''}
-                    {detailAlbum.songCount != null
-                      ? ` · ${detailAlbum.songCount} tracks`
-                      : ''}
-                    {detailAlbum.duration != null
-                      ? ` · ${formatDuration(detailAlbum.duration)}`
-                      : ''}
+                  </p>
+                  <p className="detail-meta">
+                    {[
+                      detailAlbum.songCount != null
+                        ? `${detailAlbum.songCount} song${detailAlbum.songCount === 1 ? '' : 's'}`
+                        : '',
+                      detailAlbum.duration != null ? formatDuration(detailAlbum.duration) : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
                   </p>
                   <div className="detail-actions">
                     <button
                       type="button"
-                      className="btn btn-primary"
+                      className="btn btn-primary detail-act--play"
+                      aria-label="Play"
                       onClick={() => {
                         const songs = detailAlbum.song ?? []
                         if (songs.length) playQueue(songs, 0)
                       }}
                     >
-                      <IconPlay size={16} /> Play
+                      <IconPlay size={16} /> <span className="btn-label">Play</span>
                     </button>
                     <button
                       type="button"
-                      className="btn btn-secondary"
+                      className="btn btn-secondary detail-act--shuffle"
+                      aria-label="Shuffle"
                       onClick={() => {
                         const songs = [...(detailAlbum.song ?? [])]
                         for (let i = songs.length - 1; i > 0; i--) {
@@ -1497,11 +1740,12 @@ export function MainView() {
                         if (songs.length) playQueue(songs, 0)
                       }}
                     >
-                      <IconShuffle size={16} /> Shuffle
+                      <IconShuffle size={16} /> <span className="btn-label">Shuffle</span>
                     </button>
                     <button
                       type="button"
-                      className="btn btn-secondary"
+                      className="btn btn-secondary detail-act--queue"
+                      aria-label="Add to queue"
                       onClick={() => {
                         const songs = detailAlbum.song ?? []
                         if (songs.length) {
@@ -1510,11 +1754,11 @@ export function MainView() {
                         }
                       }}
                     >
-                      <IconQueue size={16} /> Queue
+                      <IconQueue size={16} /> <span className="btn-label">Queue</span>
                     </button>
                     <button
                       type="button"
-                      className="btn btn-secondary"
+                      className="btn btn-secondary detail-act--desktop"
                       onClick={() => {
                         const songs = detailAlbum.song ?? []
                         if (songs.length) {
@@ -1533,6 +1777,14 @@ export function MainView() {
                       coverArt={detailAlbum.coverArt || detailAlbum.id}
                       songs={detailAlbum.song ?? []}
                     />
+                    <button
+                      type="button"
+                      className="btn btn-secondary detail-act--more"
+                      aria-label="More"
+                      onClick={() => openActionSheet({ kind: 'album', album: detailAlbum })}
+                    >
+                      <IconMore size={18} />
+                    </button>
                   </div>
                 </div>
               </div>
@@ -1571,7 +1823,8 @@ export function MainView() {
                   <div className="detail-actions">
                     <button
                       type="button"
-                      className="btn btn-primary"
+                      className="btn btn-primary detail-act--play"
+                      aria-label="Play"
                       onClick={async () => {
                         const albums = detailArtist.album ?? []
                         if (!albums.length) return
@@ -1589,11 +1842,12 @@ export function MainView() {
                         }
                       }}
                     >
-                      <IconPlay size={16} /> Play
+                      <IconPlay size={16} /> <span className="btn-label">Play</span>
                     </button>
                     <button
                       type="button"
-                      className="btn btn-secondary"
+                      className="btn btn-secondary detail-act--shuffle"
+                      aria-label="Shuffle"
                       onClick={async () => {
                         const albums = detailArtist.album ?? []
                         const songs: Song[] = []
@@ -1613,11 +1867,12 @@ export function MainView() {
                         else toast('Could not load songs for shuffle')
                       }}
                     >
-                      <IconShuffle size={16} /> Shuffle
+                      <IconShuffle size={16} /> <span className="btn-label">Shuffle</span>
                     </button>
                     <button
                       type="button"
-                      className="btn btn-secondary"
+                      className="btn btn-secondary detail-act--queue"
+                      aria-label="Artist radio"
                       onClick={async () => {
                         let similar = artistTopSongs[0]
                           ? await getSimilarSongs2(server, artistTopSongs[0].id, 40)
@@ -1629,7 +1884,7 @@ export function MainView() {
                         }
                       }}
                     >
-                      <IconRadio size={16} /> Radio
+                      <IconRadio size={16} /> <span className="btn-label">Radio</span>
                     </button>
                   </div>
                 </div>
@@ -1647,20 +1902,31 @@ export function MainView() {
       )}
 
       {view === 'playlist' && (
-        <section className="content-section detail">
+        <section
+          className={`content-section detail ${detailWash ? 'detail--washed' : ''}`}
+          style={washStyle}
+        >
           {detailLoading && <div className="loading">Loading…</div>}
           {detailPlaylist && (
             <>
               <div className="detail-hero">
                 <CoverArt
                   id={detailPlaylist.coverArt || detailPlaylist.id}
-                  size={300}
+                  size={600}
                   priority
                   className="detail-cover"
                   alt={detailPlaylist.name}
                 />
                 <div className="detail-info">
-                  <div className="detail-type">Playlist</div>
+                  <div className="detail-type">
+                    {detailMeta?.smart ? (
+                      <>
+                        <IconSparkles size={12} /> Smart playlist
+                      </>
+                    ) : (
+                      'Playlist'
+                    )}
+                  </div>
                   <h1>{detailPlaylist.name}</h1>
                   <p className="detail-meta">
                     {detailPlaylist.songCount ?? detailPlaylist.entry?.length ?? 0} songs
@@ -1668,41 +1934,59 @@ export function MainView() {
                       ? ` · ${formatDuration(detailPlaylist.duration)}`
                       : ''}
                   </p>
+                  {detailUpdated && <p className="detail-updated">{detailUpdated}</p>}
+                  {detailPlaylist.comment && (
+                    <p className="detail-comment">{detailPlaylist.comment}</p>
+                  )}
                   <div className="detail-actions">
                     <button
                       type="button"
-                      className="btn btn-primary"
+                      className="btn btn-primary detail-act--play"
+                      aria-label="Play"
                       onClick={() => {
                         const songs = detailPlaylist.entry ?? []
-                        if (songs.length) playQueue(songs, 0)
+                        if (songs.length) playQueue(songs, 0, playlistPlayOpts)
                       }}
                     >
-                      <IconPlay size={16} /> Play
+                      <IconPlay size={16} /> <span className="btn-label">Play</span>
                     </button>
                     <button
                       type="button"
-                      className="btn btn-secondary"
+                      className="btn btn-secondary detail-act--shuffle"
+                      aria-label="Shuffle"
                       onClick={() => {
                         const songs = [...(detailPlaylist.entry ?? [])]
                         for (let i = songs.length - 1; i > 0; i--) {
                           const j = Math.floor(Math.random() * (i + 1))
                           ;[songs[i], songs[j]] = [songs[j], songs[i]]
                         }
-                        if (songs.length) playQueue(songs, 0)
+                        if (songs.length) playQueue(songs, 0, playlistPlayOpts)
                       }}
                     >
-                      <IconShuffle size={16} /> Shuffle
+                      <IconShuffle size={16} /> <span className="btn-label">Shuffle</span>
                     </button>
+                    {detailMeta?.smart ? (
+                      <button
+                        type="button"
+                        className="btn btn-secondary detail-act--edit"
+                        aria-label="Edit rules"
+                        onClick={() => setSmartEditor({ existing: detailMeta })}
+                      >
+                        <IconSparkles size={16} /> <span className="btn-label">Edit rules</span>
+                      </button>
+                    ) : detailMeta?.sync || detailPlaylist.readonly ? null : (
+                      <button
+                        type="button"
+                        className="btn btn-secondary detail-act--edit"
+                        aria-label="Add songs"
+                        onClick={() => setAddSongs([])}
+                      >
+                        <IconPlusCircle size={16} /> <span className="btn-label">Add songs</span>
+                      </button>
+                    )}
                     <button
                       type="button"
-                      className="btn btn-secondary"
-                      onClick={() => setAddSongs([])}
-                    >
-                      <IconPlusCircle size={16} /> Add songs
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
+                      className="btn btn-secondary detail-act--desktop"
                       onClick={() => {
                         const songs = detailPlaylist.entry ?? []
                         if (songs.length) {
@@ -1721,10 +2005,37 @@ export function MainView() {
                       coverArt={detailPlaylist.coverArt || detailPlaylist.id}
                       songs={detailPlaylist.entry ?? []}
                     />
+                    <button
+                      type="button"
+                      className="btn btn-secondary detail-act--more"
+                      aria-label="More"
+                      onClick={() => openActionSheet({ kind: 'playlist', playlist: detailPlaylist })}
+                    >
+                      <IconMore size={18} />
+                    </button>
                   </div>
                 </div>
               </div>
-              <SongTable songs={detailPlaylist.entry ?? []} />
+              {detailRules && (
+                <div className="smart-rules-summary">
+                  <div className="smart-rules-head">
+                    Songs matching {detailRules.match === 'all' ? 'all' : 'any'} of
+                  </div>
+                  <ul>
+                    {detailRules.conditions.map((c, i) => (
+                      <li key={i}>{c}</li>
+                    ))}
+                  </ul>
+                  {detailRules.extras.length > 0 && (
+                    <div className="smart-rules-extras">
+                      {detailRules.extras.map((x) => (
+                        <span key={x}>{x}</span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              <SongTable songs={detailPlaylist.entry ?? []} playOpts={playlistPlayOpts} />
             </>
           )}
         </section>
@@ -1733,8 +2044,8 @@ export function MainView() {
       {view === 'settings' && (
         <section className="content-section you-page">
           <div className="you-hero">
-            <div className="you-avatar">
-              <IconCirrusMark size={32} />
+            <div className={`you-avatar ${youInitial ? 'you-avatar--initial' : ''}`}>
+              {youInitial || <IconCirrusMark size={32} />}
             </div>
             <div>
               <h2 className="you-name">
@@ -1762,6 +2073,26 @@ export function MainView() {
           </div>
 
           {!direct && user?.isAdmin && <AdminPanel />}
+
+          {!direct && (
+            <div className="prefs-card">
+              <div className="prefs-card-head">
+                <IconDownload size={16} />
+                <h3>Get music</h3>
+              </div>
+              <button
+                type="button"
+                className="prefs-row tools-job-row"
+                onClick={() => navigate('getMusic')}
+              >
+                <div className="prefs-label">
+                  <strong>Request songs, albums & artists</strong>
+                  <span>Priority Lidarr + Soulseek downloads, with live progress</span>
+                </div>
+                <IconChevronLeft size={16} style={{ transform: 'rotate(180deg)' }} />
+              </button>
+            </div>
+          )}
 
           {!direct && user?.isAdmin && (
             <div className="prefs-card">
@@ -1856,39 +2187,15 @@ export function MainView() {
               <input
                 value={displayNameDraft}
                 onChange={(e) => setDisplayNameDraft(e.target.value)}
+                onBlur={() => void saveDisplayName()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') e.currentTarget.blur()
+                }}
+                enterKeyHint="done"
                 placeholder={user?.username || 'Your name'}
                 maxLength={64}
               />
             </label>
-            <div className="prefs-actions">
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                disabled={accountBusy}
-                onClick={async () => {
-                  setAccountBusy(true)
-                  setAccountErr(null)
-                  setAccountMsg(null)
-                  try {
-                    prefs.setDisplayName(displayNameDraft.trim())
-                    if (direct) {
-                      setAccountMsg('Display name saved on this device')
-                    } else {
-                      const { user: u } = await updateProfile(displayNameDraft.trim())
-                      setUser(u)
-                      await prefs.pushToCloud()
-                      setAccountMsg('Profile saved to your account')
-                    }
-                  } catch (e) {
-                    setAccountErr(e instanceof Error ? e.message : String(e))
-                  } finally {
-                    setAccountBusy(false)
-                  }
-                }}
-              >
-                Save profile
-              </button>
-            </div>
 
             {!direct && (
             <>
@@ -2012,13 +2319,41 @@ export function MainView() {
               </select>
             </div>
 
-            <div className="prefs-row prefs-row--stack">
+            <button
+              type="button"
+              className="prefs-row prefs-row--button"
+              onClick={() => setNavSlotsOpen(true)}
+            >
               <div className="prefs-label">
-                <strong>Bottom navigation</strong>
+                <strong>Tab bar</strong>
                 <span>
-                  Choose which pages appear on the mobile tab bar (3–5 slots)
+                  {prefs.mobileNavSlots
+                    .map((slot) => MOBILE_NAV_OPTIONS.find((o) => o.id === slot)?.label ?? slot)
+                    .join(' · ')}
                 </span>
               </div>
+              <span className="prefs-tab-preview" aria-hidden>
+                {prefs.mobileNavSlots.map((slot, i) => (
+                  <i key={`${slot}-${i}`} className={i === 0 ? 'on' : ''} />
+                ))}
+              </span>
+              <IconChevronRight size={16} className="prefs-chevron" />
+            </button>
+            <BottomSheet
+              open={navSlotsOpen}
+              onClose={() => setNavSlotsOpen(false)}
+              title="Tab bar"
+              fit
+            >
+              <div className="prefs-nav-sheet">
+                <div className="prefs-nav-preview" aria-hidden>
+                  {prefs.mobileNavSlots.map((slot, i) => (
+                    <span key={`${slot}-${i}`} className={i === 0 ? 'on' : ''}>
+                      {MOBILE_NAV_OPTIONS.find((o) => o.id === slot)?.label ?? slot}
+                    </span>
+                  ))}
+                </div>
+                <p className="prefs-nav-hint">Choose 3–5 pages for the bottom tab bar.</p>
               <div className="prefs-nav-slots">
                 {prefs.mobileNavSlots.map((slot, index) => (
                   <label key={`nav-slot-${index}`} className="prefs-nav-slot">
@@ -2073,12 +2408,16 @@ export function MainView() {
                   Reset
                 </button>
               </div>
-            </div>
+              </div>
+            </BottomSheet>
 
             <label className="prefs-toggle">
               <div className="prefs-label">
                 <strong>Lively UI</strong>
-                <span>Staggered cards, soft motion, press feedback</span>
+                <span>
+                  Blurred cover behind every page, Now Playing-style glass,
+                  soft motion and press feedback
+                </span>
               </div>
               <input
                 type="checkbox"
@@ -2122,8 +2461,9 @@ export function MainView() {
               <div className="prefs-label">
                 <strong>Stream quality</strong>
                 <span>
-                  High/Medium start smoother on phones. Original (FLAC) is best quality
-                  but can stutter on cold start.
+                  High/Medium start smoother on phones. On iPhone, Original is
+                  delivered as MP3 320 off the home network (FLAC/Opus need that) —
+                  turn on Lossless on LAN below for true originals at home.
                 </span>
               </div>
               <select
@@ -2144,7 +2484,8 @@ export function MainView() {
                 <strong>Lossless on home network</strong>
                 <span>
                   Stream original files (FLAC, untouched) while connected over LAN;
-                  the quality above applies everywhere else
+                  the quality above applies everywhere else. This is what makes
+                  Original show as full quality on iPhone at home.
                 </span>
               </div>
               <input
@@ -2315,7 +2656,7 @@ export function MainView() {
             <label className="prefs-toggle">
               <div className="prefs-label">
                 <strong>Scrobble to server</strong>
-                <span>Report plays to Navidrome / Subsonic for play counts</span>
+                <span>Report plays to your server for play counts and listen history</span>
               </div>
               <input
                 type="checkbox"
@@ -2327,7 +2668,8 @@ export function MainView() {
               <div className="prefs-label">
                 <strong>ListenBrainz username</strong>
                 <span>
-                  Powers the Stats page — top tracks, albums, artists and recent listens
+                  Pulls plays from other apps into your Cirrus history; Stats reads ListenBrainz
+                  directly if Cirrus has none
                 </span>
               </div>
               <div className="lb-prefs-field">
@@ -2357,6 +2699,7 @@ export function MainView() {
                 )}
               </div>
             </div>
+            <ListenHistorySettings />
 
             <label className="prefs-toggle">
               <div className="prefs-label">
@@ -2572,6 +2915,22 @@ export function MainView() {
         />
       )}
 
+      {smartEditor && (
+        <SmartPlaylistEditor
+          existing={smartEditor.existing}
+          playlists={playlists}
+          onClose={() => setSmartEditor(null)}
+          onSaved={(pl) => {
+            const editing = Boolean(smartEditor.existing)
+            setSmartEditor(null)
+            setPlaylistMeta(pl)
+            toast(editing ? 'Rules saved' : 'Smart playlist created')
+            void loadPlaylists(server, { force: true })
+            void loadPlaylist(server, pl.id)
+          }}
+        />
+      )}
+
       {addSongs && detailPlaylist && (
         <PlaylistEditor
           mode="add-to"
@@ -2585,6 +2944,7 @@ export function MainView() {
           }}
         />
       )}
-    </main>
+      </main>
+    </div>
   )
 }

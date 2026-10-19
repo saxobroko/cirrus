@@ -33,18 +33,20 @@
   --radius-sm: 10px;
   --radius-lg: 22px;
 
-  /* Motion — UIKit-ish: snappy out, decisive in (not bouncy springs) */
-  --ease-out: cubic-bezier(0.2, 0, 0, 1);
-  --ease-in: cubic-bezier(0.3, 0, 1, 1);
+  /* Motion — fluid settle (matches Now Playing / remote rise-in) */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
   --ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
-  /* Keep --ease-spring as alias so legacy rules stay calm */
-  --ease-spring: var(--ease-out);
-  --dur-tap: 100ms;
-  --dur-fast: 160ms;
-  --dur-page: 220ms;
-  --dur-sheet: 320ms;
-  --dur-sheet-out: 240ms;
-  --dur-theme: 320ms;
+  --ease-settle: cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* Keep --ease-spring as alias so legacy rules stay fluid */
+  --ease-spring: var(--ease-settle);
+  --dur-tap: 180ms;
+  --dur-fast: 280ms;
+  --dur-page: 480ms;
+  --dur-rise: 650ms;
+  --dur-sheet: 440ms;
+  --dur-sheet-out: 360ms;
+  --dur-theme: 700ms;
 
   --sidebar-w: 248px;
   --player-h: 92px;
@@ -58,7 +60,8 @@
 
   /* Per-track ambient tint (set from PlayerBar): a hue offset in
      degrees, mixed straight into the aurora gradient colors. Deliberately
-     not a hue-rotate() filter — see the aurora block below. */
+     not a hue-rotate() filter — see the aurora block below.
+     Registered below so track changes crossfade instead of snapping. */
   --tint-h: 0;
 
   font-family: var(--font);
@@ -70,6 +73,13 @@
   font-weight: 400;
   color: var(--text);
   background: var(--bg);
+}
+
+/* Smooth crossfade when PlayerBar updates --tint-h between tracks */
+@property --tint-h {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
 }
 
 *,
@@ -347,6 +357,9 @@ button {
   background: none;
   /* Prevent double-tap zoom delay on controls */
   touch-action: manipulation;
+  /* Press-and-hold opens action sheets — never start a text selection */
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 a {

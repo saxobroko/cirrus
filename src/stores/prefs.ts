@@ -20,6 +20,7 @@ export type MobileNavSlotId =
   | 'history'
   | 'stats'
   | 'downloads'
+  | 'getMusic'
   | 'queue'
   | 'settings'
 
@@ -45,6 +46,7 @@ export const MOBILE_NAV_OPTIONS: {
   { id: 'history', label: 'History' },
   { id: 'stats', label: 'Stats (ListenBrainz)' },
   { id: 'downloads', label: 'Downloads' },
+  { id: 'getMusic', label: 'Get music (requests)' },
   { id: 'queue', label: 'Queue' },
   { id: 'settings', label: 'You / Settings' },
 ]
@@ -127,6 +129,7 @@ export type HomeSectionId =
   | 'hero'
   | 'jumpBackIn'
   | 'recentAlbums'
+  | 'forYou'
   | 'quickPicks'
   | 'recentlyAdded'
   | 'heavyRotation'
@@ -148,19 +151,22 @@ export const DEFAULT_HOME_SECTIONS: HomeSectionConfig[] = [
   { id: 'hero', visible: true, order: 0, size: 'comfortable' },
   { id: 'jumpBackIn', visible: true, order: 1, size: 'comfortable' },
   { id: 'recentAlbums', visible: true, order: 2, size: 'comfortable' },
-  { id: 'quickPicks', visible: true, order: 3, size: 'comfortable' },
-  { id: 'becauseYouPlayed', visible: true, order: 4, size: 'comfortable' },
-  { id: 'recentlyAdded', visible: true, order: 5, size: 'comfortable' },
-  { id: 'heavyRotation', visible: true, order: 6, size: 'comfortable' },
-  { id: 'rediscover', visible: true, order: 7, size: 'comfortable' },
-  { id: 'deepCuts', visible: true, order: 8, size: 'comfortable' },
-  { id: 'likes', visible: true, order: 9, size: 'comfortable' },
+  // Listed before quickPicks so saved layouts (where quickPicks is also 3) keep it above
+  { id: 'forYou', visible: true, order: 3, size: 'comfortable' },
+  { id: 'quickPicks', visible: true, order: 4, size: 'comfortable' },
+  { id: 'becauseYouPlayed', visible: true, order: 5, size: 'comfortable' },
+  { id: 'recentlyAdded', visible: true, order: 6, size: 'comfortable' },
+  { id: 'heavyRotation', visible: true, order: 7, size: 'comfortable' },
+  { id: 'rediscover', visible: true, order: 8, size: 'comfortable' },
+  { id: 'deepCuts', visible: true, order: 9, size: 'comfortable' },
+  { id: 'likes', visible: true, order: 10, size: 'comfortable' },
 ]
 
 export const HOME_SECTION_LABELS: Record<HomeSectionId, string> = {
   hero: 'Greeting & shortcuts',
   jumpBackIn: 'Jump back in',
   recentAlbums: 'Recent albums',
+  forYou: 'For you (from your ratings)',
   quickPicks: 'Quick picks',
   becauseYouPlayed: 'Because you played…',
   recentlyAdded: 'New in your library',

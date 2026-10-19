@@ -8,10 +8,14 @@ import { useToastStore } from '../stores/toast'
 import {
   collectionKey,
   collectionStatus,
+  isPlaybackCacheOnly,
   useDownloadProgress,
   useDownloadsStore,
   type CollectionKind,
+  type DownloadCollection,
 } from '../stores/downloads'
+import { useLongPress } from '../lib/use-long-press'
+import { openActionSheet } from '../stores/actionSheet'
 import type { DownloadQuality } from '../api/subsonic'
 import { useNetworkStore } from '../lib/network'
 import { clearCoverCache } from '../lib/cover-cache'
@@ -76,7 +80,7 @@ export function CollectionDownloadButton({
 
   if (!offlineSupported()) return null
 
-  const cls = `btn ${compact ? 'btn-sm' : ''} download-btn`
+  const cls = `btn ${compact ? 'btn-sm' : ''} download-btn detail-act--download`
   const start = () => {
     if (!server || !songs.length) return
     void downloadCollection(server, { kind, id, name, subtitle, coverArt }, songs)
@@ -91,7 +95,7 @@ export function CollectionDownloadButton({
         disabled={offline || !songs.length}
         onClick={start}
       >
-        <IconDownload size={compact ? 14 : 16} /> Download
+        <IconDownload size={compact ? 14 : 16} /> <span className="btn-label">Download</span>
       </button>
     )
   }
@@ -110,7 +114,9 @@ export function CollectionDownloadButton({
         title="Stop downloading"
       >
         <span className="download-spinner" aria-hidden />
-        {status.done}/{status.total}
+        <span className="btn-label">
+          {status.done}/{status.total}
+        </span>
       </button>
     )
   }
@@ -122,14 +128,14 @@ export function CollectionDownloadButton({
         disabled={offline}
         onClick={() => server && void retryFailed(server)}
       >
-        <IconRefresh size={compact ? 14 : 16} /> Retry {status.failed}
+        <IconRefresh size={compact ? 14 : 16} /> <span className="btn-label">Retry {status.failed}</span>
       </button>
     )
   }
   if (missing > 0 && !offline) {
     return (
       <button type="button" className={`${cls} btn-secondary`} onClick={start}>
-        <IconDownload size={compact ? 14 : 16} /> Download {missing} more
+        <IconDownload size={compact ? 14 : 16} /> <span className="btn-label">Download {missing} more</span>
       </button>
     )
   }
@@ -142,7 +148,7 @@ export function CollectionDownloadButton({
       }}
       title="Downloaded — tap to remove"
     >
-      <IconCheck size={compact ? 14 : 16} /> Downloaded
+      <IconCheck size={compact ? 14 : 16} /> <span className="btn-label">Downloaded</span>
     </button>
   )
 }
@@ -188,6 +194,59 @@ function useOfflineUsage(dep: unknown): OfflineUsage | null {
   return usage
 }
 
+export function DownloadsEmpty({ freeBytes }: { freeBytes?: number }) {
+  const server = useConfigStore((s) => s.server)
+  const frequent = useLibraryStore((s) => s.frequentAlbums)
+  const recent = useLibraryStore((s) => s.recentAlbums)
+  const loadAlbum = useLibraryStore((s) => s.loadAlbum)
+  const navigate = useLibraryStore((s) => s.navigate)
+  const picks = (frequent.length ? frequent : recent).slice(0, 2)
+  const [figure, unit] = freeBytes ? formatBytes(freeBytes).split(' ') : []
+
+  return (
+    <div className="matte-empty" role="status">
+      {figure && (
+        <>
+          <div className="matte-empty-figure">
+            {figure}
+            <small>{unit}</small>
+          </div>
+          <div className="kicker matte-empty-kicker">free on this iPhone</div>
+        </>
+      )}
+      <h3 className="matte-empty-title">Nothing downloaded yet</h3>
+      <p className="matte-empty-body">
+        Keep albums and playlists on this iPhone for flights and bad signal.
+      </p>
+      {picks.length > 0 ? (
+        <div className="matte-empty-cards">
+          {picks.map((album) => (
+            <button
+              key={album.id}
+              type="button"
+              className="matte-card"
+              onClick={() => server && void loadAlbum(server, album.id)}
+            >
+              <CoverArt id={album.coverArt || album.id} size={96} className="matte-card-art" alt="" />
+              <span className="matte-card-text">
+                <strong>{album.name}</strong>
+                <span>{album.artist}</span>
+              </span>
+              <span className="glass-round matte-card-action" aria-hidden>
+                <IconDownload size={16} />
+              </span>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => navigate('albums')}>
+          Browse albums
+        </button>
+      )}
+    </div>
+  )
+}
+
 export function DownloadsView() {
   const server = useConfigStore((s) => s.server)
   const { tracks, collections, jobs } = useDownloadsStore(
@@ -205,10 +264,24 @@ export function DownloadsView() {
   const navigate = useLibraryStore((s) => s.navigate)
   const loadAlbum = useLibraryStore((s) => s.loadAlbum)
   const loadPlaylist = useLibraryStore((s) => s.loadPlaylist)
+  const press = useLongPress<DownloadCollection>((c) => {
+    if (c.kind === 'album') {
+      openActionSheet({
+        kind: 'album',
+        album: { id: c.id, name: c.name, artist: c.subtitle, coverArt: c.coverArt },
+      })
+    } else if (c.kind === 'playlist') {
+      openActionSheet({
+        kind: 'playlist',
+        playlist: { id: c.id, name: c.name, comment: c.subtitle, coverArt: c.coverArt },
+      })
+    }
+  })
 
   const songs = useMemo(
     () =>
       Object.values(tracks)
+        .filter((t) => !isPlaybackCacheOnly(t.refs))
         .sort((a, b) => b.addedAt - a.addedAt)
         .map((t) => t.song),
     [tracks],
@@ -218,7 +291,7 @@ export function DownloadsView() {
     () => Object.values(collections).sort((a, b) => b.addedAt - a.addedAt),
     [collections],
   )
-  const jobList = Object.values(jobs)
+  const jobList = Object.values(jobs).filter((j) => !isPlaybackCacheOnly(j.refs))
   const pending = jobList.filter((j) => j.status === 'queued')
   const failed = jobList.filter((j) => j.status === 'failed')
   const active = Object.values(progress)
@@ -272,7 +345,7 @@ export function DownloadsView() {
           </div>
         )}
       </div>
-      <p className="hint section-hint">
+      <p className={`hint section-hint ${songs.length === 0 ? 'section-hint--empty' : ''}`}>
         {songs.length} song{songs.length === 1 ? '' : 's'}
         {usage ? ` · ${formatBytes(usage.tracksBytes + usage.pinnedCoversBytes)}` : ''}
         {usage?.freeBytes ? ` · ${formatBytes(usage.freeBytes)} free on this iPhone` : ''}
@@ -338,16 +411,7 @@ export function DownloadsView() {
       )}
 
       {songs.length === 0 && pending.length === 0 && (
-        <EmptyState
-          icon={<IconDownload size={28} />}
-          title="Nothing downloaded yet"
-          body="Open an album or playlist and tap Download to keep it on this iPhone for offline listening."
-          primary={
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => navigate('albums')}>
-              Browse albums
-            </button>
-          }
-        />
+        <DownloadsEmpty freeBytes={usage?.freeBytes} />
       )}
 
       {collectionList.length > 0 && (
@@ -363,6 +427,7 @@ export function DownloadsView() {
                     type="button"
                     className="history-row-main"
                     onClick={() => openCollection(c.kind, c.id)}
+                    {...press(c)}
                   >
                     <CoverArt id={c.coverArt} size={80} className="history-cover" alt="" />
                     <div>

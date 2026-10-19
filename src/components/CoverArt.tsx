@@ -4,10 +4,12 @@ import { useConfigStore } from '../stores/config'
 import { useEnrichmentStore } from '../stores/enrichment'
 import { coverArtUrl } from '../api/subsonic'
 import {
-  cachedCoverSrc,
+  bestCachedCover,
   coverCacheEnabled,
   ensureCoverCached,
   forgetCachedCoverSrc,
+  hasCoverAtLeast,
+  THUMB_COVER_SIZE,
   useCoverCacheStore,
 } from '../lib/cover-cache'
 import { useNetworkStore } from '../lib/network'
@@ -52,6 +54,8 @@ interface CoverArtProps {
   priority?: boolean
 }
 
+type SizedSrc = { src: string; size: number }
+
 export function CoverArt({
   id,
   size = 300,
@@ -77,6 +81,8 @@ export function CoverArt({
   const externalUrl = songExternal || albumExternal
   const requestSize = coverRequestSize(size)
   const serverSrc = server && id ? coverArtUrl(server, id, requestSize) : null
+  const thumbSrc = server && id ? coverArtUrl(server, id, THUMB_COVER_SIZE) : null
+  const wantsProgressive = requestSize > THUMB_COVER_SIZE
 
   const [localFailed, setLocalFailed] = useState(false)
   const [visible, setVisible] = useState(priority)
@@ -86,41 +92,124 @@ export function CoverArt({
   const nativeCache = coverCacheEnabled()
   const cacheReady = useCoverCacheStore((s) => s.ready)
   const offline = useNetworkStore((s) => s.offline)
-  // Bumped when a purged disk file is forgotten so diskSrc is recomputed
+  // Bumped when a purged disk file is forgotten so diskBest is recomputed
   const [, setDiskRetry] = useState(0)
-  const diskSrc =
-    nativeCache && cacheReady && id ? cachedCoverSrc(id, requestSize) : null
-  const [fetchedSrc, setFetchedSrc] = useState<string | null>(null)
+  const diskBest =
+    nativeCache && cacheReady && id ? bestCachedCover(id, requestSize) : null
+  const [fetched, setFetched] = useState<SizedSrc | null>(null)
+  const [webSrc, setWebSrc] = useState<SizedSrc | null>(null)
   const [nativeFailed, setNativeFailed] = useState(false)
 
   useEffect(() => {
     setLocalFailed(false)
-    setFetchedSrc(null)
+    setFetched(null)
     setNativeFailed(false)
+    setWebSrc(null)
   }, [id, song?.id, album?.id, requestSize])
 
+  // Progressive native fetch: paint any on-disk size immediately, then pull a
+  // tiny thumb (if needed) and finally the display bucket. Non-downloaded
+  // covers stay in the browsing cache once seen — revisits should not blank.
+  //
+  // Deps intentionally omit diskBest: updating the in-memory index after the
+  // thumb lands must not cancel the in-flight display-size download.
   useEffect(() => {
     if (!nativeCache || !cacheReady || !visible || !server || !id) return
-    if (diskSrc || offline) return
+    if (offline) return
+    if (hasCoverAtLeast(id, requestSize)) return
+
     let cancelled = false
-    ensureCoverCached(server, id, requestSize)
-      .then((src) => {
+    ;(async () => {
+      try {
+        if (!hasCoverAtLeast(id, THUMB_COVER_SIZE) && wantsProgressive) {
+          const thumb = await ensureCoverCached(server, id, THUMB_COVER_SIZE)
+          if (cancelled) return
+          if (thumb) setFetched({ src: thumb, size: THUMB_COVER_SIZE })
+        }
+        if (hasCoverAtLeast(id, requestSize)) return
+        const full = await ensureCoverCached(server, id, requestSize)
         if (cancelled) return
-        if (src) setFetchedSrc(src)
-        else setNativeFailed(true)
-      })
-      .catch(() => {
-        if (!cancelled) setNativeFailed(true)
-      })
+        if (full) setFetched({ src: full, size: requestSize })
+        else if (!bestCachedCover(id, requestSize)) setNativeFailed(true)
+      } catch {
+        if (!cancelled && !bestCachedCover(id, requestSize)) setNativeFailed(true)
+      }
+    })()
+
     return () => {
       cancelled = true
     }
-  }, [nativeCache, cacheReady, visible, server, id, requestSize, diskSrc, offline])
+  }, [
+    nativeCache,
+    cacheReady,
+    visible,
+    server,
+    id,
+    requestSize,
+    wantsProgressive,
+    offline,
+  ])
 
-  // What to show for the server cover; null while the native fetch is pending
-  const serverDisplay = nativeCache
-    ? diskSrc || fetchedSrc || (nativeFailed && !offline ? serverSrc : null)
-    : serverSrc
+  // Web progressive: paint the tiny URL first, swap when the display size loads.
+  // The service worker is cache-first for getCoverArt, so revisits stay instant.
+  // If the display URL is already in memory/HTTP cache, skip the thumb→blur path
+  // (that flicker is obvious when remounting home after swipe-back).
+  useEffect(() => {
+    if (nativeCache || !visible) return
+    if (!serverSrc) {
+      setWebSrc(null)
+      return
+    }
+    if (!wantsProgressive || !thumbSrc) {
+      setWebSrc({ src: serverSrc, size: requestSize })
+      return
+    }
+
+    let cancelled = false
+    const probe = new Image()
+    probe.src = serverSrc
+    if (probe.complete && probe.naturalWidth > 2) {
+      setWebSrc({ src: serverSrc, size: requestSize })
+      return
+    }
+
+    setWebSrc({ src: thumbSrc, size: THUMB_COVER_SIZE })
+    const img = new Image()
+    img.decoding = 'async'
+    img.onload = () => {
+      if (!cancelled) setWebSrc({ src: serverSrc, size: requestSize })
+    }
+    img.onerror = () => {
+      /* keep thumb */
+    }
+    img.src = serverSrc
+    return () => {
+      cancelled = true
+      img.onload = null
+      img.onerror = null
+    }
+  }, [nativeCache, visible, serverSrc, thumbSrc, wantsProgressive, requestSize])
+
+  // Pick the sharpest local source we have (disk or progressive fetch).
+  const nativeBest: SizedSrc | null = (() => {
+    if (!nativeCache) return null
+    if (diskBest && fetched) {
+      return fetched.size >= diskBest.size ? fetched : diskBest
+    }
+    return fetched ?? diskBest
+  })()
+
+  // Native shell: only local file URLs — never put an http coverArt URL in <img>
+  // (that would re-stream art that is already pinned/cached for downloads).
+  const serverDisplay = nativeCache ? (nativeBest?.src ?? null) : (webSrc?.src ?? null)
+  // Soft blur only for the tiny first paint — not for near-display upgrades (300→400)
+  const lowRes = nativeCache
+    ? Boolean(
+        nativeBest &&
+          nativeBest.size <= THUMB_COVER_SIZE &&
+          requestSize > THUMB_COVER_SIZE,
+      )
+    : Boolean(webSrc && webSrc.size <= THUMB_COVER_SIZE && requestSize > THUMB_COVER_SIZE)
 
   // Only load / enrich when the cover is near the viewport (grids can be huge).
   // Always fall back to visible after a beat so IntersectionObserver edge-cases
@@ -161,10 +250,13 @@ export function CoverArt({
 
   // Online art only when local is missing/failed (or explicitly preferred).
   // Keeps correct embedded covers; fills gaps for untagged files.
+  const localCoverFailed =
+    localFailed || (nativeCache && nativeFailed && !nativeBest)
   useEffect(() => {
     if (!visible || !enabled) return
     if (externalUrl) return
-    if (serverSrc && !localFailed && !preferExternal) return
+    if (serverDisplay && !localCoverFailed && !preferExternal) return
+    if (!nativeCache && serverSrc && !localFailed && !preferExternal) return
     if (!song && !album) return
 
     let cancelled = false
@@ -185,19 +277,22 @@ export function CoverArt({
     enabled,
     externalUrl,
     serverSrc,
+    serverDisplay,
     localFailed,
+    localCoverFailed,
     preferExternal,
+    nativeCache,
     song,
     album,
     ensureCover,
     ensureAlbumCover,
   ])
 
-  // Prefer real server art; external only after local failure or preferExternal
+  // Prefer on-disk / native-cached server art; external only after failure
   const src =
     preferExternal && externalUrl
       ? externalUrl
-      : !localFailed && serverSrc
+      : serverDisplay && !localFailed
         ? serverDisplay
         : externalUrl
 
@@ -205,8 +300,11 @@ export function CoverArt({
     rootRef.current = node
   }
 
-  // On-disk covers are local reads — no need to wait for the viewport check
-  if (!src || (!visible && src !== diskSrc)) {
+  const diskSrc = diskBest?.src ?? null
+  // Prefer a known URL over a placeholder flash while IntersectionObserver wakes
+  const paintSrc = src || (!visible ? diskSrc : null) || null
+
+  if (!paintSrc) {
     return (
       <div
         ref={setRef as Ref<HTMLDivElement>}
@@ -221,9 +319,10 @@ export function CoverArt({
   return (
     <img
       ref={setRef as Ref<HTMLImageElement>}
-      key={src}
-      className={`cover-art ${className}`}
-      src={src}
+      // Stable key so thumb → full upgrades don't remount into a blank flash
+      key={id || 'cover'}
+      className={`cover-art ${lowRes ? 'cover-art--lowres' : 'cover-art--ready'} ${className}`}
+      src={paintSrc}
       alt={alt}
       loading={priority ? 'eager' : 'lazy'}
       decoding="async"
@@ -232,18 +331,18 @@ export function CoverArt({
       height={size}
       draggable={false}
       onError={() => {
-        if (diskSrc && src === diskSrc && forgetCachedCoverSrc(diskSrc)) {
+        if (diskSrc && paintSrc === diskSrc && forgetCachedCoverSrc(diskSrc)) {
           setDiskRetry((n) => n + 1)
           return
         }
-        if (src === serverDisplay && !localFailed) {
+        if (paintSrc === serverDisplay && !localFailed) {
           setLocalFailed(true)
         }
       }}
       onLoad={(e) => {
         // Cirrus used to serve a 1×1 PNG for missing art; treat tiny images
         // as missing so enrichment can replace them.
-        if (src !== serverDisplay || localFailed) return
+        if (paintSrc !== serverDisplay || localFailed) return
         const img = e.currentTarget
         if (
           img.naturalWidth > 0 &&

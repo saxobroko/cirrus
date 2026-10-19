@@ -12,15 +12,22 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import type { Album, Song } from '../api/types'
-import { getAlbum, getSimilarSongs2, getRandomSongs, coverArtUrl, setRating } from '../api/subsonic'
+import { getAlbum, getSimilarSongs2, getRandomSongs, setRating } from '../api/subsonic'
 import { extractCoverPalette } from '../lib/cover-theme'
+import { cachedCoverSrc, ensureCoverCached } from '../lib/cover-cache'
+import { isNativeShell } from '../lib/api-base'
 import { useConfigStore } from '../stores/config'
 import { useEnrichmentStore } from '../stores/enrichment'
 import { useHistoryStore } from '../stores/history'
 import { useLikedStore } from '../stores/liked'
 import { usePlayerStore } from '../stores/player'
 import { usePrefsStore, type StreamQuality } from '../stores/prefs'
-import { playbackQuality } from '../lib/stream-playback'
+import {
+  iosForcesTranscode,
+  plannedPlaybackQuality,
+  playbackQuality,
+  useHeardPlayback,
+} from '../lib/stream-playback'
 import { musicOnLan, useLanRouteStore } from '../lib/lan-route'
 import { useSleepStore, type SleepMinutes } from '../stores/sleep'
 import { useToastStore } from '../stores/toast'
@@ -59,6 +66,8 @@ import { useOutputStore } from '../lib/renderer-output'
 import { AudioVisualizer } from './AudioVisualizer'
 import { SyncedLyricText } from './SyncedLyricText'
 import { useIsMobile } from '../lib/use-media-query'
+import { useLongPress } from '../lib/use-long-press'
+import { openActionSheet } from '../stores/actionSheet'
 import { formatTime, formatDuration } from '../lib/format'
 import {
   IconX,
@@ -991,6 +1000,7 @@ export function NowPlaying({
   const dragFrom = useRef<number | null>(null)
   const lastTapRef = useRef(0)
   const touchStartX = useRef<number | null>(null)
+  const songPress = useLongPress<Song>((s) => openActionSheet({ kind: 'song', song: s }))
   const swipeId = useRef<string | null>(null)
 
   const toggleMore = (id: MoreSection) =>
@@ -1076,7 +1086,7 @@ export function NowPlaying({
   const handleClose = useCallback(() => {
     if (closing) return
     setClosing(true)
-    window.setTimeout(() => onClose(), 240)
+    window.setTimeout(() => onClose(), 380)
   }, [closing, onClose])
 
   const rootRef = useRef<HTMLDivElement>(null)
@@ -1274,7 +1284,7 @@ export function NowPlaying({
         setPulling(false)
         if (!closingRef.current) {
           setClosing(true)
-          window.setTimeout(() => onClose(), 240)
+          window.setTimeout(() => onClose(), 380)
         }
         return
       }
@@ -1619,7 +1629,15 @@ export function NowPlaying({
     return queueSourceLabel || 'Queue'
   })()
 
-  const localStream = playbackQuality(song, streamQuality, {
+  const heard = useHeardPlayback()
+  const streamCtx = {
+    onLan: musicLan,
+    losslessOnLan,
+    songId: song.id,
+    heard,
+  }
+  const localStream = playbackQuality(song, streamQuality, streamCtx)
+  const plannedStream = plannedPlaybackQuality(song, streamQuality, {
     onLan: musicLan,
     losslessOnLan,
     songId: song.id,
@@ -1633,29 +1651,39 @@ export function NowPlaying({
       }
     : localStream
   const formatBadge = stream.label
+  const iosRemapsOriginal = iosForcesTranscode(streamQuality, {
+    onLan: musicLan,
+    losslessOnLan,
+  })
+  const nextDiffers =
+    plannedStream.label !== localStream.label ||
+    plannedStream.transcoded !== localStream.transcoded
   const audioSpec = audioSpecLine(song)
 
-  const backdropUrl =
-    server && (song.coverArt || song.albumId)
-      ? coverArtUrl(server, song.coverArt || song.albumId!, 400)
-      : null
+  const coverId = song.coverArt || song.albumId || null
 
   // Solid mid-tone wash from the cover (Symfonium-style matte stage)
   useEffect(() => {
-    if (!backdropUrl) return
+    if (!server || !coverId) return
     let cancelled = false
-    void extractCoverPalette(backdropUrl).then((palette) => {
+    void (async () => {
+      let url = cachedCoverSrc(coverId, 400)
+      if (!url && isNativeShell()) {
+        url = await ensureCoverCached(server, coverId, 400)
+      }
+      if (!url || cancelled) return
+      const palette = await extractCoverPalette(url)
       if (cancelled || !palette) return
       const root = document.querySelector('.now-playing') as HTMLElement | null
       if (!root) return
       root.style.setProperty('--np-wash', palette.wash)
       root.style.setProperty('--np-wash-soft', palette.glow)
       root.style.setProperty('--np-accent', palette.accent)
-    })
+    })()
     return () => {
       cancelled = true
     }
-  }, [backdropUrl])
+  }, [server, coverId])
 
   const openLyrics = () => {
     if (isMobile) setLyricsFocus(true)
@@ -2378,6 +2406,7 @@ export function NowPlaying({
                             type="button"
                             className="np-upnext-main"
                             onClick={() => playQueue(queue, index)}
+                            {...songPress(s)}
                           >
                             <CoverArt
                               id={s.coverArt || s.albumId}
@@ -2499,6 +2528,7 @@ export function NowPlaying({
                                   sourceLabel: albumDetail?.name || song.album,
                                 })
                               }}
+                              {...songPress(t)}
                             >
                               <span className="np-album-num">
                                 {t.track || i + 1}
@@ -2735,7 +2765,15 @@ export function NowPlaying({
                       </div>
                     </dl>
                     <p className="muted" style={{ fontSize: '0.78rem' }}>
-                      {qualityLabel(streamQuality)} · applies on next track load
+                      Pref {qualityLabel(streamQuality)}
+                      {iosRemapsOriginal
+                        ? ' · on iPhone this is MP3 320 unless you’re on LAN with Lossless'
+                        : ''}
+                      {nextDiffers
+                        ? ` · next track: ${plannedStream.label}${plannedStream.transcoded ? ' · TC' : ''}`
+                        : heard?.kind === 'local'
+                          ? ' · playing downloaded file'
+                          : ' · applies on next track load'}
                     </p>
                   </section>
 
@@ -2954,6 +2992,7 @@ export function NowPlaying({
                     type="button"
                     className="np-mobile-upnext-main touch-44"
                     onClick={() => playQueue(queue, index)}
+                    {...songPress(s)}
                   >
                     <CoverArt
                       id={s.coverArt || s.albumId}
@@ -2986,9 +3025,9 @@ export function NowPlaying({
                   <button
                     type="button"
                     className="icon-btn touch-44"
-                    title="Play next"
-                    aria-label={`Play next: ${s.title}`}
-                    onClick={() => playNext(s)}
+                    title="More"
+                    aria-label={`More for ${s.title}`}
+                    onClick={() => openActionSheet({ kind: 'song', song: s })}
                   >
                     <IconMore size={18} />
                   </button>

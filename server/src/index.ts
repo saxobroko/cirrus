@@ -37,6 +37,11 @@ import { registerSubsonicRoutes } from './library/subsonic.js'
 import { translateLyricLines } from './library/translate.js'
 import { requestLyricsGeneration } from './library/lyrics-queue.js'
 import { diagLog, serverDiag } from './diag-log.js'
+import { registerListenRoutes } from './listen-routes.js'
+import { registerAcquireRoutes } from './acquire.js'
+import { registerNavidromeRoutes } from './navidrome-native.js'
+import { registerRecommendRoutes } from './recommend.js'
+import { insertListens, setPlayingNow } from './listens.js'
 import {
   enqueueCommand,
   getDevice,
@@ -231,10 +236,9 @@ async function reachableLanBase(lanUrl: string): Promise<string | null> {
 
 /** Music server base + headers: LAN (no Access headers) when reachable, else public URL */
 async function resolveUpstream(cfg: Pick<ServerConfigStored, 'url' | 'lanUrl' | 'cloudflare'>) {
-  const lan = (cfg.lanUrl || '').replace(/\/+$/, '')
-  if (lan && (await lanReachable(lan))) {
-    return { base: lan, headers: {} as Record<string, string> }
-  }
+  const configured = (cfg.lanUrl || '').replace(/\/+$/, '')
+  const lan = configured ? await reachableLanBase(configured) : null
+  if (lan) return { base: lan, headers: {} as Record<string, string> }
   return {
     base: cfg.url.replace(/\/+$/, ''),
     headers: cloudflareUpstreamHeaders(cfg.cloudflare),
@@ -1029,8 +1033,22 @@ async function main() {
           coverUrl: coverUrl(song),
         }
       },
-      scrobble: async (songId, submission) => {
-        const params = { ...auth().params, id: songId, submission: String(submission), f: 'json' }
+      scrobble: async (song, submission) => {
+        const params = { ...auth().params, id: song.id, submission: String(submission), f: 'json' }
+        // Built-in library records listens in its own scrobble.view
+        if (!local && song.artist) {
+          const listen = {
+            listenedAt: Math.floor(Date.now() / 1000),
+            trackName: song.title,
+            artistName: song.artist,
+            releaseName: song.album,
+            durationMs: song.duration ? song.duration * 1000 : null,
+            songId: song.id,
+            client: 'cirrus-renderer',
+          }
+          if (submission) insertListens(user.id, [listen], 'cirrus')
+          else setPlayingNow(user.id, listen)
+        }
         if (local) {
           await fetch(restUrl(`http://127.0.0.1:${PORT}`, 'scrobble.view', params), {
             signal: AbortSignal.timeout(5000),
@@ -1147,6 +1165,17 @@ async function main() {
   })
 
   // Local OpenSubsonic API (replaces Navidrome when music is mounted)
+  registerListenRoutes(app, { authUser })
+  registerAcquireRoutes(app, { authUser })
+  const musicServerDeps = {
+    authUser,
+    serverConfig: (user: UserRecord) =>
+      user.serverConfig ? decryptServerConfig(user.serverConfig, JWT_SECRET) : null,
+    resolveUpstream,
+  }
+  registerNavidromeRoutes(app, musicServerDeps)
+  registerRecommendRoutes(app, musicServerDeps)
+
   registerSubsonicRoutes(app, {
     jwtSecret: JWT_SECRET,
     jwtVerify: (token) => {

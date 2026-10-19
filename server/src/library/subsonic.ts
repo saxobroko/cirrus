@@ -33,6 +33,7 @@ import {
   type StoredLyrics,
 } from './lyrics.js'
 import { cleanLyricsText } from './lyrics-junk.js'
+import { insertListens, setPlayingNow } from '../listens.js'
 import { bucketCoverSize, loadCoverBytes } from './cover-art.js'
 
 function saveSongLyrics(songId: string, stored: StoredLyrics) {
@@ -84,6 +85,62 @@ async function resolveSongLyrics(song: SongRow): Promise<StoredLyrics | null> {
 }
 
 type AuthResult = UserRecord | null
+
+const normSearch = (s: string | null | undefined) =>
+  (s || '').toLowerCase().replace(/\s+/g, ' ').trim()
+
+/**
+ * Every word must appear in some column (so "arizona annie" spans artist + title);
+ * exact and prefix matches on the first column rank first.
+ */
+function searchRows<T>(
+  table: 'artists' | 'albums' | 'songs',
+  columns: string[],
+  query: string,
+  count: number,
+  fields: (row: T) => (string | null)[],
+): T[] {
+  const tokens = normSearch(query).split(' ').filter(Boolean).slice(0, 12)
+  if (!tokens.length) return []
+  const like = (t: string) => `%${t.replace(/[\\%_]/g, (c) => `\\${c}`)}%`
+  // Spaceless copy too, so "arizona" finds "A R I Z O N A"
+  const where = tokens
+    .map(
+      () =>
+        `(${columns
+          .map((c) => `${c} LIKE ? ESCAPE '\\' OR replace(${c}, ' ', '') LIKE ? ESCAPE '\\'`)
+          .join(' OR ')})`,
+    )
+    .join(' AND ')
+  const args = tokens.flatMap((t) => columns.flatMap(() => [like(t), like(t)]))
+  const q = normSearch(query)
+  const primary = columns[0]
+  const rows = getLibraryDb()
+    .prepare(
+      `SELECT * FROM ${table} WHERE ${where}
+       ORDER BY (${primary} = ? COLLATE NOCASE) DESC, (${primary} LIKE ? ESCAPE '\\') DESC
+       LIMIT ?`,
+    )
+    .all(
+      ...args,
+      query.trim(),
+      `${query.trim().replace(/[\\%_]/g, (c) => `\\${c}`)}%`,
+      Math.max(count * 10, 200),
+    ) as T[]
+  const rank = (row: T) => {
+    const [main, ...rest] = fields(row).map(normSearch)
+    if (main === q) return 0
+    if (rest.some((r) => r && (`${r} ${main}` === q || `${main} ${r}` === q))) return 1
+    if (main.startsWith(q)) return 2
+    if (tokens.every((t) => main.includes(t))) return 3
+    return 4
+  }
+  return rows
+    .map((row) => ({ row, r: rank(row), len: normSearch(fields(row)[0]).length }))
+    .sort((a, b) => a.r - b.r || a.len - b.len)
+    .slice(0, count)
+    .map((x) => x.row)
+}
 
 function ok(extra: Record<string, unknown> = {}) {
   return {
@@ -431,25 +488,20 @@ export function registerSubsonicRoutes(
               ok({ searchResult3: { artist: [], album: [], song: [] } }),
             )
           }
-          const like = `%${query}%`
-          const d = getLibraryDb()
-          const artists = d
-            .prepare(
-              `SELECT * FROM artists WHERE name LIKE ? COLLATE NOCASE LIMIT ?`,
-            )
-            .all(like, count) as ArtistRow[]
-          const albums = d
-            .prepare(
-              `SELECT * FROM albums WHERE name LIKE ? COLLATE NOCASE OR artist_name LIKE ? COLLATE NOCASE LIMIT ?`,
-            )
-            .all(like, like, count) as AlbumRow[]
-          const songs = d
-            .prepare(
-              `SELECT * FROM songs WHERE title LIKE ? COLLATE NOCASE
-               OR artist_name LIKE ? COLLATE NOCASE OR album_name LIKE ? COLLATE NOCASE
-               LIMIT ?`,
-            )
-            .all(like, like, like, count) as SongRow[]
+          const artists = searchRows<ArtistRow>('artists', ['name'], query, count, (a) => [
+            a.name,
+          ])
+          const albums = searchRows<AlbumRow>('albums', ['name', 'artist_name'], query, count, (a) => [
+            a.name,
+            a.artist_name,
+          ])
+          const songs = searchRows<SongRow>(
+            'songs',
+            ['title', 'artist_name', 'album_name'],
+            query,
+            count,
+            (s) => [s.title, s.artist_name, s.album_name],
+          )
           return reply.send(
             ok({
               searchResult3: {
@@ -553,6 +605,21 @@ export function registerSubsonicRoutes(
           const id = params.id
           const submission = params.submission !== 'false'
           if (id && submission) recordPlay(id)
+          const song = id ? getSongById(id) : null
+          if (song?.artist_name) {
+            const time = Number(params.time) || Date.now()
+            const listen = {
+              listenedAt: Math.floor(time / 1000),
+              trackName: song.title,
+              artistName: song.artist_name,
+              releaseName: song.album_name,
+              durationMs: song.duration ? song.duration * 1000 : null,
+              songId: song.id,
+              client: params.c || null,
+            }
+            if (submission) insertListens(user.id, [listen], 'cirrus')
+            else setPlayingNow(user.id, listen)
+          }
           return reply.send(ok())
         }
 

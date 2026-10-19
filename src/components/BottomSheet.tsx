@@ -43,7 +43,7 @@ export function BottomSheet({
     const t = window.setTimeout(() => {
       setRendered(false)
       setClosing(false)
-    }, 240)
+    }, 380)
     return () => window.clearTimeout(t)
   }, [open, rendered])
 

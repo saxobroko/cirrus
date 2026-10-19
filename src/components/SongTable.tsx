@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import type { Song } from '../api/types'
 import { useConfigStore } from '../stores/config'
-import { usePlayerStore } from '../stores/player'
+import { usePlayerStore, type PlayQueueOpts } from '../stores/player'
 import { useLikedStore } from '../stores/liked'
 import { useLibraryStore } from '../stores/library'
 import { formatDuration } from '../lib/format'
@@ -38,6 +38,9 @@ export function SongTable({
   numberOldestAtBottom = false,
   emptyMessage = 'No songs',
   emptyAction,
+  renderSubtitle,
+  renderRowActions,
+  playOpts,
 }: {
   songs: Song[]
   showAlbum?: boolean
@@ -48,6 +51,12 @@ export function SongTable({
   numberOldestAtBottom?: boolean
   emptyMessage?: string
   emptyAction?: React.ReactNode
+  /** Extra line under the artist (e.g. why a song was recommended) */
+  renderSubtitle?: (song: Song) => React.ReactNode
+  /** Buttons before the row's own actions; kept visible on phones */
+  renderRowActions?: (song: Song) => React.ReactNode
+  /** Queue source for row taps (e.g. the playlist this table belongs to) */
+  playOpts?: PlayQueueOpts
 }) {
   const server = useConfigStore((s) => s.server)
   const playQueue = usePlayerStore((s) => s.playQueue)
@@ -242,8 +251,8 @@ export function SongTable({
                   } ${showCover ? 'with-cover' : ''} ${
                     currentId === song.id ? 'playing' : ''
                   }`}
-                  onClick={() => playQueue(processedSongs, i)}
-                  onDoubleClick={() => playQueue(processedSongs, i)}
+                  onClick={() => playQueue(processedSongs, i, playOpts)}
+                  onDoubleClick={() => playQueue(processedSongs, i, playOpts)}
                   onContextMenu={(e) => openMenu(e, song)}
                   {...longPress(song)}
                 >
@@ -318,6 +327,9 @@ export function SongTable({
                         identity.artist || song.artist || 'Unknown artist'
                       )}
                     </span>
+                    {renderSubtitle && (
+                      <span className="song-subtitle">{renderSubtitle(song)}</span>
+                    )}
                   </span>
                   {showAlbum && (
                     <span className="col-album">
@@ -342,6 +354,9 @@ export function SongTable({
                   {hasActions && <span className="col-actions" />}
                 </button>
                 <div className="song-row-actions">
+                  {renderRowActions && (
+                    <span className="song-row-extra">{renderRowActions(song)}</span>
+                  )}
                   {allowLike && (
                     <button
                       type="button"

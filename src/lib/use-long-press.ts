@@ -7,8 +7,52 @@ const MOVE_TOLERANCE_PX = 10
 const SWIPE_TRIGGER_PX = 72
 const SWIPE_MAX_PX = 112
 
+const GHOST_CLICK_MS = 600
+
 function haptic(style: ImpactStyle) {
   if (Capacitor.isNativePlatform()) void Haptics.impact({ style }).catch(() => {})
+}
+
+/**
+ * WKWebView still synthesizes a click when a long-press is released, aimed at whatever is
+ * under the finger by then — usually the action sheet's backdrop, which dismisses it.
+ * Swallow mouse/click events app-wide from the gesture firing until shortly after release.
+ */
+let suppressUntil = 0
+
+function swallowGhost(e: Event) {
+  if (performance.now() > suppressUntil) return
+  e.preventDefault()
+  e.stopPropagation()
+}
+
+let holding = false
+
+if (typeof window !== 'undefined') {
+  for (const type of ['click', 'mousedown', 'mouseup'] as const) {
+    window.addEventListener(type, swallowGhost, true)
+  }
+  // Rows can unmount mid-hold (sheet opens, list re-renders), so track release globally.
+  const release = () => {
+    if (!holding) return
+    holding = false
+    suppressUntil = performance.now() + GHOST_CLICK_MS
+  }
+  window.addEventListener('touchend', release, true)
+  window.addEventListener('touchcancel', release, true)
+  window.addEventListener(
+    'touchstart',
+    () => {
+      if (!holding) suppressUntil = 0
+    },
+    true,
+  )
+}
+
+function holdFired() {
+  holding = true
+  // Upper bound in case the release never reaches window (target detached)
+  suppressUntil = performance.now() + 10_000
 }
 
 /**
@@ -38,13 +82,13 @@ export function useLongPress<T>(
   useEffect(() => clearTimer, [])
 
   const resetSwipe = (el: HTMLElement) => {
-    el.style.transition = 'transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1)'
+    el.style.transition = 'transform 0.36s cubic-bezier(0.2, 0.8, 0.2, 1)'
     el.style.transform = ''
     const wrap = el.parentElement
     window.setTimeout(() => {
       el.style.transition = ''
       if (wrap) delete wrap.dataset.swipe
-    }, 220)
+    }, 360)
   }
 
   return (target: T) => ({
@@ -65,6 +109,7 @@ export function useLongPress<T>(
         if (mode.current !== 'pending' || !p) return
         mode.current = null
         fired.current = true
+        holdFired()
         haptic(ImpactStyle.Medium)
         cb.current(target, p.x, p.y)
       }, HOLD_MS)
@@ -99,10 +144,10 @@ export function useLongPress<T>(
         resetSwipe(e.currentTarget)
         if (armed.current) swipe.current?.(target)
         fired.current = true
+        suppressUntil = performance.now() + GHOST_CLICK_MS
       }
       mode.current = null
       start.current = null
-      // Swallow the synthetic mousedown/click so the row doesn't play and the sheet doesn't close.
       if (fired.current) e.preventDefault()
     },
     onTouchCancel: (e: React.TouchEvent<HTMLElement>) => {
@@ -110,12 +155,6 @@ export function useLongPress<T>(
       if (mode.current === 'swipe') resetSwipe(e.currentTarget)
       mode.current = null
       start.current = null
-    },
-    onClickCapture: (e: React.MouseEvent) => {
-      if (!fired.current) return
-      fired.current = false
-      e.preventDefault()
-      e.stopPropagation()
     },
   })
 }

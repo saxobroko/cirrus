@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { Playlist, Song } from '../api/types'
 import { useConfigStore } from '../stores/config'
+import { useLibraryStore } from '../stores/library'
 import {
   createPlaylist,
   getPlaylists,
@@ -29,6 +30,7 @@ export function PlaylistEditor({
   onSaved,
 }: PlaylistEditorProps) {
   const server = useConfigStore((s) => s.server)
+  const playlistMeta = useLibraryStore((s) => s.playlistMeta)
   const [name, setName] = useState(targetPlaylist?.name ?? '')
   const [selected, setSelected] = useState<Song[]>(initialSongs)
   const [query, setQuery] = useState('')
@@ -152,7 +154,12 @@ export function PlaylistEditor({
                 onChange={(e) => setPickedPlaylistId(e.target.value)}
               >
                 <option value="">Select…</option>
-                {existing.map((p) => (
+                {existing
+                  .filter((p) => {
+                    const meta = playlistMeta[p.id]
+                    return !p.readonly && !meta?.smart && !meta?.sync
+                  })
+                  .map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name} ({p.songCount ?? 0})
                   </option>

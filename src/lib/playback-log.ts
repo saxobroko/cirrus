@@ -54,10 +54,14 @@ function platform(): string {
 }
 
 export function logPlayback(event: string, details: Record<string, unknown> = {}) {
+  // Wall-clock `at` must win — callers often pass `at` meaning media position,
+  // which used to overwrite the timestamp and bury recovers in playback-1970-*.
+  const { at: mediaPos, ...rest } = details
   const entry: PlaybackLogEntry = {
-    at: Date.now(),
+    ...rest,
     event,
-    ...details,
+    at: Date.now(),
+    ...(mediaPos != null && rest.pos == null ? { pos: mediaPos } : {}),
     metered: useNetworkStore.getState().metered,
     hidden: typeof document !== 'undefined' && document.visibilityState === 'hidden',
   }

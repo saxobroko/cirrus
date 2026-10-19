@@ -57,6 +57,11 @@ function toast(msg: string) {
   useToastStore.getState().show(msg)
 }
 
+/** Navigating from inside Now Playing must drop the overlay or the page opens behind it. */
+function leaveNowPlaying() {
+  usePlayerStore.getState().setNowPlayingOpen(false)
+}
+
 function confirmDuplicate(songs: Song[]): boolean {
   const queued = new Set(usePlayerStore.getState().queue.map((s) => s.id))
   if (!songs.some((s) => queued.has(s.id))) return true
@@ -375,14 +380,20 @@ function SongBody({
           <Item
             icon={<IconDisc size={18} />}
             label="View album"
-            onClick={run(() => goToAlbum(server, song.albumId))}
+            onClick={run(() => {
+              leaveNowPlaying()
+              goToAlbum(server, song.albumId)
+            })}
           />
         )}
         {song.artistId && (
           <Item
             icon={<IconUsers size={18} />}
             label="View artist"
-            onClick={run(() => goToArtist(server, song.artistId))}
+            onClick={run(() => {
+              leaveNowPlaying()
+              goToArtist(server, song.artistId)
+            })}
           />
         )}
         <Item
@@ -607,6 +618,7 @@ function CollectionBody({
             label="View artist"
             onClick={() => {
               onClose()
+              leaveNowPlaying()
               goToArtist(server, target.album.artistId)
             }}
           />

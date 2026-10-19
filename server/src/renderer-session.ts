@@ -48,7 +48,7 @@ export type RendererContext = {
   offsetSeek: boolean
   /** Stream starting mid-track; null when unsupported (fall back to renderer Seek) */
   offsetMedia: (song: PresenceSong, offset: number) => RendererMedia | null
-  scrobble: (songId: string, submission: boolean) => Promise<void>
+  scrobble: (song: PresenceSong, submission: boolean) => Promise<void>
   /**
    * The song as the music server knows it now — a rescan (e.g. after beets
    * moves files) gives tracks new ids. null when it's gone for good.
@@ -401,6 +401,13 @@ class RendererSession {
       await this.load(i, at, live.playing, true)
       return
     }
+    serverDiag('renderer-adopt', {
+      device: this.deviceId,
+      songId: songs[i].id,
+      title: songs[i].title,
+      at: Math.round(live.position),
+      playing: live.playing,
+    })
     this.current = { url: live.uri, key: live.key, mime: '', raw: true, offset: 0 }
     this.next = null
     this.loadedOnRenderer = true
@@ -467,7 +474,7 @@ class RendererSession {
       await this.av('Play', { Speed: 1 })
       this.isPlaying = true
       this.lastActive = Date.now()
-      if (!seeking) void this.ctx.scrobble(song.id, false).catch(() => {})
+      if (!seeking) void this.ctx.scrobble(song, false).catch(() => {})
     } else {
       this.isPlaying = false
     }
@@ -536,7 +543,7 @@ class RendererSession {
     this.position = 0
     this.phase.reset()
     this.duration = song?.duration || 0
-    if (song) void this.ctx.scrobble(song.id, false).catch(() => {})
+    if (song) void this.ctx.scrobble(song, false).catch(() => {})
   }
 
   private async poll() {
@@ -587,12 +594,19 @@ class RendererSession {
       if (!this.scrobbled) {
         const prev = this.queue[this.index]
         if (prev && shouldScrobble(this.position + END_SLOP_S, this.duration)) {
-          void this.ctx.scrobble(prev.id, true).catch(() => {})
+          void this.ctx.scrobble(prev, true).catch(() => {})
         }
       }
+      const prevAt = Math.round(this.position)
       this.index = this.next.index
       this.current = this.next.media
       this.next = null
+      serverDiag('renderer-advance', {
+        device: this.deviceId,
+        songId: this.queue[this.index]?.id,
+        title: this.queue[this.index]?.title,
+        prevAt,
+      })
       this.onTrackStarted()
       await this.armNext()
     }
@@ -638,7 +652,7 @@ class RendererSession {
       const song = this.queue[this.index]
       if (song && !this.scrobbled && shouldScrobble(this.position, this.duration)) {
         this.scrobbled = true
-        void this.ctx.scrobble(song.id, true).catch(() => {})
+        void this.ctx.scrobble(song, true).catch(() => {})
       }
     }
 
@@ -659,7 +673,7 @@ class RendererSession {
     const song = this.queue[this.index]
     if (song && !this.scrobbled) {
       this.scrobbled = true
-      void this.ctx.scrobble(song.id, true).catch(() => {})
+      void this.ctx.scrobble(song, true).catch(() => {})
     }
     if (this.repeat === 'one') {
       await this.load(this.index, 0, true)

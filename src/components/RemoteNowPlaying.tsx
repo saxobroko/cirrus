@@ -67,6 +67,7 @@ import {
   IconX,
 } from './Icons'
 import { useMediaQuery } from '../lib/use-media-query'
+import { useIdleChrome } from '../lib/use-idle-chrome'
 
 function useActiveLyricIndex(
   lines: LyricLine[],
@@ -318,6 +319,134 @@ function PlatformIcon({ platform }: { platform: PresenceDevice['platform'] }) {
   return <IconPhone size={20} />
 }
 
+const PLAYER_EXIT_MS = 450
+const STREAM_READY_FALLBACK_MS = 2500
+
+/** Keeps the last non-null value for `ms` after it clears, so the outgoing view can animate out */
+function useLinger<T>(value: T | null, ms: number): { value: T | null; leaving: boolean } {
+  const last = useRef<T | null>(null)
+  const [, rerender] = useState(0)
+  const has = value != null
+  useEffect(() => {
+    if (has || !last.current) return
+    const t = window.setTimeout(() => {
+      last.current = null
+      rerender((n) => n + 1)
+    }, ms)
+    return () => window.clearTimeout(t)
+  }, [has, ms])
+  if (has) {
+    last.current = value
+    return { value, leaving: false }
+  }
+  return { value: last.current, leaving: last.current != null }
+}
+
+function useMinuteClock(): Date {
+  const [now, setNow] = useState(() => new Date())
+  useEffect(() => {
+    let timer = 0
+    const tick = () => {
+      const d = new Date()
+      setNow(d)
+      timer = window.setTimeout(tick, 60_000 - (d.getTime() % 60_000) + 50)
+    }
+    timer = window.setTimeout(tick, 60_000 - (Date.now() % 60_000) + 50)
+    return () => window.clearTimeout(timer)
+  }, [])
+  return now
+}
+
+const timeFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
+const dateFormat = new Intl.DateTimeFormat(undefined, {
+  weekday: 'long',
+  day: 'numeric',
+  month: 'long',
+})
+
+/** Shown instead of the player when the selected device has nothing loaded */
+const RemoteIdle = memo(function RemoteIdle({
+  selected,
+  elsewhere,
+  onPick,
+  leaving = false,
+}: {
+  selected: PresenceDevice | null
+  elsewhere: PresenceDevice[]
+  onPick: (deviceId: string) => void
+  /** Fading out over the incoming player */
+  leaving?: boolean
+}) {
+  const now = useMinuteClock()
+  const parts = timeFormat.formatToParts(now)
+  const clock = parts
+    .filter((p) => p.type !== 'dayPeriod')
+    .map((p) => p.value)
+    .join('')
+    .trim()
+  const dayPeriod = parts.find((p) => p.type === 'dayPeriod')?.value
+
+  const headline = selected ? `Nothing playing on ${selected.name}` : 'No players online'
+  const hint = selected
+    ? 'Start something from Cirrus on any device and it’ll show up here.'
+    : 'Open Cirrus on your phone.'
+
+  return (
+    <section
+      className={`remote-idle ${leaving ? 'remote-idle--leaving' : ''}`}
+      aria-label="Nothing playing"
+      aria-hidden={leaving || undefined}
+    >
+      <div className="remote-idle-glow" aria-hidden>
+        <span />
+        <span />
+        <span />
+      </div>
+      <div className="remote-idle-clock">
+        <time dateTime={now.toISOString()}>
+          {clock}
+          {dayPeriod && <small>{dayPeriod}</small>}
+        </time>
+        <span>{dateFormat.format(now)}</span>
+      </div>
+      <div className="remote-idle-copy">
+        <h1>{headline}</h1>
+        <p>{hint}</p>
+      </div>
+      {elsewhere.length > 0 && (
+        <div className="remote-idle-elsewhere" data-idle-keep>
+          <h2>On your other devices</h2>
+          {elsewhere.map((d) => {
+            const s = d.state!.song!
+            return (
+              <button key={d.deviceId} type="button" onClick={() => onPick(d.deviceId)}>
+                <CoverArt
+                  song={presenceSongToSong(s)}
+                  id={s.coverArt || s.albumId}
+                  size={120}
+                  className="remote-idle-elsewhere-cover"
+                  alt=""
+                />
+                <span>
+                  <strong>{s.title}</strong>
+                  <small>
+                    {s.artist} · on {d.name}
+                  </small>
+                </span>
+                {d.state?.isPlaying ? (
+                  <span className="remote-desk-live" aria-label="Playing" />
+                ) : (
+                  <IconPause size={16} aria-label="Paused" />
+                )}
+              </button>
+            )
+          })}
+        </div>
+      )}
+    </section>
+  )
+})
+
 /** Corrections smaller than this ease in; larger ones (seek, stall) jump */
 const SNAP_THRESHOLD_S = 0.3
 const SLEW_TAU_MS = 800
@@ -528,26 +657,39 @@ export function RemoteNowPlaying() {
     return () => window.clearInterval(id)
   }, [refreshDevices, direct])
 
+  // Device whose first stream state has arrived — until then the idle screen
+  // would flash before a playing device's song shows up
+  const [streamFor, setStreamFor] = useState<string | null>(null)
+
   useEffect(() => {
     applyState(null)
     setDeviceLyrics(null)
     if (!deviceId || direct) return
+    const ready = () => setStreamFor(deviceId)
+    const fallback = window.setTimeout(ready, STREAM_READY_FALLBACK_MS)
     const stop = openPresenceSse('stream', deviceId, {
-      onState: applyState,
+      onState: (s) => {
+        ready()
+        applyState(s)
+      },
       onLyrics: setDeviceLyrics,
       onError: () => {
         void refreshDevices()
       },
     })
-    return stop
+    return () => {
+      window.clearTimeout(fallback)
+      stop()
+    }
   }, [deviceId, refreshDevices, direct, applyState])
 
-  const song: Song | null = state?.song
+  const liveSong: Song | null = state?.song
     ? (() => {
         const s = presenceSongToSong(state.song)
         return s.duration || !state.duration ? s : { ...s, duration: state.duration }
       })()
     : null
+  const { value: song, leaving } = useLinger(liveSong, PLAYER_EXIT_MS)
   const songRef = useRef(song)
   songRef.current = song
 
@@ -864,6 +1006,9 @@ export function RemoteNowPlaying() {
 
   const selected = devices.find((d) => d.deviceId === deviceId) ?? null
   const isPlaying = Boolean(state?.isPlaying)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const idle = useIdleChrome(rootRef, song ? isPlaying : devices.length > 0)
+  const elsewhere = devices.filter((d) => d.deviceId !== deviceId && d.state?.song)
   const duration =
     state?.duration && state.duration > 0
       ? state.duration
@@ -1046,25 +1191,34 @@ export function RemoteNowPlaying() {
     </div>
   )
 
-  const status = (loadingDevices || error || devices.length === 0) && (
+  const status = error && (
     <div className="remote-np-status" role="status">
-      {loadingDevices && <p>Looking for devices…</p>}
-      {!loadingDevices && devices.length === 0 && !error && (
-        <p>
-          No players online. Open Cirrus on your phone and play something — this
-          page will pick it up live.
-        </p>
-      )}
-      {error && <p className="remote-np-status-error">{error}</p>}
+      <p className="remote-np-status-error">{error}</p>
     </div>
+  )
+
+  const pending = loadingDevices || (Boolean(deviceId) && streamFor !== deviceId)
+  const idleScreen =
+    !song &&
+    (pending ? (
+      <div className="remote-idle" aria-hidden />
+    ) : (
+      <RemoteIdle selected={selected} elsewhere={elsewhere} onPick={setDeviceId} />
+    ))
+  const { leaving: idleLeaving } = useLinger(song || pending ? null : true, PLAYER_EXIT_MS)
+  const idleExit = idleLeaving && song && (
+    <RemoteIdle selected={selected} elsewhere={elsewhere} onPick={setDeviceId} leaving />
   )
 
   if (wide) {
     const upNext = state?.queuePreview ?? []
     return (
       <div
+        ref={rootRef}
         className={`remote-desk ${devicesHidden ? 'remote-desk--no-devices' : ''} ${
           lyricsHidden ? 'remote-desk--no-lyrics' : ''
+        } ${song ? '' : 'remote-desk--empty'} ${leaving ? 'is-leaving' : ''} ${
+          idle ? 'is-idle' : ''
         }`}
         role="main"
         aria-label="Remote now playing"
@@ -1085,6 +1239,7 @@ export function RemoteNowPlaying() {
           <button
             type="button"
             className="remote-desk-reveal"
+            data-idle-keep
             onClick={toggleDevices}
             title="Show devices (F)"
             aria-label="Show devices"
@@ -1092,7 +1247,7 @@ export function RemoteNowPlaying() {
             <IconSidebar size={18} />
           </button>
         ) : (
-          <aside className="remote-desk-devices">
+          <aside className="remote-desk-devices" data-idle-keep>
             <div className="remote-desk-devices-top">
               <a href="/" className="remote-desk-back">
                 <IconChevronLeft size={18} /> Library
@@ -1143,6 +1298,8 @@ export function RemoteNowPlaying() {
           </aside>
         )}
 
+        {idleScreen || (
+        <>
         <main className="remote-desk-player">
           <div className="remote-desk-cover">
             {song ? (
@@ -1172,7 +1329,7 @@ export function RemoteNowPlaying() {
             {albumLine && <p className="remote-desk-album">{albumLine}</p>}
             {stars}
           </div>
-          <div className="remote-desk-dock">
+          <div className="remote-desk-dock" data-idle-keep>
             <RemoteProgress duration={duration} onSeek={seekTo} />
             {transport}
             {volumeRow}
@@ -1205,6 +1362,7 @@ export function RemoteNowPlaying() {
           <button
             type="button"
             className="remote-desk-reveal remote-desk-reveal--lyrics"
+            data-idle-keep
             onClick={toggleLyricsPanel}
             title="Show lyrics (L)"
             aria-label="Show lyrics"
@@ -1213,7 +1371,7 @@ export function RemoteNowPlaying() {
           </button>
         ) : (
           <section className="remote-desk-lyrics" aria-label="Lyrics">
-            <header>
+            <header data-idle-keep>
               <h2 className="remote-desk-heading">Lyrics</h2>
               <div className="remote-desk-lyrics-actions">
                 {lyricsTools}
@@ -1231,6 +1389,9 @@ export function RemoteNowPlaying() {
             <div className="remote-desk-lyrics-body">{lyricsBody}</div>
           </section>
         )}
+        </>
+        )}
+        {idleExit}
 
         {status}
       </div>
@@ -1239,8 +1400,11 @@ export function RemoteNowPlaying() {
 
   return (
     <div
+      ref={rootRef}
       className={`now-playing now-playing--open now-playing--settled remote-np ${
-        lyricsFocus ? 'now-playing--lyrics-focus' : ''
+        lyricsFocus && song ? 'now-playing--lyrics-focus' : ''
+      } ${song ? '' : 'remote-np--empty'} ${leaving ? 'is-leaving' : ''} ${
+        idle ? 'is-idle' : ''
       }`}
       role="main"
       aria-label="Remote now playing"
@@ -1250,7 +1414,7 @@ export function RemoteNowPlaying() {
       </div>
 
       <div className="now-playing-panel np-stage">
-        <header className="np-stage-top remote-np-top">
+        <header className="np-stage-top remote-np-top" data-idle-keep>
           <a href="/" className="now-playing-close" title="Back to library">
             <IconChevronLeft size={20} />
           </a>
@@ -1290,6 +1454,7 @@ export function RemoteNowPlaying() {
           </button>
         </header>
 
+        {idleScreen || (
         <div className="now-playing-body now-playing-body--room">
           <div
             className={`now-playing-art-col np-stage-art ${
@@ -1352,7 +1517,7 @@ export function RemoteNowPlaying() {
               </div>
             )}
 
-            <footer className="np-stage-dock">
+            <footer className="np-stage-dock" data-idle-keep>
               <RemoteProgress
                 duration={duration}
                 onSeek={seekTo}
@@ -1364,6 +1529,8 @@ export function RemoteNowPlaying() {
             </footer>
           </div>
         </div>
+        )}
+        {idleExit}
 
         {status}
       </div>

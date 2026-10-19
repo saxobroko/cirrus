@@ -509,35 +509,37 @@ export async function fetchLyricsBackground(
       return result
     }
 
-    const steps: Array<() => Promise<LyricsResult | null>> = []
+    const steps: Array<{ id: string; run: () => Promise<LyricsResult | null> }> = []
     for (const p of providers) {
       if (!p.enabled) continue
       switch (p.id) {
         case 'server':
-          if (server) steps.push(() => tryServerStructured(server, song))
+          if (server) steps.push({ id: p.id, run: () => tryServerStructured(server, song) })
           break
         case 'server-plain':
-          if (server) steps.push(() => tryServerPlain(server, song))
+          if (server) steps.push({ id: p.id, run: () => tryServerPlain(server, song) })
           break
         case 'lrclib-self':
           if (fetchExternal && hasSelfHostedLrclib(prefs.lrclibBaseUrl)) {
-            steps.push(async () =>
-              externalResult(await fetchExternal(song, ['lrclib-self']), song),
-            )
+            steps.push({
+              id: p.id,
+              run: async () => externalResult(await fetchExternal(song, ['lrclib-self']), song),
+            })
           }
           break
         case 'lrclib':
           if (fetchExternal) {
-            steps.push(async () =>
-              externalResult(await fetchExternal(song, ['lrclib']), song),
-            )
+            steps.push({
+              id: p.id,
+              run: async () => externalResult(await fetchExternal(song, ['lrclib']), song),
+            })
           }
           break
       }
     }
     const maxAttempts = opts.maxAttempts ?? steps.length
-    /** A provider errored rather than answering — don't settle on the fallback */
-    let incomplete = false
+    /** Providers that errored rather than answering — don't settle on the fallback */
+    const failed: string[] = []
 
     for (const step of steps) {
       if (aborted()) return bestUnsynced ?? emptyResult(true)
@@ -549,17 +551,18 @@ export async function fetchLyricsBackground(
       if (aborted()) return bestUnsynced ?? emptyResult(true)
 
       const result = await withTimeout(
-        step().catch(() => 'failed' as const),
+        step.run().catch((err: unknown) => {
+          const why = err instanceof Error ? err.message : String(err)
+          failed.push(`${step.id}: ${why.slice(0, 120)}`)
+          return 'failed' as const
+        }),
         remaining(),
       )
       if (result === 'timeout') {
-        logLyricsOutcome(song, bestUnsynced, 'timeout')
+        logLyricsOutcome(song, bestUnsynced, 'timeout', [...failed, `${step.id}: timed out`])
         return bestUnsynced ? { ...bestUnsynced, timedOut: true } : emptyResult(true, true)
       }
-      if (result === 'failed') {
-        incomplete = true
-        continue
-      }
+      if (result === 'failed') continue
       if (result && result.lines.length) {
         if (result.synced || !preferSynced) {
           logLyricsOutcome(song, result, 'found')
@@ -569,8 +572,8 @@ export async function fetchLyricsBackground(
       }
     }
 
-    if (incomplete) {
-      logLyricsOutcome(song, bestUnsynced, 'provider-failed')
+    if (failed.length) {
+      logLyricsOutcome(song, bestUnsynced, 'provider-failed', failed)
       return bestUnsynced ? { ...bestUnsynced, timedOut: true } : emptyResult(true, true)
     }
     logLyricsOutcome(song, bestUnsynced, 'no-synced')
@@ -590,13 +593,15 @@ function logLyricsOutcome(
   song: Song,
   result: LyricsResult | null,
   outcome: 'found' | 'no-synced' | 'timeout' | 'provider-failed',
+  failures?: string[],
 ) {
   logPlayback('lyrics', {
     songId: song.id,
     title: song.title,
     outcome,
     synced: Boolean(result?.synced),
-    source: result?.source ?? null,
+    provider: result?.source ?? null,
+    failures,
   })
 }
 

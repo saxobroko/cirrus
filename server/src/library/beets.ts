@@ -65,7 +65,7 @@ replaygain:
   backend: ffmpeg
   auto: yes
 lyrics:
-  auto: yes
+  auto: no
   synced: yes
   sources: [lrclib]
 `
@@ -166,7 +166,7 @@ const ACTIONS: ActionDef[] = [
   {
     id: 'import',
     label: 'Import new music',
-    description: `Tag from MusicBrainz, fetch art, lyrics and ReplayGain, then file into the library. Reads ${BEETS_INBOX}.`,
+    description: `Tag from MusicBrainz, fetch art and ReplayGain, then file into the library. Reads ${BEETS_INBOX}.`,
     group: 'import',
     destructive: true,
     rescan: true,

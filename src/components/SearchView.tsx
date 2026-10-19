@@ -25,8 +25,10 @@ import { SongRail } from './HorizontalRail'
 import { EmptyState } from './EmptyState'
 import { LoadingState } from './LoadingState'
 import { MediaActionBar } from './MediaActionBar'
+import { useConnectionStore } from '../lib/connection-mode'
 import {
   IconDisc,
+  IconDownload,
   IconHeart,
   IconPlay,
   IconPlus,
@@ -74,6 +76,7 @@ export function SearchView({
   const clearSearches = useSearchHistoryStore((s) => s.clear)
   const historySongs = useHistoryStore((s) => s.recentSongs)
   const press = useLongPress<ActionSheetTarget>(openActionSheet)
+  const canRequest = useConnectionStore((s) => s.mode !== 'direct')
 
   const [filter, setFilter] = useState<FilterId>('all')
   const [active, setActive] = useState(0)
@@ -563,6 +566,17 @@ export function SearchView({
           body={`Nothing matched “${q}”. Try a different spelling or browse the library.`}
           icon={<IconSearch size={28} />}
           primary={
+            canRequest ? (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => navigate('getMusic', q)}
+              >
+                <IconDownload size={14} /> Request “{q}”
+              </button>
+            ) : undefined
+          }
+          secondary={
             <button
               type="button"
               className="btn btn-secondary btn-sm"
@@ -572,6 +586,16 @@ export function SearchView({
             </button>
           }
         />
+      )}
+
+      {!searchLoading && hasResults && canRequest && (
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm search-request-more"
+          onClick={() => navigate('getMusic', q)}
+        >
+          <IconDownload size={14} /> Not here? Request “{q}”
+        </button>
       )}
 
       <p className="search-kb-hint muted">

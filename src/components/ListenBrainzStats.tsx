@@ -1,36 +1,49 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { Song } from '../api/types'
 import {
   LB_RANGES,
   caaThumb,
   clearListenBrainzCache,
-  getListenCount,
-  getListeningActivity,
-  getPlayingNow,
-  getRecentListens,
-  getTopArtists,
-  getTopRecordings,
-  getTopReleases,
   listenCover,
   normalizeLbUser,
   profileUrl,
   type LbActivityBucket,
   type LbListen,
-  type LbRange,
   type LbStatsPage,
   type LbTopArtist,
   type LbTopRecording,
   type LbTopRelease,
 } from '../api/listenbrainz'
+import {
+  drillRange,
+  flushListenQueue,
+  parentRange,
+  rangeBoundsSec,
+  rangeLabel,
+  resolveStatsSource,
+  syncLocalListens,
+  type LocalListenSummary,
+  type StatsRange,
+  type StatsSource,
+} from '../api/listens'
+import { coverArtUrl } from '../api/subsonic'
 import { matchAlbum, matchArtist, matchSong } from '../lib/listenbrainz-match'
 import { audioEngine } from '../lib/audio-engine'
+import { useAuthStore } from '../stores/auth'
 import { useConfigStore } from '../stores/config'
 import { useLibraryStore } from '../stores/library'
 import { usePlayerStore } from '../stores/player'
 import { usePrefsStore } from '../stores/prefs'
 import { useToastStore } from '../stores/toast'
+import { useLongPress } from '../lib/use-long-press'
+import { openActionSheet } from '../stores/actionSheet'
 import { EmptyState } from './EmptyState'
 import { IconChart, IconPlay, IconRefresh } from './Icons'
+
+type LbPressTarget =
+  | { kind: 'track'; artist: string; title: string }
+  | { kind: 'album'; artist: string; name: string }
+  | { kind: 'artist'; name: string }
 
 /** `undefined` = still loading; `null` = ListenBrainz has nothing for this range yet. */
 interface Loaded {
@@ -41,6 +54,50 @@ interface Loaded {
   releases?: LbStatsPage<LbTopRelease> | null
   recordings?: LbStatsPage<LbTopRecording> | null
   activity?: LbActivityBucket[] | null
+}
+
+type ProfileData = Pick<Loaded, 'count' | 'playingNow' | 'recent'>
+type RangeData = Pick<Loaded, 'artists' | 'releases' | 'recordings' | 'activity'>
+type Resolved = { source: StatsSource; summary: LocalListenSummary | null } | null
+
+const EMPTY_RANGE: RangeData = {
+  artists: undefined,
+  releases: undefined,
+  recordings: undefined,
+  activity: undefined,
+}
+/** Cached stats are shown instantly and refetched in the background once older than this. */
+const STALE_MS = 60_000
+
+/** Survives leaving the Stats tab so coming back doesn't reload everything. */
+const cache = {
+  key: '',
+  resolved: undefined as Resolved | undefined,
+  resolvedAt: 0,
+  range: 'this_month' as StatsRange,
+  profile: new Map<string, { data: ProfileData; at: number }>(),
+  ranges: new Map<string, { data: RangeData; at: number }>(),
+  inflight: new Set<string>(),
+  owned: new Map<string, Song | null>(),
+}
+
+/** Mounted views, so a fetch started before leaving Stats still fills the view after returning. */
+const rangeListeners = new Set<(key: string, patch: Partial<Loaded>, error?: string) => void>()
+
+function cacheFor(key: string) {
+  if (cache.key !== key) {
+    Object.assign(cache, {
+      key,
+      resolved: undefined,
+      resolvedAt: 0,
+      range: 'this_month',
+      profile: new Map(),
+      ranges: new Map(),
+      inflight: new Set(),
+      owned: new Map(),
+    })
+  }
+  return cache
 }
 
 const songKey = (artist: string, title: string) => `${artist}\u0000${title}`.toLowerCase()
@@ -75,8 +132,8 @@ function ConnectCard() {
   return (
     <EmptyState
       icon={<IconChart size={28} />}
-      title="Connect ListenBrainz"
-      body="Enter your ListenBrainz username to see top tracks, albums, artists and recent listens. Stats are public — no token needed. Navidrome users: enable ListenBrainz scrobbling in Navidrome so plays land there."
+      title="Your listening stats"
+      body="Cirrus keeps your listen history from your first play. Import a ListenBrainz export in Settings to bring your history over, or enter your ListenBrainz username to pull stats and newer listens from there."
       primary={
         <form
           className="lb-connect"
@@ -105,20 +162,6 @@ function ConnectCard() {
   )
 }
 
-/** Start (unix s) of the current calendar period, or null for ranges without one. */
-function periodStartUtc(range: LbRange): number | null {
-  const d = new Date()
-  const y = d.getUTCFullYear()
-  const m = d.getUTCMonth()
-  if (range === 'this_year') return Date.UTC(y, 0, 1) / 1000
-  if (range === 'this_month') return Date.UTC(y, m, 1) / 1000
-  if (range === 'this_week') {
-    const sinceMonday = (d.getUTCDay() + 6) % 7
-    return Date.UTC(y, m, d.getUTCDate() - sinceMonday) / 1000
-  }
-  return null
-}
-
 function bucketLabel(range: string): string {
   if (/^\d{4}$/.test(range)) return `’${range.slice(2)}`
   const day = range.match(/^(\d{1,2})\b/)
@@ -132,19 +175,22 @@ function compactCount(n: number): string {
   return n ? String(n) : ''
 }
 
-function currentBuckets(buckets: LbActivityBucket[], range: LbRange): LbActivityBucket[] {
+function currentBuckets(buckets: LbActivityBucket[], range: StatsRange): LbActivityBucket[] {
   // Period ranges come back with the previous period prepended; all_time is one bucket per year.
-  const start = periodStartUtc(range)
-  if (start != null) {
-    // 12h slack absorbs LB's bucket boundaries vs local timezone.
-    const current = buckets.filter((b) => b.from_ts >= start - 43_200)
+  const bounds = rangeBoundsSec(range)
+  if (bounds) {
+    // Midpoints absorb UTC bucket boundaries (ListenBrainz) vs local-midnight ones (Cirrus).
+    const current = buckets.filter((b) => {
+      const mid = (b.from_ts + b.to_ts) / 2
+      return mid >= bounds.start && mid < bounds.end
+    })
     return current.length ? current : buckets
   }
   const first = buckets.findIndex((b) => b.listen_count > 0)
   return first > 0 ? buckets.slice(first) : buckets
 }
 
-function SummaryCards({ data, range }: { data: Loaded; range: LbRange }) {
+function SummaryCards({ data, range }: { data: Loaded; range: StatsRange }) {
   const listens =
     data.activity === undefined
       ? undefined
@@ -175,31 +221,70 @@ function SummaryCards({ data, range }: { data: Loaded; range: LbRange }) {
   )
 }
 
-function ActivityBars({ buckets, range }: { buckets: LbActivityBucket[]; range: LbRange }) {
+function ActivityBars({
+  buckets,
+  range,
+  onPick,
+  canPick,
+}: {
+  buckets: LbActivityBucket[]
+  range: StatsRange
+  onPick: (range: StatsRange) => void
+  canPick: (range: StatsRange) => boolean
+}) {
   const shown = currentBuckets(buckets, range)
   const max = Math.max(1, ...shown.map((b) => b.listen_count))
   const dense = shown.length > 14
   const labelEvery = dense ? Math.ceil(shown.length / 7) : 1
+  const targetOf = (b: LbActivityBucket) => {
+    if (!b.listen_count) return null
+    const target = drillRange(range, b)
+    return target && canPick(target) ? target : null
+  }
+  const pickable = shown.some((b) => targetOf(b))
   return (
-    <div className="lb-activity" role="img" aria-label="Listening activity">
-      {shown.map((b, i) => (
-        <div key={b.from_ts} className="lb-activity-col" title={`${b.time_range}: ${b.listen_count}`}>
-          {!dense && <span className="lb-activity-count">{compactCount(b.listen_count)}</span>}
-          <div
-            className="lb-activity-bar"
-            style={{ height: `${Math.max(3, (b.listen_count / max) * 100)}%` }}
-          />
-          <span className="lb-activity-label">
-            {i % labelEvery === 0 ? bucketLabel(b.time_range) : ''}
-          </span>
-        </div>
-      ))}
+    <div
+      className={`lb-activity${dense ? ' dense' : ''}`}
+      role={pickable ? 'group' : 'img'}
+      aria-label={pickable ? 'Listening activity — tap a bar to zoom in' : 'Listening activity'}
+    >
+      {shown.map((b, i) => {
+        const target = targetOf(b)
+        const content = (
+          <>
+            <span className="lb-activity-count">{compactCount(b.listen_count)}</span>
+            <div
+              className="lb-activity-bar"
+              style={{ '--h': b.listen_count / max } as CSSProperties}
+            />
+            <span className="lb-activity-label">
+              {i % labelEvery === 0 ? bucketLabel(b.time_range) : ''}
+            </span>
+          </>
+        )
+        return target ? (
+          <button
+            key={b.from_ts}
+            type="button"
+            className="lb-activity-col lb-activity-pick"
+            aria-label={`${b.time_range}: ${b.listen_count.toLocaleString()} listens`}
+            onClick={() => onPick(target)}
+          >
+            {content}
+          </button>
+        ) : (
+          <div key={b.from_ts} className="lb-activity-col" title={`${b.time_range}: ${b.listen_count}`}>
+            {content}
+          </div>
+        )
+      })}
     </div>
   )
 }
 
 export function ListenBrainzStats() {
   const user = usePrefsStore((s) => s.listenbrainzUser)
+  const accountName = useAuthStore((s) => s.user?.username)
   const server = useConfigStore((s) => s.server)
   const navigate = useLibraryStore((s) => s.navigate)
   const loadAlbum = useLibraryStore((s) => s.loadAlbum)
@@ -207,76 +292,154 @@ export function ListenBrainzStats() {
   const playQueue = usePlayerStore((s) => s.playQueue)
   const toast = useToastStore((s) => s.show)
 
-  const [range, setRange] = useState<LbRange>('this_month')
-  const [data, setData] = useState<Loaded>({})
+  const cacheKey = `${user}|${accountName ?? ''}|${server?.url ?? ''}`
+  const [range, setRangeState] = useState<StatsRange>(() => cacheFor(cacheKey).range)
+  const setRange = useCallback((r: StatsRange) => {
+    cache.range = r
+    setRangeState(r)
+  }, [])
+  const pickedLabel = rangeLabel(range)
+  const pickedChip = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    pickedChip.current?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' })
+  }, [pickedLabel])
+  /** `undefined` = resolving; `null` = no Cirrus history and no username */
+  const [resolved, setResolved] = useState<Resolved | undefined>(() => cacheFor(cacheKey).resolved)
+  const source = resolved?.source
+  const [data, setData] = useState<Loaded>(() => {
+    const kind = cache.resolved?.source.kind
+    return kind
+      ? { ...cache.profile.get(kind)?.data, ...cache.ranges.get(`${kind}|${cache.range}`)?.data }
+      : {}
+  })
   const [pending, setPending] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [reloadTick, setReloadTick] = useState(0)
-  const [owned, setOwned] = useState<Map<string, Song | null>>(new Map())
-
-  // Profile-level data doesn't depend on range.
+  const [syncing, setSyncing] = useState(false)
+  const [owned, setOwned] = useState<Map<string, Song | null>>(() => cache.owned)
   useEffect(() => {
-    if (!user) return
-    let cancelled = false
-    setData((d) => ({ ...d, count: undefined, playingNow: undefined, recent: undefined }))
+    cache.owned = owned
+  }, [owned])
+
+  /** The cache entry on screen; late responses for other ranges only land in the cache. */
+  const shownRange = useRef('')
+  useEffect(() => {
+    const listener = (key: string, patch: Partial<Loaded>, err?: string) => {
+      if (shownRange.current !== key) return
+      setData((d) => ({ ...d, ...patch }))
+      if (err) setError(err)
+    }
+    rangeListeners.add(listener)
+    return () => {
+      rangeListeners.delete(listener)
+    }
+  }, [])
+
+  useEffect(() => {
+    const c = cacheFor(cacheKey)
     const fresh = reloadTick > 0
-    const put = <K extends keyof Loaded>(key: K, value: Loaded[K]) => {
+    if (!fresh && c.resolved !== undefined && Date.now() - c.resolvedAt < STALE_MS) return
+    let cancelled = false
+    void (async () => {
+      // Plays queued offline belong in the numbers below
+      await flushListenQueue()
+      const r = await resolveStatsSource(user, { fresh })
+      if (cancelled || c !== cache || c.key !== cacheKey) return
+      c.resolved = r
+      c.resolvedAt = Date.now()
+      setResolved(r)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [user, cacheKey, reloadTick])
+
+  // Profile-level data doesn't depend on range; refreshed quietly on every visit.
+  useEffect(() => {
+    if (!source) return
+    const kind = source.kind
+    const hit = cache.profile.get(kind)
+    setData((d) => ({ ...d, ...(hit?.data ?? { count: undefined, playingNow: undefined, recent: undefined }) }))
+    let cancelled = false
+    const next: ProfileData = { ...hit?.data }
+    const put = <K extends keyof ProfileData>(key: K, value: ProfileData[K]) => {
+      next[key] = value
       if (!cancelled) setData((d) => ({ ...d, [key]: value }))
     }
-    void getListenCount(user).then((v) => put('count', v), () => put('count', null))
-    void getPlayingNow(user).then((v) => put('playingNow', v), () => put('playingNow', null))
-    void getRecentListens(user, 20, { fresh }).then(
-      (v) => put('recent', v),
-      (err: unknown) => {
-        put('recent', [])
-        if (!cancelled) setError(err instanceof Error ? err.message : String(err))
-      },
-    )
+    let failed = false
+    void Promise.allSettled([
+      source.listenCount().then((v) => put('count', v), () => put('count', hit?.data.count ?? null)),
+      source.playingNow().then((v) => put('playingNow', v), () => put('playingNow', null)),
+      source.recent(20).then(
+        (v) => put('recent', v),
+        (err: unknown) => {
+          failed = true
+          put('recent', hit?.data.recent ?? [])
+          if (!cancelled) setError(err instanceof Error ? err.message : String(err))
+        },
+      ),
+    ]).then(() => {
+      if (!failed) cache.profile.set(kind, { data: next, at: Date.now() })
+    })
     return () => {
       cancelled = true
     }
-  }, [user, reloadTick])
+  }, [source])
 
   useEffect(() => {
-    if (!user) return
-    let cancelled = false
+    if (!source) return
+    const key = `${source.kind}|${range}`
+    shownRange.current = key
     setError(null)
-    setData((d) => ({
-      ...d,
-      artists: undefined,
-      releases: undefined,
-      recordings: undefined,
-      activity: undefined,
-    }))
-    const jobs: [keyof Loaded, Promise<unknown>][] = [
-      ['recordings', getTopRecordings(user, range, 25)],
-      ['releases', getTopReleases(user, range, 12)],
-      ['artists', getTopArtists(user, range, 10)],
-      ['activity', getListeningActivity(user, range)],
-    ]
-    setPending(jobs.length)
-    for (const [key, job] of jobs) {
-      void job
-        .then(
-          (v) => {
-            if (!cancelled) setData((d) => ({ ...d, [key]: v }))
-          },
-          (err: unknown) => {
-            if (cancelled) return
-            setData((d) => ({ ...d, [key]: null }))
-            setError(err instanceof Error ? err.message : String(err))
-          },
-        )
-        .finally(() => {
-          if (!cancelled) setPending((n) => n - 1)
-        })
-    }
-    return () => {
-      cancelled = true
-    }
-  }, [user, range, reloadTick])
+    const hit = cache.ranges.get(key)
+    setData((d) => ({ ...d, ...(hit?.data ?? EMPTY_RANGE) }))
+    if ((hit && Date.now() - hit.at < STALE_MS) || cache.inflight.has(key)) return
 
-  const loading = pending > 0
+    cache.inflight.add(key)
+    const next: RangeData = { ...hit?.data }
+    let failed = false
+    const jobs: [keyof RangeData, Promise<unknown>][] = [
+      ['recordings', source.topRecordings(range, 25)],
+      ['releases', source.topReleases(range, 12)],
+      ['artists', source.topArtists(range, 10)],
+      ['activity', source.activity(range)],
+    ]
+    let active = true
+    let remaining = jobs.length
+    setPending((n) => n + jobs.length)
+    const settle = (k: keyof RangeData, v: unknown, err?: string) => {
+      Object.assign(next, { [k]: v })
+      for (const listener of rangeListeners) listener(key, { [k]: v }, err)
+    }
+    const c = cache
+    void Promise.allSettled(
+      jobs.map(([k, job]) =>
+        job
+          .then(
+            (v) => settle(k, v),
+            (err: unknown) => {
+              failed = true
+              settle(k, hit?.data[k] ?? null, err instanceof Error ? err.message : String(err))
+            },
+          )
+          .finally(() => {
+            remaining--
+            if (active) setPending((n) => n - 1)
+          }),
+      ),
+    ).then(() => {
+      c.inflight.delete(key)
+      if (!failed) c.ranges.set(key, { data: next, at: Date.now() })
+    })
+    return () => {
+      // Requests keep running into the cache; just stop counting them as this view's spinner
+      const left = remaining
+      if (active && left) setPending((n) => n - left)
+      active = false
+    }
+  }, [source, range])
+
+  const loading = pending > 0 || syncing
 
   // Resolve top tracks + recent listens to local songs so taps can play synchronously.
   useEffect(() => {
@@ -337,6 +500,31 @@ export function ListenBrainzStats() {
     else toast(`“${r.release_name}” isn't in your library`)
   }
 
+  const press = useLongPress<LbPressTarget>((t) => {
+    if (!server) return
+    if (t.kind === 'track') {
+      const cached = owned.get(songKey(t.artist, t.title))
+      if (cached) return openActionSheet({ kind: 'song', song: cached })
+      void matchSong(server, t.artist, t.title).then((song) =>
+        song
+          ? openActionSheet({ kind: 'song', song })
+          : toast(`“${t.title}” isn't in your library`),
+      )
+    } else if (t.kind === 'album') {
+      void matchAlbum(server, t.artist, t.name).then((album) =>
+        album
+          ? openActionSheet({ kind: 'album', album })
+          : toast(`“${t.name}” isn't in your library`),
+      )
+    } else {
+      void matchArtist(server, t.name).then((artist) =>
+        artist
+          ? openActionSheet({ kind: 'artist', artist })
+          : toast(`${t.name} isn't in your library`),
+      )
+    }
+  })
+
   const openArtist = async (a: LbTopArtist) => {
     if (!server) return
     const artist = await matchArtist(server, a.artist_name)
@@ -344,7 +532,7 @@ export function ListenBrainzStats() {
     else toast(`${a.artist_name} isn't in your library`)
   }
 
-  if (!user) {
+  if (resolved === null) {
     return (
       <section className="content-section">
         <ConnectCard />
@@ -352,9 +540,33 @@ export function ListenBrainzStats() {
     )
   }
 
+  const local = source?.kind === 'cirrus'
+  const displayName = user || accountName || 'You'
+
+  const refresh = async () => {
+    clearListenBrainzCache()
+    // Keep what's on screen while it reloads
+    for (const entry of [...cache.ranges.values(), ...cache.profile.values()]) entry.at = 0
+    cache.resolvedAt = 0
+    if (local && user) {
+      setSyncing(true)
+      try {
+        const { added } = await syncLocalListens(user)
+        if (added) toast(`Pulled ${added.toLocaleString()} new listens from ListenBrainz`)
+      } catch (err) {
+        toast(err instanceof Error ? err.message : String(err))
+      } finally {
+        setSyncing(false)
+      }
+    }
+    setReloadTick((t) => t + 1)
+  }
+
   const notReady = (label: string) => (
     <p className="hint lb-pending">
-      ListenBrainz hasn't calculated {label} for this range yet — try another range or check back later.
+      {local
+        ? `No ${label} in this range yet.`
+        : `ListenBrainz hasn't calculated ${label} for this range yet — try another range or check back later.`}
     </p>
   )
 
@@ -369,6 +581,9 @@ export function ListenBrainzStats() {
     </div>
   )
 
+  const ownedCover = (song: Song | null | undefined) =>
+    song?.coverArt && server ? coverArtUrl(server, song.coverArt, 250) : null
+
   const maxArtist = Math.max(1, ...(data.artists?.items ?? []).map((a) => a.listen_count))
   const now = data.playingNow?.track_metadata
   const section = <T,>(value: T | null | undefined, label: string, render: (v: T) => ReactNode) =>
@@ -378,25 +593,30 @@ export function ListenBrainzStats() {
     <section className="content-section lb-stats">
       <div className="lb-hero">
         <div className="lb-hero-avatar" aria-hidden>
-          {user.slice(0, 1).toUpperCase()}
+          {displayName.slice(0, 1).toUpperCase()}
         </div>
         <div className="lb-hero-text">
-          <a className="lb-hero-name" href={profileUrl(user)} target="_blank" rel="noopener noreferrer">
-            {user}
-          </a>
+          {user ? (
+            <a className="lb-hero-name" href={profileUrl(user)} target="_blank" rel="noopener noreferrer">
+              {user}
+            </a>
+          ) : (
+            <span className="lb-hero-name">{displayName}</span>
+          )}
           <span className="muted">
-            {data.count != null ? `${data.count.toLocaleString()} listens on ListenBrainz` : 'ListenBrainz'}
+            {data.count != null
+              ? `${data.count.toLocaleString()} listens ${local ? 'on Cirrus' : 'on ListenBrainz'}`
+              : local
+                ? 'Cirrus'
+                : 'ListenBrainz'}
           </span>
         </div>
         <button
           type="button"
           className="glass-round lb-refresh"
-          aria-label="Refresh stats"
-          disabled={loading}
-          onClick={() => {
-            clearListenBrainzCache()
-            setReloadTick((t) => t + 1)
-          }}
+          aria-label={local && user ? 'Sync from ListenBrainz and refresh' : 'Refresh stats'}
+          disabled={loading || !source}
+          onClick={() => void refresh()}
         >
           <IconRefresh size={18} />
         </button>
@@ -407,6 +627,7 @@ export function ListenBrainzStats() {
           type="button"
           className="lb-now"
           onClick={() => playOwned(now.artist_name, now.track_name)}
+          {...press({ kind: 'track', artist: now.artist_name, title: now.track_name })}
         >
           <span className="lb-now-dot" aria-hidden />
           <span className="lb-now-label">Playing now</span>
@@ -429,6 +650,19 @@ export function ListenBrainzStats() {
             {r.label}
           </button>
         ))}
+        {pickedLabel != null && (
+          <button
+            ref={pickedChip}
+            type="button"
+            role="tab"
+            aria-selected
+            className="lb-chip on"
+            onClick={() => setRange(parentRange(range))}
+            aria-label={`${pickedLabel} — zoom out`}
+          >
+            {pickedLabel}
+          </button>
+        )}
       </div>
 
       {error && <div className="alert alert-error">{error}</div>}
@@ -437,7 +671,12 @@ export function ListenBrainzStats() {
           {data.activity && data.activity.length > 0 && (
             <>
               <h3 className="subhead">Listening activity</h3>
-              <ActivityBars buckets={data.activity} range={range} />
+              <ActivityBars
+                buckets={data.activity}
+                range={range}
+                onPick={setRange}
+                canPick={(r) => source?.supports(r) ?? false}
+              />
             </>
           )}
 
@@ -448,7 +687,7 @@ export function ListenBrainzStats() {
                 type="button"
                 className="btn btn-secondary btn-sm"
                 onClick={() =>
-                  playQueue(ownedTop, 0, { source: 'manual', sourceLabel: 'ListenBrainz top tracks' })
+                  playQueue(ownedTop, 0, { source: 'manual', sourceLabel: 'Top tracks' })
                 }
               >
                 <IconPlay size={14} /> Play {ownedTop.length}
@@ -465,9 +704,10 @@ export function ListenBrainzStats() {
                       type="button"
                       className={`lb-row ${match === null ? 'lb-row--missing' : ''}`}
                       onClick={() => playOwned(r.artist_name, r.track_name)}
+                      {...press({ kind: 'track', artist: r.artist_name, title: r.track_name })}
                     >
                       <span className="lb-rank">{i + 1}</span>
-                      <LbCover src={caaThumb(r)} />
+                      <LbCover src={caaThumb(r) ?? ownedCover(match)} />
                       <span className="lb-row-text">
                         <span className="lb-row-title">{r.track_name}</span>
                         <span className="lb-row-sub">{r.artist_name}</span>
@@ -489,6 +729,7 @@ export function ListenBrainzStats() {
                   type="button"
                   className="lb-album"
                   onClick={() => void openAlbum(r)}
+                  {...press({ kind: 'album', artist: r.artist_name, name: r.release_name })}
                 >
                   <LbCover src={caaThumb(r, 500)} alt={r.release_name} />
                   <span className="lb-row-title">{r.release_name}</span>
@@ -505,7 +746,12 @@ export function ListenBrainzStats() {
             <ol className="lb-list">
               {artists.items.map((a, i) => (
                 <li key={`${a.artist_mbid || a.artist_name}-${i}`}>
-                  <button type="button" className="lb-row lb-artist" onClick={() => void openArtist(a)}>
+                  <button
+                    type="button"
+                    className="lb-row lb-artist"
+                    onClick={() => void openArtist(a)}
+                    {...press({ kind: 'artist', name: a.artist_name })}
+                  >
                     <span className="lb-rank">{i + 1}</span>
                     <span className="lb-row-text">
                       <span className="lb-row-title">{a.artist_name}</span>
@@ -536,8 +782,9 @@ export function ListenBrainzStats() {
                       type="button"
                       className={`lb-row ${match === null ? 'lb-row--missing' : ''}`}
                       onClick={() => playOwned(t.artist_name, t.track_name)}
+                      {...press({ kind: 'track', artist: t.artist_name, title: t.track_name })}
                     >
-                      <LbCover src={listenCover(l)} />
+                      <LbCover src={listenCover(l) ?? ownedCover(match)} />
                       <span className="lb-row-text">
                         <span className="lb-row-title">{t.track_name}</span>
                         <span className="lb-row-sub">{t.artist_name}</span>
@@ -553,7 +800,7 @@ export function ListenBrainzStats() {
           <p className="hint lb-foot">
             Dimmed rows aren't in your library.{' '}
             <button type="button" className="linkish" onClick={() => navigate('settings')}>
-              Change username
+              {local ? 'Listen history settings' : 'Change username'}
             </button>
           </p>
       </>

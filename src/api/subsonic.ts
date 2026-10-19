@@ -650,10 +650,20 @@ export async function unstar(config: ServerConfig, id: string) {
   await subsonicFetch(config, 'unstar.view', { id })
 }
 
+type RatingListener = (config: ServerConfig, id: string, rating: number) => void
+const ratingListeners = new Set<RatingListener>()
+
+/** Called after every rating the music server accepted */
+export function onRatingSaved(fn: RatingListener): () => void {
+  ratingListeners.add(fn)
+  return () => ratingListeners.delete(fn)
+}
+
 /** Rate a song/album/artist 1–5, or 0 to clear. */
 export async function setRating(config: ServerConfig, id: string, rating: number) {
   const r = Math.max(0, Math.min(5, Math.round(rating)))
   await subsonicFetch(config, 'setRating.view', { id, rating: r })
+  for (const fn of ratingListeners) fn(config, id, r)
 }
 
 /** Build a stream URL. Stable query params — never regenerate mid-play. */
@@ -705,8 +715,8 @@ type StreamFormatOpts = { maxBitRate?: number; format?: 'raw' | 'mp3' | 'aac' }
  * a reload can resume inside the file instead of starting a new live transcode.
  */
 const transcodeStartedAt = new Map<string, number>()
-/** A ~4 min track transcodes in ~6s on the NAS; leave headroom */
-const TRANSCODE_CACHED_AFTER_MS = 12_000
+/** A ~4 min track transcodes in ~6s on the NAS; leave a little headroom */
+const TRANSCODE_CACHED_AFTER_MS = 8_000
 
 const transcodeKey = (id: string, opts?: StreamFormatOpts) =>
   `${id}|${opts?.maxBitRate ?? 'raw'}|${opts?.format ?? ''}`

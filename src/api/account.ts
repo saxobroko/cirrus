@@ -29,7 +29,7 @@ export function setToken(token: string | null) {
   }
 }
 
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
+export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getToken()
   const url = apiUrl(path)
   const headers: Record<string, string> = {
