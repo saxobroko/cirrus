@@ -641,7 +641,13 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       if (!stillHere()) return
       set({ detailPlaylist: playlist ?? null, detailLoading: false })
       if (playlist) {
-        useDownloadsStore.getState().syncCollection(config, 'playlist', id, playlist.entry ?? [])
+        // Defer download sync on huge smart playlists so first paint isn't
+        // competing with 1k+ song rows (see SongTable progressive render).
+        const entry = playlist.entry ?? []
+        const sync = () =>
+          useDownloadsStore.getState().syncCollection(config, 'playlist', id, entry)
+        if (entry.length > 250) window.setTimeout(sync, 750)
+        else sync()
       }
       // getPlaylist re-evaluates smart playlists, so read the fresh refresh time after it
       if (get().smartPlaylistsAvailable && !isLocalLibrary(config)) {

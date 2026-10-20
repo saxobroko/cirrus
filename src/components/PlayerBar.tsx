@@ -296,6 +296,8 @@ export function PlayerBar() {
   const endingRef = useRef(false)
   /** Latest handleEnded for the []-dep watchdog */
   const handleEndedRef = useRef<() => void>(() => {})
+  /** Wall-clock of last successful dual-slot handoff — mid-song ended is recover, not advance */
+  const lastHandoffAtRef = useRef(0)
   /** Song id we last sent a now-playing report for, and when */
   const nowPlayingReportedRef = useRef<string | null>(null)
   const nowPlayingReportedAtRef = useRef(0)
@@ -657,13 +659,40 @@ export function PlayerBar() {
         return false
       }
 
+      // Truncated/corrupt downloads report a tiny duration — playing past EOF
+      // fires immediate `ended` and used to skip the queue via the watchdog.
+      const expectedDur = songRef.current?.duration ?? 0
+      const standbyDur = Number.isFinite(standby.duration) ? standby.duration : 0
+      if (
+        reason === 'stream-to-download' &&
+        expectedDur > 30 &&
+        standbyDur > 0 &&
+        standbyDur < expectedDur * 0.5
+      ) {
+        logPlayback('handoff-aborted-short-file', {
+          songId,
+          reason,
+          standbyDur: Math.round(standbyDur),
+          expected: Math.round(expectedDur),
+        })
+        if (songId) markLocalTrackBroken(songId)
+        clearStandby(standby)
+        if (handoffArmedUrlRef.current === url) handoffArmedUrlRef.current = null
+        return false
+      }
+
       // Swap first so tearing down the outgoing element can't fire `ended` on
-      // the active slot (that was advancing the queue mid-song).
+      // the active slot (that was advancing the queue mid-song). After the swap,
+      // ifActive already ignores the outgoing element — do NOT suppressEnded here:
+      // the incoming slot has been seen to fire a spurious `ended` within ~50ms
+      // (same failure mode as the old gapless cutover), and swallowing it left
+      // playback dead until the ended-watchdog ran mid-song and skipped.
       swapActiveSlot()
       streamUrlRef.current = url
       baseOffsetRef.current = 0
       loadTokenRef.current += 1
       stallRef.current = { time: -1, since: 0 }
+      lastHandoffAtRef.current = Date.now()
       if (startedLiveRef.current === songId) startedLiveRef.current = null
       // Carry volume from the outgoing element (standby started muted at 1.0)
       standby.volume = primary.volume
@@ -685,8 +714,45 @@ export function PlayerBar() {
         const opts = streamOptsRef.current(songId)
         setHeardPlayback({ songId, kind: 'stream', opts })
       }
-      suppressEnded(400)
       clearStandby(primary)
+
+      // If the incoming file is short/corrupt, play() can land already-ended.
+      // Recover on the active slot instead of waiting for the watchdog to skip.
+      const cutAt = at ?? mediaTime(standby)
+      if (standby.ended || (standby.paused && usePlayerStore.getState().isPlaying)) {
+        logPlayback('handoff-dead-on-arrival', {
+          songId,
+          reason,
+          pos: Math.round(cutAt * 10) / 10,
+          ended: standby.ended,
+          paused: standby.paused,
+        })
+        // Prefer staying on network if we just jumped to a bad download
+        if (reason === 'stream-to-download' && songId) {
+          markLocalTrackBroken(songId)
+        }
+        startStreamAtRef.current(standby, cutAt)
+      } else {
+        // Confirm it keeps moving; silent death still happens a tick later on iOS
+        window.setTimeout(() => {
+          const active = audioRef.current
+          if (!active || active !== standby) return
+          if (loadedSongIdRef.current !== songId) return
+          if (!usePlayerStore.getState().isPlaying) return
+          if (!active.ended && !active.paused) return
+          logPlayback('handoff-died', {
+            songId,
+            reason,
+            pos: Math.round((savedPosRef.current || cutAt) * 10) / 10,
+            ended: active.ended,
+          })
+          if (reason === 'stream-to-download' && songId) {
+            markLocalTrackBroken(songId)
+          }
+          startStreamAtRef.current(active, savedPosRef.current || cutAt)
+        }, 350)
+      }
+
       logPlayback('handoff', {
         songId,
         title: songRef.current?.title,
@@ -1538,8 +1604,29 @@ export function PlayerBar() {
         return
       }
       // iOS sometimes reaches ended without delivering the event (esp. after
-      // dual-element swaps). Advance the queue instead of sitting silent.
+      // dual-element swaps). Advance the queue instead of sitting silent —
+      // unless we just handed off: that spurious mid-song ended must recover,
+      // not skip (see handoff → ended-suppressed → early-ended @ ~4s logs).
       if (a.ended && !endingRef.current && !ignoreEndedRef.current && loadedSongIdRef.current) {
+        const sinceHandoff = Date.now() - lastHandoffAtRef.current
+        if (sinceHandoff >= 0 && sinceHandoff < 4000) {
+          const pos =
+            savedPosRef.current ||
+            usePlayerStore.getState().currentTime ||
+            mediaTime(a) ||
+            0
+          logPlayback('ended-watchdog-handoff-recover', {
+            songId: loadedSongIdRef.current,
+            title: songRef.current?.title,
+            pos: Math.round(pos * 10) / 10,
+            sinceHandoff,
+            hidden,
+          })
+          // Bad local after stream-to-download is the usual cause
+          markLocalTrackBroken(loadedSongIdRef.current)
+          recoverStreamRef.current(`post-handoff ended (${sinceHandoff}ms)`)
+          return
+        }
         logPlayback('ended-watchdog', {
           songId: loadedSongIdRef.current,
           title: songRef.current?.title,

@@ -32,6 +32,7 @@
 		A1D0C0DE00000000000000A1 /* AudioRoutePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0DE00000000000000A2 /* AudioRoutePlugin.swift */; };
 		A1D0C0DE00000000000000B1 /* VolumeButtonsPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0DE00000000000000B2 /* VolumeButtonsPlugin.swift */; };
 		A1D0C0DE00000000000000C1 /* OfflineMediaPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0DE00000000000000C2 /* OfflineMediaPlugin.swift */; };
+		A1D0C0DE00000000000000D1 /* OnDeviceAIPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0DE00000000000000D2 /* OnDeviceAIPlugin.swift */; };
 		BEF23703E5B0F39F59559A06 /* CarPlaySceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3D0AEE22277F2AEDF4FFD36 /* CarPlaySceneDelegate.swift */; };
 /* End PBXBuildFile section */
 
@@ -88,6 +89,7 @@
 		A1D0C0DE00000000000000A2 /* AudioRoutePlugin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AudioRoutePlugin.swift; sourceTree = "<group>"; };
 		A1D0C0DE00000000000000B2 /* VolumeButtonsPlugin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = VolumeButtonsPlugin.swift; sourceTree = "<group>"; };
 		A1D0C0DE00000000000000C2 /* OfflineMediaPlugin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = OfflineMediaPlugin.swift; sourceTree = "<group>"; };
+		A1D0C0DE00000000000000D2 /* OnDeviceAIPlugin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = OnDeviceAIPlugin.swift; sourceTree = "<group>"; };
 		A3D0AEE22277F2AEDF4FFD36 /* CarPlaySceneDelegate.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CarPlaySceneDelegate.swift; sourceTree = "<group>"; };
 		DCCCD7878A36A3CA345E85EA /* App-CarPlay.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "App-CarPlay.entitlements"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -154,6 +156,7 @@
 				A1D0C0DE00000000000000A2 /* AudioRoutePlugin.swift */,
 				A1D0C0DE00000000000000B2 /* VolumeButtonsPlugin.swift */,
 				A1D0C0DE00000000000000C2 /* OfflineMediaPlugin.swift */,
+				A1D0C0DE00000000000000D2 /* OnDeviceAIPlugin.swift */,
 				A3D0AEE22277F2AEDF4FFD36 /* CarPlaySceneDelegate.swift */,
 				DCCCD7878A36A3CA345E85EA /* App-CarPlay.entitlements */,
 			);
@@ -313,6 +316,7 @@
 				A1D0C0DE00000000000000A1 /* AudioRoutePlugin.swift in Sources */,
 				A1D0C0DE00000000000000B1 /* VolumeButtonsPlugin.swift in Sources */,
 				A1D0C0DE00000000000000C1 /* OfflineMediaPlugin.swift in Sources */,
+				A1D0C0DE00000000000000D1 /* OnDeviceAIPlugin.swift in Sources */,
 				DA1E779266F9193E569D8E6D /* CarPlayPlugin.swift in Sources */,
 				08D61026630AFBDE2D283E01 /* CarPlayArtwork.swift in Sources */,
 				BEF23703E5B0F39F59559A06 /* CarPlaySceneDelegate.swift in Sources */,
@@ -370,7 +374,7 @@
 				CODE_SIGN_ENTITLEMENTS = CirrusWidget/CirrusWidget.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
 				DEVELOPMENT_TEAM = F2AHYWP9BX;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = CirrusWidget/Info.plist;
@@ -398,7 +402,7 @@
 				CODE_SIGN_ENTITLEMENTS = CirrusWidget/CirrusWidget.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
 				DEVELOPMENT_TEAM = F2AHYWP9BX;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = CirrusWidget/Info.plist;
@@ -538,7 +542,7 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "App/App-CarPlay.entitlements";
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
 				DEVELOPMENT_TEAM = F2AHYWP9BX;
 				INFOPLIST_FILE = App/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Cirrus;
@@ -567,7 +571,7 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "App/App-CarPlay.entitlements";
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
 				DEVELOPMENT_TEAM = F2AHYWP9BX;
 				INFOPLIST_FILE = App/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Cirrus;

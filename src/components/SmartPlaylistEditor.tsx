@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { Playlist } from '../api/types'
 import {
   createSmartPlaylist,
@@ -7,6 +7,12 @@ import {
   type SmartRules,
 } from '../api/navidrome'
 import {
+  generateSmartPlaylistFromPrompt,
+  getOnDeviceAiAvailability,
+  onDeviceAiSupported,
+  type OnDeviceAiAvailability,
+} from '../lib/on-device-ai'
+import {
   FIELD_BY_ID,
   FIELD_GROUPS,
   FIELDS,
@@ -14,6 +20,7 @@ import {
   OPERATORS_BY_TYPE,
   SMART_TEMPLATES,
   SORT_FIELDS,
+  describeRules,
   newCond,
   newGroup,
   parseRules,
@@ -26,6 +33,8 @@ import {
   type SmartDraft,
 } from '../lib/smart-rules'
 import { IconPlus, IconSparkles, IconTrash, IconX } from './Icons'
+
+type EditorMode = 'visual' | 'describe' | 'json'
 
 interface SmartPlaylistEditorProps {
   /** Edit this playlist; omit to create a new one */
@@ -56,16 +65,40 @@ export function SmartPlaylistEditor({
   const [comment, setComment] = useState(existing?.comment ?? '')
   const [isPublic, setIsPublic] = useState(existing?.public ?? false)
   const [draft, setDraft] = useState<SmartDraft>(() => parseRules(existing?.rules))
-  const [jsonMode, setJsonMode] = useState(false)
+  const [mode, setMode] = useState<EditorMode>('visual')
   const [jsonText, setJsonText] = useState('')
+  const [prompt, setPrompt] = useState('')
+  const [aiAvail, setAiAvail] = useState<OnDeviceAiAvailability | null>(null)
+  const [generating, setGenerating] = useState(false)
+  const [aiPreview, setAiPreview] = useState<string[] | null>(null)
   const [templateId, setTemplateId] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  const describeAvailable = onDeviceAiSupported()
+
+  useEffect(() => {
+    if (!describeAvailable) return
+    let cancelled = false
+    void getOnDeviceAiAvailability().then((a) => {
+      if (cancelled) return
+      setAiAvail(a)
+      if (!existing && a.status === 'ready') setMode('describe')
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [describeAvailable, existing])
 
   const refPlaylists = useMemo(
     () => playlists.filter((p) => p.id !== existing?.id),
     [playlists, existing?.id],
   )
+
+  const playlistName = useMemo(() => {
+    const map = new Map(playlists.map((p) => [p.id, p.name]))
+    return (id: string) => map.get(id)
+  }, [playlists])
 
   const customRefresh =
     draft.refreshDelay !== '' && !REFRESH_OPTIONS.some((o) => o.value === draft.refreshDelay)
@@ -76,26 +109,50 @@ export function SmartPlaylistEditor({
     setTemplateId(id)
     setDraft(parseRules(t.rules))
     if (!name.trim() || SMART_TEMPLATES.some((x) => x.name === name)) setName(t.name)
-    if (jsonMode) setJsonText(JSON.stringify(t.rules, null, 2))
+    if (mode === 'json') setJsonText(JSON.stringify(t.rules, null, 2))
+    setAiPreview(null)
+    setMode('visual')
     setError(null)
   }
 
-  const toggleJson = () => {
+  const switchMode = (next: EditorMode) => {
     setError(null)
-    if (!jsonMode) {
+    if (next === mode) return
+    if (mode === 'json') {
+      try {
+        setDraft(parseRules(JSON.parse(jsonText) as SmartRules))
+      } catch {
+        setError('That JSON is not valid — fix it or stay on JSON')
+        return
+      }
+    }
+    if (next === 'json') {
       try {
         setJsonText(JSON.stringify(serializeDraft(draft), null, 2))
-        setJsonMode(true)
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e))
+        return
       }
-      return
     }
+    setMode(next)
+  }
+
+  const handleGenerate = async () => {
+    setError(null)
+    setGenerating(true)
     try {
-      setDraft(parseRules(JSON.parse(jsonText) as SmartRules))
-      setJsonMode(false)
-    } catch {
-      setError('That JSON is not valid — fix it or keep editing as JSON')
+      const result = await generateSmartPlaylistFromPrompt(prompt)
+      setName(result.name)
+      if (result.comment) setComment(result.comment)
+      setDraft(parseRules(result.rules))
+      setTemplateId(null)
+      const summary = describeRules(result.rules, playlistName)
+      setAiPreview([...summary.conditions, ...summary.extras])
+      setMode('visual')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setGenerating(false)
     }
   }
 
@@ -107,7 +164,7 @@ export function SmartPlaylistEditor({
     }
     let rules: SmartRules
     try {
-      rules = jsonMode ? (JSON.parse(jsonText) as SmartRules) : serializeDraft(draft)
+      rules = mode === 'json' ? (JSON.parse(jsonText) as SmartRules) : serializeDraft(draft)
     } catch (e) {
       setError(e instanceof SyntaxError ? 'That JSON is not valid' : (e as Error).message)
       return
@@ -179,12 +236,34 @@ export function SmartPlaylistEditor({
 
           <div className="sr-section-head">
             <div className="sr-label">Rules</div>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={toggleJson}>
-              {jsonMode ? 'Visual editor' : 'Edit as JSON'}
-            </button>
+            <div className="sr-seg sr-mode-seg" role="group" aria-label="Editor mode">
+              <button
+                type="button"
+                className={mode === 'visual' ? 'on' : ''}
+                onClick={() => switchMode('visual')}
+              >
+                Visual
+              </button>
+              {describeAvailable && (
+                <button
+                  type="button"
+                  className={mode === 'describe' ? 'on' : ''}
+                  onClick={() => switchMode('describe')}
+                >
+                  Describe
+                </button>
+              )}
+              <button
+                type="button"
+                className={mode === 'json' ? 'on' : ''}
+                onClick={() => switchMode('json')}
+              >
+                JSON
+              </button>
+            </div>
           </div>
 
-          {jsonMode ? (
+          {mode === 'json' ? (
             <label className="field">
               <textarea
                 className="sr-json"
@@ -197,13 +276,76 @@ export function SmartPlaylistEditor({
                 Navidrome .nsp format — any field or custom tag works here.
               </span>
             </label>
+          ) : mode === 'describe' ? (
+            <div className="sr-describe">
+              {aiAvail && aiAvail.status !== 'ready' && (
+                <p className="hint sr-warning">{aiAvail.reason || 'Apple Intelligence unavailable'}</p>
+              )}
+              <label className="field">
+                <span>What should this playlist include?</span>
+                <textarea
+                  className="sr-describe-input"
+                  value={prompt}
+                  onChange={(e) => setPrompt(e.target.value)}
+                  rows={4}
+                  placeholder="e.g. Upbeat work-safe rock under 5 minutes, prefer favourites"
+                  disabled={generating || aiAvail?.status === 'unavailable'}
+                />
+              </label>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={handleGenerate}
+                disabled={
+                  generating ||
+                  !prompt.trim() ||
+                  aiAvail?.status === 'unavailable' ||
+                  aiAvail?.status === 'preparing'
+                }
+              >
+                <IconSparkles size={15} />{' '}
+                {generating
+                  ? 'Thinking…'
+                  : aiAvail?.status === 'preparing'
+                    ? 'Downloading model…'
+                    : 'Generate rules'}
+              </button>
+              <p className="hint sr-hint">
+                Runs on-device with Apple Intelligence — nothing leaves your phone. Review the
+                visual rules before saving.
+              </p>
+            </div>
           ) : (
             <>
+              {aiPreview && aiPreview.length > 0 && (
+                <div className="sr-ai-preview">
+                  <div className="sr-label">From your description</div>
+                  <ul>
+                    {aiPreview.map((line, i) => (
+                      <li key={i}>{line}</li>
+                    ))}
+                  </ul>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => {
+                      setAiPreview(null)
+                      setMode('describe')
+                    }}
+                  >
+                    Tweak description
+                  </button>
+                </div>
+              )}
+
               <RuleGroup
                 group={draft.root}
                 depth={0}
                 playlists={refPlaylists}
-                onChange={(root) => setDraft((d) => ({ ...d, root }))}
+                onChange={(root) => {
+                  setAiPreview(null)
+                  setDraft((d) => ({ ...d, root }))
+                }}
               />
 
               <div className="sr-label sr-label--spaced">Order</div>

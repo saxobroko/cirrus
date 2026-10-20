@@ -8,5 +8,6 @@ class CirrusBridgeViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(AudioRoutePlugin())
         bridge?.registerPluginInstance(VolumeButtonsPlugin())
         bridge?.registerPluginInstance(OfflineMediaPlugin())
+        bridge?.registerPluginInstance(OnDeviceAIPlugin())
     }
 }
