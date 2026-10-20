@@ -883,6 +883,16 @@ html.swipe-back-settle .rail-song {
   position: relative;
   display: flex;
   align-items: center;
+  /* Skip layout/paint for off-screen rows while progressive mount catches up */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 52px;
+}
+
+.song-table-more {
+  padding: 0.85rem 1rem 1.25rem;
+  text-align: center;
+  font-size: 0.8rem;
+  color: var(--muted, #888);
 }
 
 .song-row-wrap .song-row {
@@ -4776,6 +4786,55 @@ html.reduce-motion .intro-splash--exit {
   align-items: center;
   justify-content: space-between;
   margin-top: 0.25rem;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.sr-mode-seg {
+  margin: 0;
+}
+
+.sr-describe {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.sr-describe-input {
+  width: 100%;
+  min-height: 5.5rem;
+  resize: vertical;
+  padding: 0.65rem 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  line-height: 1.4;
+}
+
+.sr-describe-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.sr-ai-preview {
+  margin-bottom: 0.75rem;
+  padding: 0.65rem 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--accent-soft);
+}
+
+.sr-ai-preview ul {
+  margin: 0.35rem 0 0.5rem;
+  padding-left: 1.1rem;
+  font-size: 0.84rem;
+  line-height: 1.4;
+}
+
+.sr-ai-preview li + li {
+  margin-top: 0.2rem;
 }
 
 .sr-templates {

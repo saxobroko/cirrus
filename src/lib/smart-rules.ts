@@ -320,6 +320,25 @@ export function serializeDraft(d: SmartDraft): SmartRules {
   return rules
 }
 
+/**
+ * Sanitize model-produced SmartRules before save.
+ * Round-trips through parse/serialize so unknown fields become raw nodes
+ * and empty trees / bad limits are rejected with a clear error.
+ */
+export function validateAiSmartRules(raw: unknown): SmartRules {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Apple Intelligence returned no playlist rules — try again')
+  }
+  const obj = raw as Record<string, unknown>
+  const hasAll = Array.isArray(obj.all) && obj.all.length > 0
+  const hasAny = Array.isArray(obj.any) && obj.any.length > 0
+  if (!hasAll && !hasAny) {
+    throw new Error('Apple Intelligence returned empty rules — try again')
+  }
+  const draft = parseRules(obj as SmartRules)
+  return serializeDraft(draft)
+}
+
 // ── Describe ────────────────────────────────────────────
 
 function fmtValue(c: CondNode, playlistName: (id: string) => string | undefined): string {

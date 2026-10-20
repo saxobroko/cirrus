@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Song } from '../api/types'
 import { useConfigStore } from '../stores/config'
 import { usePlayerStore, type PlayQueueOpts } from '../stores/player'
@@ -27,6 +27,10 @@ import { addToQueue } from '../lib/media-actions'
 import { openActionSheet, prefersSheet } from '../stores/actionSheet'
 
 type SortColumn = 'num' | 'title' | 'album' | 'duration'
+
+/** First paint budget — large smart playlists (1k–2k tracks) jetsam WKWebView if all rows mount. */
+const RENDER_INITIAL = 120
+const RENDER_CHUNK = 100
 
 export function SongTable({
   songs,
@@ -125,6 +129,34 @@ export function SongTable({
       return 0
     })
   }, [filteredSongs, sortCol, sortAsc])
+
+  // Progressive mount: keep play-queue indices against the full list, but only
+  // hydrate rows near the viewport. Opening "4 Star - Least Played" (~1800
+  // tracks) was crashing the iOS WebView by creating every row up front.
+  const [renderLimit, setRenderLimit] = useState(RENDER_INITIAL)
+  useEffect(() => {
+    setRenderLimit(RENDER_INITIAL)
+  }, [songs, filterText, sortCol, sortAsc])
+  const visibleSongs = useMemo(
+    () => processedSongs.slice(0, renderLimit),
+    [processedSongs, renderLimit],
+  )
+  const hasMore = renderLimit < processedSongs.length
+  const sentinelRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!hasMore) return
+    const el = sentinelRef.current
+    if (!el) return
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return
+        setRenderLimit((n) => Math.min(n + RENDER_CHUNK, processedSongs.length))
+      },
+      { root: null, rootMargin: '600px 0px' },
+    )
+    io.observe(el)
+    return () => io.disconnect()
+  }, [hasMore, processedSongs.length, renderLimit])
 
   const handleHeaderClick = (col: SortColumn) => {
     if (sortCol === col) {
@@ -231,7 +263,7 @@ export function SongTable({
             <p>No tracks match "{filterText}"</p>
           </div>
         ) : (
-          processedSongs.map((song, i) => {
+          visibleSongs.map((song, i) => {
             const identity = resolveSearchIdentity(song)
             const liked =
               Boolean(likedIds[song.id]) || isLiked(song.id) || Boolean(song.starred)
@@ -407,6 +439,16 @@ export function SongTable({
               </div>
             )
           })
+        )}
+        {hasMore && (
+          <div
+            ref={sentinelRef}
+            className="song-table-more"
+            aria-hidden
+          >
+            Loading more tracks… ({Math.min(renderLimit, processedSongs.length)} /{' '}
+            {processedSongs.length})
+          </div>
         )}
       </div>
 
