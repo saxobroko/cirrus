@@ -7,6 +7,9 @@
  * until a user-gesture resume finishes), the user hears silence even though
  * play() succeeded. We never attach the graph until the context is running,
  * and we warm/resume on pointer gestures.
+ *
+ * Native iOS: never create an AudioContext at all. A residual context fights
+ * Wireless CarPlay's audio graph (distortion / stutter). EQ stays web-only.
  */
 
 import { Capacitor } from '@capacitor/core'
@@ -55,11 +58,15 @@ class WebAudioEngine {
 
   /** Call from a real user gesture so iOS allows AudioContext to run */
   public unlockFromGesture() {
+    // Native iOS: HTML5 <audio> does not need Web Audio unlock; creating a
+    // context here poisons Wireless CarPlay routing.
+    if (isNativeIos()) return
     this.ensureContext()
     void this.resumeAndFlush()
   }
 
   public armGestureUnlock() {
+    if (isNativeIos()) return
     if (this.gestureArmed || typeof window === 'undefined') return
     this.gestureArmed = true
     const unlock = () => {
@@ -70,7 +77,28 @@ class WebAudioEngine {
     window.addEventListener('keydown', unlock, { capture: true })
   }
 
+  /** Tear down any AudioContext — required before CarPlay audio. */
+  public shutdown() {
+    this.pendingElement = null
+    this.boundElement = null
+    this.source = null
+    this.filters = []
+    this.analyser = null
+    this.gainNode = null
+    this.replayGainNode = null
+    if (this.ctx) {
+      try {
+        void this.ctx.close()
+      } catch {
+        /* ignore */
+      }
+      this.ctx = null
+    }
+    this.graphListeners.forEach((cb) => cb())
+  }
+
   private ensureContext(): AudioContext | null {
+    if (isNativeIos()) return null
     try {
       if (!this.ctx) {
         const AudioCtx =
@@ -87,6 +115,7 @@ class WebAudioEngine {
   }
 
   private async resumeAndFlush() {
+    if (isNativeIos()) return
     const ctx = this.ensureContext()
     if (!ctx) return
     if (ctx.state === 'suspended') {
@@ -105,25 +134,18 @@ class WebAudioEngine {
 
   /** Connect an HTMLAudioElement to the Web Audio pipeline when safe */
   public attach(audioElement: HTMLAudioElement) {
+    // Native iOS WKWebView: keep the element on its default output path.
+    // Never create an AudioContext here (CarPlay conflict).
+    if (isNativeIos()) return
+
     this.armGestureUnlock()
 
-    // Native iOS WKWebView: MediaElementSource + suspended AudioContext =
-    // permanent silence even when play() succeeds. Keep the element on its
-    // default output path (EQ/visualizer wait for a later web-safe attach).
-    if (isNativeIos()) {
-      void this.resumeAndFlush()
-      return
-    }
-
-    // On web, never createMediaElementSource while suspended — that silences
-    // the element until the context runs.
     const ctx = this.ensureContext()
     if (!ctx) return
 
     if (ctx.state !== 'running') {
       this.pendingElement = audioElement
       void this.resumeAndFlush()
-      // Leave element on its default output path until context is running
       return
     }
 
@@ -151,11 +173,9 @@ class WebAudioEngine {
           }
         }
 
-        // createMediaElementSource can only be called once per element
         try {
           this.source = ctx.createMediaElementSource(audioElement)
         } catch (err) {
-          // Already connected in a previous page life — keep going if we can
           console.warn('[audio-engine] createMediaElementSource:', err)
           return
         }
@@ -183,7 +203,6 @@ class WebAudioEngine {
           return filter
         })
 
-        // source -> filters -> replayGain -> gain -> analyser -> destination
         let node: AudioNode = this.source
         for (const filter of this.filters) {
           node.connect(filter)
@@ -198,14 +217,11 @@ class WebAudioEngine {
       }
     } catch (err) {
       console.warn('[audio-engine] Web Audio API init warning:', err)
-      // Native iOS: prefer audible HTML audio over a broken EQ graph
-      if (isNativeIos()) {
-        this.source = null
-      }
     }
   }
 
   public resume() {
+    if (isNativeIos()) return
     void this.resumeAndFlush()
   }
 
@@ -239,7 +255,6 @@ class WebAudioEngine {
     })
   }
 
-  /** Retrieve frequency data for visualizer */
   public getFrequencyData(array: Uint8Array): void {
     if (this.analyser) {
       this.analyser.getByteFrequencyData(
@@ -254,7 +269,6 @@ class WebAudioEngine {
     return this.analyser ? this.analyser.frequencyBinCount : 32
   }
 
-  /** True when the bound element plays through the Web Audio graph */
   public isGraphActive(): boolean {
     return Boolean(this.source && this.replayGainNode)
   }
@@ -266,7 +280,6 @@ class WebAudioEngine {
     }
   }
 
-  /** Linear ReplayGain multiplier (may exceed 1; caller limits by peak) */
   public setReplayGain(linear: number) {
     const v = Number.isFinite(linear) ? Math.max(0, Math.min(16, linear)) : 1
     this.replayGain = v
@@ -275,7 +288,6 @@ class WebAudioEngine {
     }
   }
 
-  /** Set output gain / volume multiplier for fade-out effects */
   public setOutputGain(val: number) {
     if (this.gainNode && this.ctx) {
       const clamped = Math.max(0, Math.min(1, val))

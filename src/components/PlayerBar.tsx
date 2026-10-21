@@ -84,7 +84,19 @@ import {
   rendererTime,
   useOutputStore,
 } from '../lib/renderer-output'
-import { initCastKeepalive } from '../lib/cast-keepalive'
+import { initCastKeepalive, watchAudioRoute } from '../lib/cast-keepalive'
+import {
+  nativePause,
+  nativePlay,
+  nativeResume,
+  nativeSeek,
+  nativeStatus,
+  nativeStop,
+  watchNativePlayer,
+} from '../lib/native-stream-player'
+import { nativeMediaHeaders } from '../api/subsonic'
+import { getToken } from '../api/account'
+import { getHostAccessHeaders } from '../lib/api-base'
 import {
   IconPlay,
   IconPause,
@@ -105,6 +117,14 @@ import { BottomSheet } from './BottomSheet'
 import { OutputPicker } from './OutputPicker'
 import { QueuePanel } from './QueuePanel'
 import { NowPlaying } from './NowPlaying'
+import { NowPlayingStage } from './NowPlayingStage'
+import {
+  isLandscapeViewport,
+  onOrientationChange,
+  setLandscapeAllowed,
+} from '../lib/orientation'
+
+type StageSource = 'button' | 'landscape'
 
 /**
  * Progress row. Split out of PlayerBar and subscribed to the clock directly
@@ -337,6 +357,14 @@ export function PlayerBar() {
   const losslessOnLan = usePrefsStore((s) => s.losslessOnLan)
   /** Audio is coming out of a DLNA receiver — local <audio> stays idle */
   const casting = useOutputStore((s) => Boolean(s.renderer))
+  /** CarPlay / car audio — drive AVPlayer, not HTML5 */
+  const carAudioRef = useRef(false)
+  /** After phone open, adopt live AVPlayer before JS pause can stop the car */
+  const carHydratedRef = useRef(false)
+  /** Last AVPlayer sample — clock must not read muted HTML5 (always ~0) on car */
+  const nativePosRef = useRef<{ t: number; at: number; dur: number; playing: boolean } | null>(
+    null,
+  )
   const keepAwake = usePrefsStore((s) => s.keepAwake)
   const eqEnabled = usePrefsStore((s) => s.eqEnabled)
   const dynamicTheme = usePrefsStore((s) => s.dynamicTheme)
@@ -377,6 +405,41 @@ export function PlayerBar() {
 
   const song = queue[queueIndex] ?? null
   const songId = song?.id ?? null
+
+  /** Stage overlay: button expand vs auto landscape */
+  const [stageSource, setStageSource] = useState<StageSource | null>(null)
+  const suppressLandscapeOpen = useRef(false)
+
+  useEffect(() => {
+    // Unlock landscape while a track is loaded so rotate can enter stage
+    void setLandscapeAllowed(Boolean(song) || Boolean(stageSource))
+  }, [song, stageSource])
+
+  useEffect(() => {
+    return onOrientationChange((landscape) => {
+      if (landscape) {
+        if (suppressLandscapeOpen.current) return
+        const st = usePlayerStore.getState()
+        const current = st.queue[st.queueIndex]
+        if (!current) return
+        setStageSource((cur) => cur ?? 'landscape')
+        return
+      }
+      // Back to portrait: dismiss only if we entered via rotate
+      suppressLandscapeOpen.current = false
+      setStageSource((cur) => (cur === 'landscape' ? null : cur))
+    })
+  }, [])
+
+  useEffect(() => {
+    if (!song && stageSource) setStageSource(null)
+  }, [song, stageSource])
+
+  const closeStage = useCallback(() => {
+    if (isLandscapeViewport()) suppressLandscapeOpen.current = true
+    setStageSource(null)
+  }, [])
+
   /** Re-run load once the offline catalogue is ready so downloads win over streams */
   const downloadsInitialized = useDownloadsStore((s) => s.initialized)
   const currentDownloaded = useDownloadsStore((s) =>
@@ -1046,6 +1109,27 @@ export function PlayerBar() {
         pushPosition(t, d, 1)
         return t
       }
+      // CarPlay: HTML5 is muted/empty — sampling it publishes 0 and fights AVPlayer.
+      if (carAudioRef.current) {
+        const sample = nativePosRef.current
+        if (!sample) return null
+        const t = sample.playing
+          ? sample.t + (Date.now() - sample.at) / 1000
+          : sample.t
+        const d = sample.dur || songRef.current?.duration || 0
+        if (t > 0.5) savedPosRef.current = t
+        if (d > 0 && d !== knownDurationRef.current) {
+          knownDurationRef.current = d
+          setUiDuration(d)
+        }
+        const st = usePlayerStore.getState()
+        if (Math.abs(t - st.currentTime) >= 0.75) setCurrentTime(t)
+        if (!st.scrobbled && sample.playing && shouldScrobble(t, d)) {
+          st.submitScrobble(useConfigStore.getState().server)
+        }
+        pushPosition(t, d, 1)
+        return t
+      }
       const audio = audioRef.current
       if (!audio) return null
       const t = mediaTime(audio)
@@ -1092,6 +1176,11 @@ export function PlayerBar() {
     if (!audio) return
 
     if (!cfg || !songId || casting) {
+      // Casting takes over audio — tear down. A missing cfg flicker must NOT
+      // unload a healthy stream (that restarts the track from 0).
+      if (!casting && loadedSongIdRef.current === songId && streamUrlRef.current) {
+        return
+      }
       loadedSongIdRef.current = null
       streamUrlRef.current = null
       baseOffsetRef.current = 0
@@ -1147,6 +1236,15 @@ export function PlayerBar() {
       return
     }
     if (!local && offline) {
+      // Keep a live HTTP stream going across brief "offline" flaps — unloading
+      // here was restarting mid-song from t=0 when reachability flickered.
+      if (
+        loadedSongIdRef.current === songId &&
+        streamUrlRef.current &&
+        /^https?:/i.test(streamUrlRef.current)
+      ) {
+        return
+      }
       loadedSongIdRef.current = null
       streamUrlRef.current = null
       const st = usePlayerStore.getState()
@@ -1162,7 +1260,11 @@ export function PlayerBar() {
     syncActiveAudio()
     const generation = ++playGenerationRef.current
     const prevSongId = loadedSongIdRef.current
-    const prevAt = savedPosRef.current
+    const prevAt = Math.max(
+      savedPosRef.current || 0,
+      usePlayerStore.getState().currentTime || 0,
+      getClockTime() || 0,
+    )
     loadedSongIdRef.current = songId
     lastSeekTokenRef.current = usePlayerStore.getState().seekToken
     recoverCountRef.current = 0
@@ -1171,9 +1273,17 @@ export function PlayerBar() {
     savedPosRef.current = 0
     pendingLocalSeekRef.current = null
 
-    // Reload restore: put the needle back where the last session left off
+    // Reload restore: put the needle back where the last session left off.
+    // Same-song remounts (offline flap, heldBackRetry, WebView recycle) used to
+    // ignore prevAt when pendingRestore was empty → audible restart from 0.
     const resumeAt = consumeRestoredTime(songId)
-    const startAt = resumeAt && resumeAt > 3 ? resumeAt : 0
+    const sameSongReload = Boolean(prevSongId && prevSongId === songId)
+    const startAt =
+      resumeAt && resumeAt > 3
+        ? resumeAt
+        : sameSongReload && prevAt > 3
+          ? prevAt
+          : 0
     const offset =
       !local && startAt && seeksViaOffset(songRef.current) ? Math.floor(startAt) : 0
 
@@ -1206,6 +1316,7 @@ export function PlayerBar() {
       startAt: Math.round(startAt),
       prevSongId,
       prevAt: prevSongId ? Math.round(prevAt) : undefined,
+      sameSongReload: sameSongReload || undefined,
     })
     streamUrlRef.current = src
     baseOffsetRef.current = offset
@@ -1214,6 +1325,67 @@ export function PlayerBar() {
     endingRef.current = false
     warmedNextRef.current = null
     gaplessNextIdRef.current = null
+
+    // CarPlay: skip audible HTML5 load — AVPlayer takes the stream URL.
+    if (carAudioRef.current) {
+      pauseIntentionally(audio)
+      audio.volume = 0
+      audioEngine.shutdown()
+      // HTML5 has no src here — seed duration from metadata so the bar isn't 0:00.
+      const metaDur = songRef.current?.duration ?? 0
+      if (metaDur > 0) {
+        knownDurationRef.current = metaDur
+        setUiDuration(metaDur)
+        setDuration(metaDur)
+      }
+      const headers = nativeMediaHeaders(cfg)
+      const artId = songRef.current?.coverArt || songRef.current?.albumId
+      const resumePos = offset || startAt || 0
+      void nativeStatus().then((st) => {
+        // Phone remount while car already plays this track — adopt, don't restart.
+        if (st.songId === songId && (st.playing || st.position > 1)) {
+          carHydratedRef.current = true
+          if (st.playing) usePlayerStore.getState().setPlaying(true)
+          const pos = st.position > 0 ? st.position : resumePos
+          const dur = st.duration > 0 ? st.duration : metaDur
+          if (pos > 0 || st.playing) {
+            nativePosRef.current = {
+              t: pos,
+              at: Date.now(),
+              dur,
+              playing: st.playing,
+            }
+            if (pos > 0) {
+              publishClock(pos)
+              setCurrentTime(pos)
+            }
+          }
+          if (dur > 0) {
+            knownDurationRef.current = dur
+            setUiDuration(dur)
+            setDuration(dur)
+          }
+          return
+        }
+        void nativePlay({
+          url: src,
+          headers: {
+            ...getHostAccessHeaders(),
+            ...headers,
+            ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
+          },
+          songId,
+          title: songRef.current?.title,
+          artist: songRef.current?.artist,
+          album: songRef.current?.album,
+          artworkUrl: artId ? coverArtUrl(cfg, artId, 300) ?? undefined : undefined,
+          position: resumePos,
+        }).then(() => {
+          carHydratedRef.current = true
+        })
+      })
+      return
+    }
 
     // NOTE: no prefetchStream here — the <audio> element is about to request
     // this exact URL itself. A parallel range fetch doubled server load
@@ -1353,6 +1525,12 @@ export function PlayerBar() {
     if (loadedSongIdRef.current !== songId) return
     lastSeekTokenRef.current = seekToken
 
+    if (carAudioRef.current) {
+      void nativeSeek(0)
+      publishClock(0)
+      setCurrentTime(0)
+      return
+    }
     seekMediaRef.current(audio, 0)
     publishClock(0)
     setCurrentTime(0)
@@ -1369,6 +1547,38 @@ export function PlayerBar() {
     const generation = playGenerationRef.current
     const resumed = isPlaying && !wasPlayingRef.current
     wasPlayingRef.current = isPlaying
+    if (carAudioRef.current) {
+      // Car route: AVPlayer owns audible output; keep HTML5 paused/muted.
+      pauseIntentionally(audio)
+      audio.volume = 0
+      // Until we've adopted the live car player, don't apply persisted pause
+      // (that was stopping CarPlay the moment the phone app opened).
+      if (!carHydratedRef.current) {
+        void nativeStatus().then((st) => {
+          if (st.songId === songId && st.playing) {
+            carHydratedRef.current = true
+            usePlayerStore.getState().setPlaying(true)
+            if (st.position > 0) {
+              publishClock(st.position)
+              setCurrentTime(st.position)
+            }
+            if (st.duration > 0) {
+              knownDurationRef.current = st.duration
+              setUiDuration(st.duration)
+              setDuration(st.duration)
+            }
+            return
+          }
+          carHydratedRef.current = true
+          if (usePlayerStore.getState().isPlaying) void nativeResume()
+          else void nativePause()
+        })
+        return
+      }
+      if (isPlaying) void nativeResume()
+      else void nativePause()
+      return
+    }
     if (isPlaying) {
       // An explicit play (tap, lock screen, remote) is a fresh start — give
       // the stream a new retry budget instead of inheriting an exhausted one.
@@ -1391,6 +1601,232 @@ export function PlayerBar() {
     initCastKeepalive()
   }, [])
 
+  // CarPlay: HTML5/WebKit audio distorts on the car route. Hand off to
+  // NativeStreamPlayer (AVPlayer) and shut down any Web Audio context.
+  useEffect(() => {
+    if (!isNativeShell()) return
+
+    const pushNative = () => {
+      const cfg = useConfigStore.getState().server
+      const song = usePlayerStore.getState().queue[usePlayerStore.getState().queueIndex]
+      const url = streamUrlRef.current
+      if (!cfg || !song || !url || casting) return
+      const audio = audioRef.current
+      const position = audio ? mediaTime(audio) : getClockTime()
+      if (audio) {
+        pauseIntentionally(audio)
+        audio.volume = 0
+      }
+      audioEngine.shutdown()
+      const headers = nativeMediaHeaders(cfg)
+      const artId = song.coverArt || song.albumId
+      // Skip if native already owns this track (CarPlay adopt just started it).
+      void nativeStatus().then((st) => {
+        if (st.songId === song.id && (st.playing || st.position > 1)) return
+        void nativePlay({
+          url,
+          headers: {
+            ...getHostAccessHeaders(),
+            ...headers,
+            ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
+          },
+          songId: song.id,
+          title: song.title,
+          artist: song.artist,
+          album: song.album,
+          artworkUrl: artId ? coverArtUrl(cfg, artId, 300) ?? undefined : undefined,
+          position,
+        })
+      })
+    }
+
+    const leaveCar = async () => {
+      const st = await nativeStatus()
+      const pos =
+        st.position ||
+        nativePosRef.current?.t ||
+        getClockTime() ||
+        savedPosRef.current ||
+        0
+      await nativeStop()
+      nativePosRef.current = null
+      carHydratedRef.current = false
+      if (pos > 0) {
+        savedPosRef.current = pos
+        publishClock(pos)
+        setCurrentTime(pos)
+      }
+      const audio = audioRef.current
+      if (!audio || !loadedSongIdRef.current) return
+      const base = muted ? 0 : volume
+      audio.volume = Math.max(0, Math.min(1, base * replayGain))
+      startStreamAtRef.current(audio, pos)
+      if (usePlayerStore.getState().isPlaying) {
+        void safePlay(audio, playGenerationRef.current)
+      }
+    }
+
+    const unwatchRoute = watchAudioRoute(({ carAudio, carPlayScene }) => {
+      const car = Boolean(carAudio || carPlayScene)
+      const was = carAudioRef.current
+      carAudioRef.current = car
+      if (car && !was) {
+        carHydratedRef.current = false
+        audioEngine.shutdown()
+        const audio = audioRef.current
+        if (audio) {
+          pauseIntentionally(audio)
+          audio.volume = 0
+        }
+        // Adopt whatever AVPlayer is already doing before any pause effect runs.
+        void nativeStatus().then((st) => {
+          if (st.songId) {
+            carHydratedRef.current = true
+            if (st.playing) usePlayerStore.getState().setPlaying(true)
+            nativePosRef.current = {
+              t: st.position || 0,
+              at: Date.now(),
+              dur: st.duration || songRef.current?.duration || 0,
+              playing: st.playing,
+            }
+            if (st.position > 0) {
+              publishClock(st.position)
+              setCurrentTime(st.position)
+            }
+            if (st.duration > 0) {
+              knownDurationRef.current = st.duration
+              setUiDuration(st.duration)
+              setDuration(st.duration)
+            }
+            return
+          }
+          carHydratedRef.current = true
+          // If the phone was already playing, move that stream onto AVPlayer.
+          if (streamUrlRef.current && usePlayerStore.getState().isPlaying) {
+            pushNative()
+          }
+        })
+      } else if (!car && was) {
+        void leaveCar()
+      }
+    })
+
+    const unwatchNative = watchNativePlayer((e) => {
+      // Mirror native clock whenever CarPlay owns audio OR native is on our song
+      // (phone UI can mount before the route callback arrives).
+      const onOurSong =
+        Boolean(e.songId) && e.songId === usePlayerStore.getState().queue[
+          usePlayerStore.getState().queueIndex
+        ]?.id
+      if (!carAudioRef.current && !onOurSong) return
+      if (e.state === 'ended' || e.state === 'next') {
+        usePlayerStore.getState().next()
+      } else if (e.state === 'previous') {
+        usePlayerStore.getState().prev()
+      } else if (e.state === 'time' && typeof e.position === 'number') {
+        if (carAudioRef.current || onOurSong) {
+          carHydratedRef.current = true
+          const dur =
+            typeof e.duration === 'number' && e.duration > 0
+              ? e.duration
+              : nativePosRef.current?.dur || 0
+          nativePosRef.current = {
+            t: e.position,
+            at: Date.now(),
+            dur,
+            playing: Boolean(e.playing ?? usePlayerStore.getState().isPlaying),
+          }
+          // Clock reader owns the UI tick from nativePosRef — don't fight it
+          // with publishClock(0) if AVPlayer briefly reports the origin.
+          if (typeof e.duration === 'number' && e.duration > 0) {
+            knownDurationRef.current = e.duration
+            setUiDuration(e.duration)
+            setDuration(e.duration)
+          }
+          if (e.playing && !usePlayerStore.getState().isPlaying) {
+            usePlayerStore.getState().setPlaying(true)
+          }
+        }
+      } else if (e.state === 'playing') {
+        carHydratedRef.current = true
+        if (nativePosRef.current) nativePosRef.current.playing = true
+        usePlayerStore.getState().setPlaying(true)
+      } else if (e.state === 'paused' && carHydratedRef.current && carAudioRef.current) {
+        if (nativePosRef.current) nativePosRef.current.playing = false
+        // Only mirror native pause after hydration (ignore transient teardown).
+        if (usePlayerStore.getState().isPlaying) {
+          usePlayerStore.getState().setPlaying(false)
+        }
+      }
+    })
+
+    return () => {
+      unwatchRoute()
+      unwatchNative()
+    }
+  }, [casting, muted, volume, replayGain, safePlay, setCurrentTime, setDuration])
+
+  // Keep native player on the current track while on CarPlay — but never
+  // restart a track native already owns (that caused the ~3s hitch / restart
+  // from 0 when the phone app opened over a live car stream).
+  useEffect(() => {
+    if (!isNativeShell() || !carAudioRef.current || casting || !songId) return
+    if (!streamUrlRef.current) return
+    const cfg = useConfigStore.getState().server
+    const song = usePlayerStore.getState().queue[usePlayerStore.getState().queueIndex]
+    if (!cfg || !song || song.id !== songId) return
+    const audio = audioRef.current
+    if (audio) {
+      pauseIntentionally(audio)
+      audio.volume = 0
+    }
+    audioEngine.shutdown()
+    const headers = nativeMediaHeaders(cfg)
+    const artId = song.coverArt || song.albumId
+    const url = streamUrlRef.current
+    void nativeStatus().then((st) => {
+      if (st.songId === song.id) {
+        carHydratedRef.current = true
+        if (st.playing) usePlayerStore.getState().setPlaying(true)
+        else if (usePlayerStore.getState().isPlaying) {
+          void nativeResume()
+        }
+        nativePosRef.current = {
+          t: st.position || nativePosRef.current?.t || 0,
+          at: Date.now(),
+          dur: st.duration || song.duration || nativePosRef.current?.dur || 0,
+          playing: st.playing || usePlayerStore.getState().isPlaying,
+        }
+        if (st.position > 0) {
+          publishClock(st.position)
+          setCurrentTime(st.position)
+        }
+        if (st.duration > 0) {
+          knownDurationRef.current = st.duration
+          setUiDuration(st.duration)
+          setDuration(st.duration)
+        }
+        return
+      }
+      void nativePlay({
+        url,
+        headers: {
+          ...getHostAccessHeaders(),
+          ...headers,
+          ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
+        },
+        songId: song.id,
+        title: song.title,
+        artist: song.artist,
+        album: song.album,
+        artworkUrl: artId ? coverArtUrl(cfg, artId, 300) ?? undefined : undefined,
+        position: audio ? mediaTime(audio) : 0,
+      }).then(() => {
+        carHydratedRef.current = true
+      })
+    })
+  }, [songId, casting, setCurrentTime, setDuration])
+
   useEffect(
     () => audioEngine.onGraphChange(() => setWebAudioActive(audioEngine.isGraphActive())),
     [],
@@ -1400,6 +1836,10 @@ export function PlayerBar() {
   useEffect(() => {
     const audio = audioRef.current
     if (!audio) return
+    if (carAudioRef.current) {
+      audio.volume = 0
+      return
+    }
     const base = muted ? 0 : volume
     audioEngine.setReplayGain(webAudioActive ? replayGain : 1)
     audio.volume = webAudioActive ? base : Math.max(0, Math.min(1, base * replayGain))
@@ -1417,7 +1857,29 @@ export function PlayerBar() {
         rendererSeek(Math.max(0, rendererTime() + delta))
         return
       }
-      if (!audio || !delta) return
+      if (!delta) return
+      if (carAudioRef.current) {
+        const sample = nativePosRef.current
+        const cur = sample
+          ? sample.playing
+            ? sample.t + (Date.now() - sample.at) / 1000
+            : sample.t
+          : getClockTime()
+        const max = sample?.dur || songRef.current?.duration || Infinity
+        const t = Math.max(0, Math.min(cur + delta, max))
+        nativePosRef.current = {
+          t,
+          at: Date.now(),
+          dur: Number.isFinite(max) ? max : sample?.dur || 0,
+          playing: usePlayerStore.getState().isPlaying,
+        }
+        savedPosRef.current = t
+        publishClock(t)
+        setCurrentTime(t)
+        void nativeSeek(t)
+        return
+      }
+      if (!audio) return
       const max = mediaDuration(audio) || Infinity
       const t = Math.max(0, Math.min(mediaTime(audio) + delta, max))
       seekMediaRef.current(audio, t)
@@ -1540,7 +2002,7 @@ export function PlayerBar() {
 
     const resumeIfNeeded = () => {
       const audio = audioRef.current
-      if (!audio || isCasting()) return
+      if (!audio || isCasting() || carAudioRef.current) return
       if (!usePlayerStore.getState().isPlaying) return
       restorePositionIfReset(audio)
       // If load never finished while backgrounded, nudge load+play
@@ -1570,13 +2032,13 @@ export function PlayerBar() {
 
     // Unexpected pause while foregrounded (layout thrash) — don't fight lock screen
     const onAudioPause = () => {
-      if (intentionalPauseRef.current || isCasting()) return
+      if (intentionalPauseRef.current || isCasting() || carAudioRef.current) return
       const audio = audioRef.current
       if (!audio) return
       if (!usePlayerStore.getState().isPlaying) return
       if (document.visibilityState === 'hidden') return
       window.setTimeout(() => {
-        if (intentionalPauseRef.current) return
+        if (intentionalPauseRef.current || carAudioRef.current) return
         if (!usePlayerStore.getState().isPlaying) return
         if (audio.paused && !audio.ended && loadedSongIdRef.current) {
           restorePositionIfReset(audio)
@@ -1598,7 +2060,8 @@ export function PlayerBar() {
     const watchdog = window.setInterval(() => {
       const hidden = document.visibilityState === 'hidden'
       const a = audioRef.current
-      if (!a || isCasting()) return
+      // CarPlay owns AVPlayer — don't try to revive muted HTML5.
+      if (!a || isCasting() || carAudioRef.current) return
       if (!usePlayerStore.getState().isPlaying) {
         stallRef.current = { time: -1, since: 0 }
         return
@@ -2051,33 +2514,55 @@ export function PlayerBar() {
         rendererSeek(Math.max(0, Number(t) || 0))
         return
       }
-      const audio = audioRef.current
-      if (!audio) return
-      // Prefer live element duration; fall back to song metadata
-      const mediaDur = Number.isFinite(audio.duration) && audio.duration > 0
-        ? mediaDuration(audio)
-        : 0
       const max =
-        mediaDur ||
         displayDuration ||
         (song?.duration && song.duration > 0 ? song.duration : 0) ||
         t
       const clamped = Math.max(0, Math.min(Number(t) || 0, max > 0 ? max : Number(t) || 0))
+      if (carAudioRef.current) {
+        if (opts?.dragging) draggingRef.current = true
+        nativePosRef.current = {
+          t: clamped,
+          at: Date.now(),
+          dur: max || nativePosRef.current?.dur || 0,
+          playing: usePlayerStore.getState().isPlaying,
+        }
+        savedPosRef.current = clamped
+        publishClock(clamped)
+        setCurrentTime(clamped)
+        if (!opts?.dragging) void nativeSeek(clamped)
+        return
+      }
+      const audio = audioRef.current
+      if (!audio) return
+      // Prefer live element duration; fall back to library metadata
+      const mediaDur = Number.isFinite(audio.duration) && audio.duration > 0
+        ? mediaDuration(audio)
+        : 0
+      const elMax =
+        mediaDur ||
+        displayDuration ||
+        (song?.duration && song.duration > 0 ? song.duration : 0) ||
+        t
+      const elClamped = Math.max(
+        0,
+        Math.min(Number(t) || 0, elMax > 0 ? elMax : Number(t) || 0),
+      )
       if (opts?.dragging) draggingRef.current = true
-      const rel = clamped - baseOffsetRef.current
+      const rel = elClamped - baseOffsetRef.current
       const needsRestart =
         seeksViaOffset(songRef.current) &&
         (rel < 0 || !(inRanges(audio.seekable, rel) || inRanges(audio.buffered, rel)))
       if (needsRestart && draggingRef.current) {
         // Restarting the transcode on every drag tick would thrash the server
-        pendingLocalSeekRef.current = clamped
+        pendingLocalSeekRef.current = elClamped
       } else {
         pendingLocalSeekRef.current = null
-        seekMediaRef.current(audio, clamped, true)
+        seekMediaRef.current(audio, elClamped, true)
       }
-      savedPosRef.current = clamped
-      publishClock(clamped)
-      setCurrentTime(clamped)
+      savedPosRef.current = elClamped
+      publishClock(elClamped)
+      setCurrentTime(elClamped)
       // If paused mid-buffer after seek, nudge play when user intends playing
       if (
         usePlayerStore.getState().isPlaying &&
@@ -2099,6 +2584,11 @@ export function PlayerBar() {
     const pending = pendingCastSeekRef.current
     pendingCastSeekRef.current = null
     if (pending != null && isCasting()) rendererSeek(pending)
+    if (carAudioRef.current) {
+      const t = nativePosRef.current?.t ?? getClockTime()
+      if (t >= 0) void nativeSeek(t)
+      return
+    }
     const local = pendingLocalSeekRef.current
     pendingLocalSeekRef.current = null
     const audio = audioRef.current
@@ -2190,7 +2680,12 @@ export function PlayerBar() {
             draggingRef.current = true
           }}
           onSeekEnd={endScrub}
+          stageOpen={Boolean(stageSource)}
+          onOpenStage={() => setStageSource('button')}
         />
+      )}
+      {stageSource && song && (
+        <NowPlayingStage onClose={closeStage} />
       )}
 
       <footer className={`player-bar ${song ? 'has-track' : ''}`}>
@@ -2199,7 +2694,11 @@ export function PlayerBar() {
             <button
               type="button"
               className="player-track-btn"
-              onClick={() => setNowPlayingOpen(true)}
+              onClick={(e) => {
+                // Drop sticky iOS focus/hover before NP covers the bar
+                ;(e.currentTarget as HTMLButtonElement).blur()
+                setNowPlayingOpen(true)
+              }}
               title="Open now playing"
             >
               <CoverArt

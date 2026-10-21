@@ -62,9 +62,11 @@ interface CarPlayPlugin {
   ready(): Promise<void>
   respond(opts: { requestId: string; result?: object; error?: string }): Promise<void>
   invalidate(): Promise<void>
+  syncSession(opts: object): Promise<void>
+  sceneState(): Promise<{ connected: boolean }>
   addListener(
-    event: 'request',
-    cb: (req: CarPlayRequest) => void,
+    event: 'request' | 'scene' | 'takeover',
+    cb: (payload: CarPlayRequest | { connected?: boolean }) => void,
   ): Promise<{ remove: () => Promise<void> }>
 }
 
@@ -440,11 +442,38 @@ async function handle(req: CarPlayRequest) {
   }
 }
 
+function silenceHtml5() {
+  void import('./audio-engine').then(({ audioEngine }) => audioEngine.shutdown())
+  document.querySelectorAll('audio').forEach((el) => {
+    try {
+      el.pause()
+      el.volume = 0
+    } catch {
+      /* ignore */
+    }
+  })
+}
+
 export function startCarPlayBridge(): () => void {
   if (Capacitor.getPlatform() !== 'ios') return () => {}
 
-  const listener = CarPlay.addListener('request', (req) => void handle(req))
+  const listener = CarPlay.addListener('request', (req) => void handle(req as CarPlayRequest))
+  const sceneListener = CarPlay.addListener('scene', (payload) => {
+    if ((payload as { connected?: boolean }).connected) silenceHtml5()
+  })
+  const takeoverListener = CarPlay.addListener('takeover', () => silenceHtml5())
   void listener.then(() => CarPlay.ready()).catch(() => {})
+  void import('./carplay-session').then(({ syncCarPlaySession }) => {
+    syncCarPlaySession()
+    // Again shortly after boot — token/LAN often arrive after first paint.
+    window.setTimeout(() => syncCarPlaySession(), 2_000)
+    window.setTimeout(() => syncCarPlaySession(), 8_000)
+  })
+  void CarPlay.sceneState()
+    .then((s) => {
+      if (s.connected) silenceHtml5()
+    })
+    .catch(() => {})
 
   const initial = useConfigStore.getState().server
   let lastKey = initial ? serverKey(initial) : null
@@ -454,11 +483,14 @@ export function startCarPlayBridge(): () => void {
     lastKey = key
     songLists.clear()
     artistsCache = null
+    void import('./carplay-session').then(({ syncCarPlaySession }) => syncCarPlaySession())
     void CarPlay.invalidate().catch(() => {})
   })
 
   return () => {
     unsubscribe()
     void listener.then((l) => l.remove())
+    void sceneListener.then((l) => l.remove())
+    void takeoverListener.then((l) => l.remove())
   }
 }

@@ -13,11 +13,17 @@ import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor
 import { usePlayerStore } from '../stores/player'
 import { useOutputStore } from './renderer-output'
 
+export type AudioRouteSnapshot = {
+  airplay: boolean
+  carAudio?: boolean
+  carPlayScene?: boolean
+}
+
 interface AudioRoutePlugin {
-  current(): Promise<{ airplay: boolean }>
+  current(): Promise<AudioRouteSnapshot>
   addListener(
     event: 'change',
-    cb: (e: { airplay: boolean }) => void,
+    cb: (e: AudioRouteSnapshot) => void,
   ): Promise<PluginListenerHandle>
 }
 
@@ -136,7 +142,7 @@ export function initCastKeepalive() {
   })
   // Autoplay can refuse a start without a gesture (re-attach on launch)
   window.addEventListener('pointerdown', sync, { capture: true })
-  const onRoute = ({ airplay: a }: { airplay: boolean }) => {
+  const onRoute = ({ airplay: a }: AudioRouteSnapshot) => {
     if (routeKnown && a === airplay) return
     routeKnown = true
     airplay = a
@@ -147,4 +153,21 @@ export function initCastKeepalive() {
     .catch(() => onRoute({ airplay: false }))
   void AudioRoute.addListener('change', onRoute).catch(() => {})
   void VolumeButtons.addListener('press', onVolumeButton).catch(() => {})
+}
+
+/** Subscribe to iOS audio-route changes (AirPlay / CarPlay). */
+export function watchAudioRoute(
+  cb: (route: AudioRouteSnapshot) => void,
+): () => void {
+  if (Capacitor.getPlatform() !== 'ios') return () => {}
+  let handle: PluginListenerHandle | undefined
+  void AudioRoute.current()
+    .then(cb)
+    .catch(() => cb({ airplay: false, carAudio: false }))
+  void AudioRoute.addListener('change', cb).then((h) => {
+    handle = h
+  })
+  return () => {
+    void handle?.remove()
+  }
 }

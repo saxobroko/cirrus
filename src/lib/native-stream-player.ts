@@ -1,0 +1,86 @@
+/**
+ * In-process AVPlayer bridge for CarPlay / .carAudio routes.
+ */
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
+
+export type NativePlayerStatus = {
+  state: 'playing' | 'paused' | 'ended' | 'error' | 'time' | 'stopped' | 'next' | 'previous'
+  songId?: string
+  position?: number
+  duration?: number
+  playing?: boolean
+  message?: string
+}
+
+type PlayOpts = {
+  url: string
+  headers?: Record<string, string>
+  songId?: string
+  title?: string
+  artist?: string
+  album?: string
+  artworkUrl?: string
+  position?: number
+}
+
+interface NativeStreamPlayerPlugin {
+  play(opts: PlayOpts): Promise<void>
+  pause(): Promise<void>
+  resume(): Promise<void>
+  seek(opts: { position: number }): Promise<void>
+  stop(): Promise<void>
+  status(): Promise<{ playing: boolean; position: number; duration: number; songId: string }>
+  addListener(
+    event: 'status',
+    cb: (e: NativePlayerStatus) => void,
+  ): Promise<PluginListenerHandle>
+}
+
+const NativeStreamPlayer = registerPlugin<NativeStreamPlayerPlugin>('NativeStreamPlayer')
+
+export function isNativeStreamPlayerAvailable(): boolean {
+  return Capacitor.getPlatform() === 'ios'
+}
+
+export async function nativePlay(opts: PlayOpts): Promise<void> {
+  if (!isNativeStreamPlayerAvailable()) return
+  await NativeStreamPlayer.play(opts)
+}
+
+export async function nativePause(): Promise<void> {
+  if (!isNativeStreamPlayerAvailable()) return
+  await NativeStreamPlayer.pause()
+}
+
+export async function nativeResume(): Promise<void> {
+  if (!isNativeStreamPlayerAvailable()) return
+  await NativeStreamPlayer.resume()
+}
+
+export async function nativeSeek(position: number): Promise<void> {
+  if (!isNativeStreamPlayerAvailable()) return
+  await NativeStreamPlayer.seek({ position })
+}
+
+export async function nativeStop(): Promise<void> {
+  if (!isNativeStreamPlayerAvailable()) return
+  await NativeStreamPlayer.stop()
+}
+
+export async function nativeStatus() {
+  if (!isNativeStreamPlayerAvailable()) {
+    return { playing: false, position: 0, duration: 0, songId: '' }
+  }
+  return NativeStreamPlayer.status()
+}
+
+export function watchNativePlayer(cb: (e: NativePlayerStatus) => void): () => void {
+  if (!isNativeStreamPlayerAvailable()) return () => {}
+  let handle: PluginListenerHandle | undefined
+  void NativeStreamPlayer.addListener('status', cb).then((h) => {
+    handle = h
+  })
+  return () => {
+    void handle?.remove()
+  }
+}

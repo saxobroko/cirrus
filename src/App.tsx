@@ -43,6 +43,7 @@ import { getCurrentSong, usePlayerStore } from './stores/player'
 import { isRemotePath, startPresenceSync } from './lib/presence-sync'
 import { startNowPlayingWidgetSync } from './lib/now-playing-widget'
 import { startCarPlayBridge } from './lib/carplay'
+import { startCarPlaySessionSync } from './lib/carplay-session'
 import { initCoverCache, warmFrequentCovers } from './lib/cover-cache'
 import { useDownloadsStore } from './stores/downloads'
 import { useHistoryStore } from './stores/history'
@@ -69,9 +70,9 @@ function ConnectedShell({
   const nowPlayingOpen = usePlayerStore((s) => s.nowPlayingOpen)
   const setNowPlayingOpen = usePlayerStore((s) => s.setNowPlayingOpen)
 
-  // Now playing covers the viewport edge to edge — take the aurora out of the
-  // compositor entirely while it does, instead of blurring it behind an
-  // opaque panel nobody can see.
+  // Now playing covers the viewport — park the aurora while it does.
+  // Keep .app-dynamic-cover mounted underneath (same wash) so dismiss
+  // doesn't flash the bare body between NP opacity:0 and unmount.
   useEffect(() => {
     document.documentElement.classList.toggle('overlay-open', nowPlayingOpen)
     return () => {
@@ -228,6 +229,7 @@ export default function App() {
     void useDownloadsStore.getState().init()
     const stopWidgetSync = startNowPlayingWidgetSync()
     const stopCarPlay = startCarPlayBridge()
+    const stopCarPlaySession = startCarPlaySessionSync()
     const urlListener = import('@capacitor/app').then(({ App }) =>
       App.addListener('appUrlOpen', ({ url }) => {
         if (url.startsWith('cirrus://now-playing') && getCurrentSong()) {
@@ -253,6 +255,7 @@ export default function App() {
     return () => {
       stopWidgetSync()
       stopCarPlay()
+      stopCarPlaySession()
       void urlListener.then((l) => l.remove()).catch(() => {})
     }
   }, [])

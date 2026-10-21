@@ -14120,3 +14120,44 @@ html.cover-bg .output-row {
     justify-content: center;
   }
 }
+
+/* CarPlay diagnostics */
+.carplay-diag-grid {
+  display: grid;
+  gap: 0.55rem 1rem;
+  margin-top: 0.35rem;
+}
+.carplay-diag-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+.carplay-diag-grid span {
+  font-size: 0.75rem;
+}
+.carplay-diag-grid strong {
+  font-size: 0.88rem;
+  font-weight: 550;
+  word-break: break-word;
+}
+.carplay-diag-grid .mono,
+.carplay-diag-log .mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.78rem;
+}
+.carplay-diag-log {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  max-height: 12rem;
+  overflow: auto;
+}
+.carplay-diag-log li {
+  font-size: 0.8rem;
+  line-height: 1.35;
+}
+

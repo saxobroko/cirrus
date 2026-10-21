@@ -10,15 +10,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         // Playback category keeps HTML5 <audio> running under lock screen / app switcher.
-        // AirPlay and Bluetooth come with .playback; the allow* options are only valid
-        // for .playAndRecord and make setCategory throw.
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default)
-            try session.setActive(true)
-        } catch {
-            print("[Cirrus] AVAudioSession setup failed: \(error)")
-        }
+        // Route-aware sample-rate prefs (CarPlay is usually 48 kHz) live in
+        // AudioSessionCoordinator — mismatched rates distort WKWebView audio.
+        AudioSessionCoordinator.start()
         return true
     }
 
@@ -59,6 +53,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         return ApplicationDelegateProxy.shared.application(application, continue: userActivity, restorationHandler: restorationHandler)
     }
 
+
+    func application(_ application: UIApplication,
+                     supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        OrientationLock.mask
+    }
 
     func application(_ application: UIApplication,
                      configurationForConnecting connectingSceneSession: UISceneSession,

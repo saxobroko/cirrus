@@ -37,8 +37,7 @@
     <true/>
     <key>NSAppTransportSecurity</key>
     <dict>
-      <key>NSAllowsArbitraryLoads</key>
-      <true/>
+      <!-- Local/LAN HTTP for home-lab Cirrus + Subsonic/Navidrome. Remote hosts must use HTTPS. -->
       <key>NSAllowsLocalNetworking</key>
       <true/>
     </dict>
@@ -55,8 +54,9 @@
     </array>
     <key>UILaunchStoryboardName</key>
     <string>LaunchScreen</string>
-    <key>UIMainStoryboardFile</key>
-    <string>Main</string>
+    <!-- No UIMainStoryboardFile: SceneDelegate owns the window with
+         CirrusBridgeViewController (custom plugins). A Main storyboard
+         CAPBridgeViewController would load a second WKWebView. -->
     <key>UIRequiredDeviceCapabilities</key>
     <array>
       <string>armv7</string>
@@ -64,6 +64,8 @@
     <key>UISupportedInterfaceOrientations</key>
     <array>
       <string>UIInterfaceOrientationPortrait</string>
+      <string>UIInterfaceOrientationLandscapeLeft</string>
+      <string>UIInterfaceOrientationLandscapeRight</string>
     </array>
     <key>UISupportedInterfaceOrientations~ipad</key>
     <array>
@@ -78,8 +80,10 @@
     <false/>
     <key>UIApplicationSceneManifest</key>
     <dict>
+      <!-- CarPlay can cold-launch without a phone scene; we then activate the
+           window scene so the shared Capacitor web player can boot. -->
       <key>UIApplicationSupportsMultipleScenes</key>
-      <false/>
+      <true/>
       <key>UISceneConfigurations</key>
       <dict>
         <key>UIWindowSceneSessionRoleApplication</key>
@@ -89,8 +93,6 @@
             <string>Default Configuration</string>
             <key>UISceneDelegateClassName</key>
             <string>$(PRODUCT_MODULE_NAME).SceneDelegate</string>
-            <key>UISceneStoryboardFile</key>
-            <string>Main</string>
           </dict>
         </array>
         <key>CPTemplateApplicationSceneSessionRoleApplication</key>

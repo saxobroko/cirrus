@@ -1,0 +1,476 @@
+import AVFoundation
+import Capacitor
+import MediaPlayer
+import UIKit
+
+/// In-process AVPlayer used for CarPlay (and any `.carAudio` route).
+/// WebKit HTML5 audio is unreliable on the CarPlay audio graph.
+final class NativeStreamPlayer: NSObject {
+    static let shared = NativeStreamPlayer()
+
+    private var player: AVPlayer?
+    private var endObserver: NSObjectProtocol?
+    private var timeObserver: Any?
+    private var statusObservation: NSKeyValueObservation?
+    private var bufferEmptyObservation: NSKeyValueObservation?
+    private var keepUpObservation: NSKeyValueObservation?
+    private var commandsBound = false
+    private var sessionReady = false
+    private var currentURL: URL?
+    private(set) var songId: String?
+    private var metadata: [String: Any] = [:]
+    private var pendingPlay = false
+
+    weak var plugin: NativeStreamPlayerPlugin?
+
+    var isPlaying: Bool {
+        (player?.rate ?? 0) > 0.01
+    }
+
+    var currentTime: Double {
+        guard let t = player?.currentTime(), t.isNumeric else { return 0 }
+        return CMTimeGetSeconds(t)
+    }
+
+    var duration: Double {
+        guard let item = player?.currentItem else { return 0 }
+        let d = item.duration
+        guard d.isNumeric, !d.isIndefinite else { return 0 }
+        return CMTimeGetSeconds(d)
+    }
+
+    func play(
+        url: URL,
+        headers: [String: String],
+        songId: String?,
+        title: String?,
+        artist: String?,
+        album: String?,
+        artworkUrl: String?,
+        position: Double?
+    ) {
+        configureSession()
+        bindRemoteCommands()
+
+        // WKWebView local downloads use Capacitor.convertFileSrc
+        // (`capacitor://…/_capacitor_file_/…`). AVPlayer only speaks file/http(s).
+        let playURL = Self.resolvePlayableURL(url)
+
+        metadata = [
+            "title": title ?? "",
+            "artist": artist ?? "",
+            "album": album ?? "",
+        ]
+
+        // Same track already loaded — keep buffer/position. URL may differ
+        // (car streaming https:// while phone re-hands a local file://).
+        if let songId, songId == self.songId, player?.currentItem != nil,
+           player?.currentItem?.status != .failed {
+            CarPlayDiagnostics.log(
+                "player",
+                "reuse songId=\(songId) t=\(Int(currentTime)) ignoreURL=\(currentURL != playURL)"
+            )
+            // Phone foreground often passes position 0 — never yank mid-track.
+            if let position, position > 2, abs(position - currentTime) > 3 {
+                seek(to: position)
+            }
+            if !isPlaying { resume() }
+            currentURL = playURL
+            publishNowPlaying(artworkUrl: artworkUrl)
+            NotificationCenter.default.post(name: .cirrusNativeAudioTakeover, object: nil)
+            return
+        }
+
+        tearDownPlayer(keepCommands: true)
+
+        self.songId = songId
+        self.currentURL = playURL
+
+        let scheme = playURL.scheme ?? "?"
+        let host = playURL.host ?? (playURL.isFileURL ? "file" : "?")
+        CarPlayDiagnostics.log(
+            "player",
+            "load songId=\(songId ?? "?") \(scheme)://\(host)\(playURL.isFileURL ? " …/\(playURL.lastPathComponent)" : "")"
+        )
+
+        var options: [String: Any] = [:]
+        // Custom headers only apply to http(s); file:// rejects them.
+        if !headers.isEmpty, scheme == "http" || scheme == "https" {
+            options["AVURLAssetHTTPHeaderFieldsKey"] = headers
+        }
+        let asset = AVURLAsset(url: playURL, options: options.isEmpty ? nil : options)
+        let item = AVPlayerItem(asset: asset)
+        // Ask for a few seconds buffered before the car graph underruns.
+        item.preferredForwardBufferDuration = 6
+        let player = AVPlayer(playerItem: item)
+        player.automaticallyWaitsToMinimizeStalling = true
+        player.allowsExternalPlayback = false
+        self.player = player
+        pendingPlay = true
+
+        statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            guard let self else { return }
+            if item.status == .failed {
+                let msg = item.error?.localizedDescription ?? "Playback failed"
+                let where_ = self.currentURL.map { u in
+                    "\(u.scheme ?? "?")://\(u.host ?? (u.isFileURL ? "file" : "?"))"
+                } ?? "?"
+                CarPlayDiagnostics.log("player", "error \(msg) @ \(where_)")
+                self.emit(["state": "error", "message": msg, "songId": songId ?? ""])
+            } else if item.status == .readyToPlay, self.pendingPlay {
+                self.startPlayback(position: position)
+            }
+        }
+
+        bufferEmptyObservation = item.observe(\.isPlaybackBufferEmpty, options: [.new]) { [weak self] item, _ in
+            if item.isPlaybackBufferEmpty {
+                CarPlayDiagnostics.log("player", "stall bufferEmpty songId=\(self?.songId ?? "?") t=\(Int(self?.currentTime ?? 0))")
+            }
+        }
+        keepUpObservation = item.observe(\.isPlaybackLikelyToKeepUp, options: [.new]) { [weak self] item, _ in
+            guard let self, self.pendingPlay, item.isPlaybackLikelyToKeepUp else { return }
+            self.startPlayback(position: position)
+        }
+
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            self?.emit(["state": "ended", "songId": songId ?? ""])
+            self?.updateNowPlaying(isPlaying: false)
+        }
+
+        timeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
+            queue: .main
+        ) { [weak self] time in
+            guard let self, time.isNumeric else { return }
+            self.emit([
+                "state": "time",
+                "position": CMTimeGetSeconds(time),
+                "duration": self.duration,
+                "songId": self.songId ?? "",
+                "playing": self.isPlaying,
+            ])
+            self.updateNowPlaying(isPlaying: self.isPlaying)
+        }
+
+        // Fallback if KVO is slow — still prefer readyToPlay path above.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, self.pendingPlay else { return }
+            self.startPlayback(position: position)
+        }
+
+        publishNowPlaying(artworkUrl: artworkUrl)
+        NotificationCenter.default.post(name: .cirrusNativeAudioTakeover, object: nil)
+    }
+
+    private func startPlayback(position: Double?) {
+        guard pendingPlay, let player else { return }
+        pendingPlay = false
+        if let position, position > 0.5 {
+            let t = CMTime(seconds: position, preferredTimescale: 600)
+            player.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                self?.player?.play()
+            }
+        } else {
+            player.play()
+        }
+        emit(["state": "playing", "songId": songId ?? "", "position": position ?? 0, "duration": duration])
+        CarPlayDiagnostics.log("player", "AVPlayer playing songId=\(songId ?? "?")")
+        CarPlayDiagnostics.noteAudio()
+        updateNowPlaying(isPlaying: true)
+    }
+
+    func pause() {
+        pendingPlay = false
+        player?.pause()
+        updateNowPlaying(isPlaying: false)
+        emit(["state": "paused", "songId": songId ?? "", "position": currentTime, "duration": duration])
+    }
+
+    func resume() {
+        configureSession()
+        pendingPlay = false
+        player?.play()
+        updateNowPlaying(isPlaying: true)
+        emit(["state": "playing", "songId": songId ?? "", "position": currentTime, "duration": duration])
+    }
+
+    func seek(to seconds: Double) {
+        let t = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
+        player?.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] ok in
+            guard let self, ok else { return }
+            self.updateNowPlaying(isPlaying: self.isPlaying)
+            self.emit([
+                "state": "time",
+                "position": self.currentTime,
+                "duration": self.duration,
+                "songId": self.songId ?? "",
+                "playing": self.isPlaying,
+            ])
+        }
+    }
+
+    func stop() {
+        tearDownPlayer(keepCommands: false)
+        songId = nil
+        currentURL = nil
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        emit(["state": "stopped"])
+    }
+
+    func status() -> [String: Any] {
+        [
+            "playing": isPlaying,
+            "position": currentTime,
+            "duration": duration,
+            "songId": songId ?? "",
+        ]
+    }
+
+    /// Map Capacitor web-view file URLs to real `file://` paths AVPlayer accepts.
+    static func resolvePlayableURL(_ url: URL) -> URL {
+        resolvePlayableURL(url.absoluteString) ?? url
+    }
+
+    static func resolvePlayableURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // Already a filesystem path (no scheme).
+        if trimmed.hasPrefix("/") {
+            return URL(fileURLWithPath: trimmed)
+        }
+
+        // Capacitor.convertFileSrc → capacitor://localhost/_capacitor_file_/ABS
+        // or http(s)://localhost/_capacitor_file_/ABS
+        let marker = "/_capacitor_file_/"
+        if let range = trimmed.range(of: marker) {
+            var path = String(trimmed[range.upperBound...])
+            if let q = path.firstIndex(of: "?") {
+                path = String(path[..<q])
+            }
+            path = path.removingPercentEncoding ?? path
+            if !path.hasPrefix("/") { path = "/\(path)" }
+            return URL(fileURLWithPath: path)
+        }
+
+        if let url = URL(string: trimmed) {
+            let scheme = url.scheme?.lowercased()
+            if scheme == "file" || scheme == "http" || scheme == "https" {
+                return url
+            }
+            // Bare file URLs sometimes parse with unexpected schemes; fall through.
+        }
+
+        if trimmed.lowercased().hasPrefix("file:") {
+            return URL(string: trimmed)
+        }
+
+        return URL(string: trimmed)
+    }
+
+    // MARK: - Session / Now Playing
+
+    private func configureSession() {
+        guard !sessionReady else { return }
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playback, mode: .default)
+            try session.setActive(true)
+            sessionReady = true
+        } catch {
+            print("[Cirrus] NativeStreamPlayer session: \(error)")
+        }
+    }
+
+    private func publishNowPlaying(artworkUrl: String?) {
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: metadata["title"] as? String ?? "",
+            MPMediaItemPropertyArtist: metadata["artist"] as? String ?? "",
+            MPMediaItemPropertyAlbumTitle: metadata["album"] as? String ?? "",
+            MPNowPlayingInfoPropertyPlaybackRate: 1.0,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
+        ]
+        if duration > 0 {
+            info[MPMediaItemPropertyPlaybackDuration] = duration
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+
+        guard let artworkUrl, let url = URL(string: artworkUrl) else { return }
+        let req = URLRequest(url: url)
+        // Artwork may need the same Access headers as streams — best-effort.
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+            guard let data, let image = UIImage(data: data) else { return }
+            let art = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            DispatchQueue.main.async {
+                var current = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+                current[MPMediaItemPropertyArtwork] = art
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = current
+            }
+        }.resume()
+    }
+
+    private func updateNowPlaying(isPlaying: Bool) {
+        var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+        if duration > 0 {
+            info[MPMediaItemPropertyPlaybackDuration] = duration
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func bindRemoteCommands() {
+        guard !commandsBound else { return }
+        commandsBound = true
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.isEnabled = true
+        center.pauseCommand.isEnabled = true
+        center.togglePlayPauseCommand.isEnabled = true
+        center.nextTrackCommand.isEnabled = true
+        center.previousTrackCommand.isEnabled = true
+        center.changePlaybackPositionCommand.isEnabled = true
+
+        center.playCommand.addTarget { [weak self] _ in
+            self?.resume()
+            return .success
+        }
+        center.pauseCommand.addTarget { [weak self] _ in
+            self?.pause()
+            return .success
+        }
+        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            guard let self else { return .commandFailed }
+            if self.isPlaying { self.pause() } else { self.resume() }
+            return .success
+        }
+        center.nextTrackCommand.addTarget { [weak self] _ in
+            NativeCarPlayQueue.shared.playNext()
+            self?.emit(["state": "next"])
+            return .success
+        }
+        center.previousTrackCommand.addTarget { [weak self] _ in
+            NativeCarPlayQueue.shared.playPrevious()
+            self?.emit(["state": "previous"])
+            return .success
+        }
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let self, let e = event as? MPChangePlaybackPositionCommandEvent else {
+                return .commandFailed
+            }
+            self.seek(to: e.positionTime)
+            return .success
+        }
+    }
+
+    private func tearDownPlayer(keepCommands: Bool) {
+        pendingPlay = false
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
+        if let timeObserver, let player {
+            player.removeTimeObserver(timeObserver)
+            self.timeObserver = nil
+        }
+        statusObservation = nil
+        bufferEmptyObservation = nil
+        keepUpObservation = nil
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        player = nil
+        currentURL = nil
+        if !keepCommands {
+            // Leave remote commands registered for the app lifetime.
+        }
+    }
+
+    private func emit(_ data: [String: Any]) {
+        plugin?.notifyListeners("status", data: data)
+    }
+}
+
+@objc(NativeStreamPlayerPlugin)
+public class NativeStreamPlayerPlugin: CAPPlugin, CAPBridgedPlugin {
+    public let identifier = "NativeStreamPlayerPlugin"
+    public let jsName = "NativeStreamPlayer"
+    public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "play", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "pause", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "resume", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "seek", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "stop", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "status", returnType: CAPPluginReturnPromise),
+    ]
+
+    override public func load() {
+        NativeStreamPlayer.shared.plugin = self
+    }
+
+    @objc func play(_ call: CAPPluginCall) {
+        guard let urlStr = call.getString("url"), !urlStr.isEmpty else {
+            call.reject("url is required")
+            return
+        }
+        // Prefer file-path resolution before URL(string:) — Capacitor local
+        // URLs contain characters that confuse Foundation's parser.
+        let url = NativeStreamPlayer.resolvePlayableURL(urlStr)
+            ?? URL(string: urlStr)
+        guard let url else {
+            call.reject("url is required")
+            return
+        }
+        let headers = call.getObject("headers") as? [String: String] ?? [:]
+        DispatchQueue.main.async {
+            NativeStreamPlayer.shared.play(
+                url: url,
+                headers: headers,
+                songId: call.getString("songId"),
+                title: call.getString("title"),
+                artist: call.getString("artist"),
+                album: call.getString("album"),
+                artworkUrl: call.getString("artworkUrl"),
+                position: call.getDouble("position")
+            )
+            call.resolve()
+        }
+    }
+
+    @objc func pause(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            NativeStreamPlayer.shared.pause()
+            call.resolve()
+        }
+    }
+
+    @objc func resume(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            NativeStreamPlayer.shared.resume()
+            call.resolve()
+        }
+    }
+
+    @objc func seek(_ call: CAPPluginCall) {
+        let position = call.getDouble("position") ?? 0
+        DispatchQueue.main.async {
+            NativeStreamPlayer.shared.seek(to: position)
+            call.resolve()
+        }
+    }
+
+    @objc func stop(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            NativeStreamPlayer.shared.stop()
+            call.resolve()
+        }
+    }
+
+    @objc func status(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            call.resolve(NativeStreamPlayer.shared.status())
+        }
+    }
+}

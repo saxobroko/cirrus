@@ -10,6 +10,7 @@ import { usePlayerStore } from '../stores/player'
 import { AlbumGrid } from './AlbumGrid'
 import { AlbumRail, SongRail } from './HorizontalRail'
 import { ForYouPage, ForYouRail } from './ForYouRail'
+import { DailyMixPage, DailyMixesRail, MixPage, MixRail } from './MixRail'
 import { MoreByArtistRow } from './MoreByArtistRow'
 import { SongTable } from './SongTable'
 import { CoverArt } from './CoverArt'
@@ -74,6 +75,7 @@ import {
   OfflineSettingsCard,
 } from './Downloads'
 import { SyncLogCard } from './SyncLog'
+import { CarPlayDiagnosticsCard } from './CarPlayDiagnosticsCard'
 import { offlineSupported } from '../lib/offline-media'
 import { LIKED_KEY } from '../stores/downloads'
 import { ImportNavidrome } from './ImportNavidrome'
@@ -322,6 +324,9 @@ export function MainView() {
     view === 'playlist' ||
     view === 'genre' ||
     view === 'forYou' ||
+    view === 'discover' ||
+    view === 'rediscoverSongs' ||
+    view === 'dailyMix' ||
     view === 'libraryTools'
   useSwipeBack(paneRef, () => goBackRef.current(), swipeBackEnabled)
   useLayoutEffect(() => {
@@ -459,7 +464,16 @@ export function MainView() {
       return
     }
     const historyDir = takeNavDirection()
-    const detailViews = new Set(['album', 'artist', 'playlist', 'genre', 'forYou'])
+    const detailViews = new Set([
+      'album',
+      'artist',
+      'playlist',
+      'genre',
+      'forYou',
+      'discover',
+      'rediscoverSongs',
+      'dailyMix',
+    ])
     const listViews = new Set([
       'albums',
       'artists',
@@ -574,6 +588,9 @@ export function MainView() {
           view === 'playlist' ||
           view === 'genre' ||
           view === 'forYou' ||
+          view === 'discover' ||
+          view === 'rediscoverSongs' ||
+          view === 'dailyMix' ||
           view === 'libraryTools') && (
           <button
             type="button"
@@ -961,6 +978,17 @@ export function MainView() {
               }
               if (sec.id === 'forYou') {
                 return <ForYouRail key={sec.id} size={sec.size} limit={limit} />
+              }
+              if (sec.id === 'discover') {
+                return <MixRail key={sec.id} kind="discover" size={sec.size} limit={limit} />
+              }
+              if (sec.id === 'dailyMixes') {
+                return <DailyMixesRail key={sec.id} size={sec.size} />
+              }
+              if (sec.id === 'rediscoverSongs') {
+                return (
+                  <MixRail key={sec.id} kind="rediscoverSongs" size={sec.size} limit={limit} />
+                )
               }
               if (sec.id === 'quickPicks') {
                 return (
@@ -1474,6 +1502,9 @@ export function MainView() {
       {view === 'stats' && <ListenBrainzStats />}
 
       {view === 'forYou' && <ForYouPage />}
+      {view === 'discover' && <MixPage kind="discover" />}
+      {view === 'rediscoverSongs' && <MixPage kind="rediscoverSongs" />}
+      {view === 'dailyMix' && <DailyMixPage />}
 
       {view === 'libraryTools' && !direct && user?.isAdmin && <LibraryTools />}
 
@@ -2832,6 +2863,8 @@ export function MainView() {
           </div>
 
           <OfflineSettingsCard />
+
+          <CarPlayDiagnosticsCard />
 
           <SyncLogCard />
 

@@ -9,9 +9,12 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
         let window = UIWindow(windowScene: windowScene)
         window.backgroundColor = UIColor(red: 0.02, green: 0.027, blue: 0.051, alpha: 1) // #05070d
-        window.rootViewController = CirrusWebHost.shared.bridgeViewController
+        // Shared with CarPlay — may already be loading after a car-only cold start.
+        CirrusWebHost.shared.attachToPhoneWindow(window)
         window.makeKeyAndVisible()
         self.window = window
+        // Expect exactly one window (no storyboard CAPBridgeViewController).
+        assert(windowScene.windows.count == 1, "extra UIWindow — storyboard still loading?")
 
         SceneDelegateProxy.shared.scene(scene, willConnectTo: session, options: connectionOptions)
     }
