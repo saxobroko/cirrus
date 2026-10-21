@@ -130,11 +130,14 @@ export type HomeSectionId =
   | 'jumpBackIn'
   | 'recentAlbums'
   | 'forYou'
+  | 'discover'
+  | 'dailyMixes'
   | 'quickPicks'
   | 'recentlyAdded'
   | 'heavyRotation'
   | 'becauseYouPlayed'
   | 'rediscover'
+  | 'rediscoverSongs'
   | 'deepCuts'
   | 'likes'
 
@@ -153,25 +156,31 @@ export const DEFAULT_HOME_SECTIONS: HomeSectionConfig[] = [
   { id: 'recentAlbums', visible: true, order: 2, size: 'comfortable' },
   // Listed before quickPicks so saved layouts (where quickPicks is also 3) keep it above
   { id: 'forYou', visible: true, order: 3, size: 'comfortable' },
-  { id: 'quickPicks', visible: true, order: 4, size: 'comfortable' },
-  { id: 'becauseYouPlayed', visible: true, order: 5, size: 'comfortable' },
-  { id: 'recentlyAdded', visible: true, order: 6, size: 'comfortable' },
-  { id: 'heavyRotation', visible: true, order: 7, size: 'comfortable' },
-  { id: 'rediscover', visible: true, order: 8, size: 'comfortable' },
-  { id: 'deepCuts', visible: true, order: 9, size: 'comfortable' },
-  { id: 'likes', visible: true, order: 10, size: 'comfortable' },
+  { id: 'discover', visible: true, order: 4, size: 'comfortable' },
+  { id: 'dailyMixes', visible: true, order: 5, size: 'comfortable' },
+  { id: 'quickPicks', visible: true, order: 6, size: 'comfortable' },
+  { id: 'becauseYouPlayed', visible: true, order: 7, size: 'comfortable' },
+  { id: 'recentlyAdded', visible: true, order: 8, size: 'comfortable' },
+  { id: 'heavyRotation', visible: true, order: 9, size: 'comfortable' },
+  { id: 'rediscoverSongs', visible: true, order: 10, size: 'comfortable' },
+  { id: 'rediscover', visible: true, order: 11, size: 'comfortable' },
+  { id: 'deepCuts', visible: true, order: 12, size: 'comfortable' },
+  { id: 'likes', visible: true, order: 13, size: 'comfortable' },
 ]
 
 export const HOME_SECTION_LABELS: Record<HomeSectionId, string> = {
   hero: 'Greeting & shortcuts',
   jumpBackIn: 'Jump back in',
   recentAlbums: 'Recent albums',
-  forYou: 'For you (from your ratings)',
+  forYou: 'For you (familiar)',
+  discover: 'Discover (new to you)',
+  dailyMixes: 'Daily mixes',
   quickPicks: 'Quick picks',
   becauseYouPlayed: 'Because you played…',
   recentlyAdded: 'New in your library',
   heavyRotation: 'Heavy rotation',
-  rediscover: 'Rediscover',
+  rediscoverSongs: 'Rediscover (songs)',
+  rediscover: 'Rediscover (albums)',
   deepCuts: 'Deep cuts',
   likes: 'Your likes',
 }
@@ -470,13 +479,16 @@ function mergeHomeSections(incoming: HomeSectionConfig[]): HomeSectionConfig[] {
       .filter((s) => s && typeof s.id === 'string')
       .map((s) => [s.id, s] as const),
   )
+  // New section ids mean the home layout grew — re-apply default order so
+  // Discover / Daily mixes land above Quick picks instead of colliding on old ranks.
+  const hasNew = DEFAULT_HOME_SECTIONS.some((def) => !byId.has(def.id))
   return DEFAULT_HOME_SECTIONS.map((def) => {
     const got = byId.get(def.id)
     if (!got) return { ...def }
     return {
       id: def.id,
       visible: typeof got.visible === 'boolean' ? got.visible : def.visible,
-      order: typeof got.order === 'number' ? got.order : def.order,
+      order: hasNew || typeof got.order !== 'number' ? def.order : got.order,
       size:
         got.size === 'compact' || got.size === 'comfortable' || got.size === 'wide'
           ? got.size

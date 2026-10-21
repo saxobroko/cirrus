@@ -1,13 +1,14 @@
 /**
- * "For you" — recommends unrated songs from the library.
+ * Recommendation mixes — named scorers over one taste profile.
  *
  * Ratings mean:
  *   5★ amazing · 4★ wouldn't skip · 3★ good, but not something you want to hear
  *   1–2★ dislike
  * Every rated, loved or often-played song feeds a taste profile over its
  * artists, album, genres, moods and decade, plus how it sounds (tempo, rhythm,
- * energy, timbre — see sound.ts). Unrated songs are scored by how well they match
- * that profile, then picked with per-artist/album diversity.
+ * energy, timbre — see sound.ts). Mixes share that profile but filter and weight
+ * candidates differently (familiar For you, unknown Discover, stale Rediscover,
+ * cluster Daily Mixes).
  */
 import { createHash, randomBytes } from 'node:crypto'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
@@ -47,22 +48,34 @@ const MIN_POSITIVE = 3
 const RECENT_PLAY_DAYS = 14
 const RECENT_PLAY_PENALTY = 0.12
 const UNPLAYED_BONUS = 0.03
+/** Discover: skip songs you've already absorbed */
+const DISCOVER_MAX_PLAYS = 2
+/** Rediscover: last play older than this (or never) */
+const STALE_DAYS = 90
 const JITTER = 0.06
 /** Intros, skits and interludes ride their album's score but aren't songs to recommend */
 const MIN_DURATION_S = 60
 /** Repeat picks from one artist / album are worth this much less each time */
 const ARTIST_REPEAT_DECAY = 0.7
 const ALBUM_REPEAT_DECAY = 0.5
-/** Each remix already picked makes the next one worth this much less */
-const REMIX_REPEAT_DECAY = 0.6
-/** Pseudo-count of "rated like your originals" behind the remix preference */
-const REMIX_PRIOR = 20
+/** Each alt version already picked makes the next one worth this much less */
+const ALT_REPEAT_DECAY = 0.55
+/** Same song under a different version tag (single vs album) is almost never useful twice */
+const TRACK_REPEAT_DECAY = 0.15
+/** Pseudo-count of "rated like your studio cuts" behind the alt-version preference */
+const ALT_PRIOR = 20
 
 const REMIX_WORD = /\b(?:re-?mix|rmx|bootleg|rework|re-?edit|mash-?up)\b/i
+/** Live / acoustic / instrumental / novelty editions — not the studio cut */
+const ALT_WORD =
+  /\b(?:live|unplugged|acoustic|instrumental|karaoke|sped\s*up|slowed|8d|nightcore|piano|orchestral|symphonic)\b/i
 /** "flip", "VIP" and "… mix" only count inside a version tag: (…), […] or after " - " */
 const VERSION_TAG = /[([]([^)\]]*)[)\]]|\s[-–]\s(.*)$/g
 const TAG_REMIX = /\b(?:flip|vip)\b|\bmix\b/i
 const TAG_KEEP = /\b(?:original|radio|album|single|clean|explicit|main)\s+mix\b/i
+const TAG_ALT =
+  /\b(?:live|unplugged|acoustic|instrumental|session|piano|orchestral|symphonic|mtv|bbc|cover)\b/i
+
 export function isRemix(title: string) {
   if (REMIX_WORD.test(title)) return true
   for (const m of title.matchAll(VERSION_TAG)) {
@@ -72,19 +85,55 @@ export function isRemix(title: string) {
   return false
 }
 
+/** Remix, live, acoustic, instrumental, 8D — anything that isn't the studio recording */
+export function isAltVersion(title: string) {
+  if (isRemix(title) || ALT_WORD.test(title)) return true
+  for (const m of title.matchAll(VERSION_TAG)) {
+    const tag = m[1] ?? m[2] ?? ''
+    if (TAG_ALT.test(tag)) return true
+  }
+  return false
+}
+
 /**
- * How much to hold remixes back: none if you rate them as well as originals,
- * up to 0.5 if you rarely like them. Remixes take their artist's whole score,
- * so without this a well-liked, much-remixed artist floods the list.
+ * How much to hold alt versions back: none if you rate them as well as studio cuts,
+ * up to 0.75 if you rarely like them. They inherit their artist's score, so without
+ * this a well-liked artist floods For you with remixes and live takes.
  */
-function remixPenaltyFor(liked: { remix: [number, number]; original: [number, number] }) {
-  const [origLiked, origRated] = liked.original
-  if (origRated < 10) return 0.25
-  const base = origLiked / origRated
-  const [rLiked, rRated] = liked.remix
-  const share = (rLiked + REMIX_PRIOR * base) / (rRated + REMIX_PRIOR)
+function altPenaltyFor(liked: { alt: [number, number]; studio: [number, number] }) {
+  const [studioLiked, studioRated] = liked.studio
+  if (studioRated < 10) return 0.25
+  const base = studioLiked / studioRated
+  const [aLiked, aRated] = liked.alt
+  if (aRated < 5) return 0.25
+  const share = (aLiked + ALT_PRIOR * base) / (aRated + ALT_PRIOR)
   const ratio = base > 0 ? share / base : 1
-  return Math.max(0, Math.min(0.5, 0.1 + 1.2 * (1 - ratio)))
+  return Math.max(0, Math.min(0.75, 0.15 + 1.3 * (1 - ratio)))
+}
+
+const VARIOUS = new Set(['various artists', 'various', 'va'])
+
+function artistKeysOf(s: CatalogSong): string[] {
+  const names = [
+    s.displayArtist,
+    s.artist,
+    ...(s.artists ?? []).map((a) => a.name),
+    ...(s.albumArtists ?? []).map((a) => a.name),
+  ]
+  const out = new Set<string>()
+  for (const n of names) {
+    if (!n) continue
+    const k = normKey(n)
+    if (k && !VARIOUS.has(k)) out.add(k)
+  }
+  return [...out]
+}
+
+/** `artist|titleCore` keys — singles, remasters and remixes of the same song share these */
+function trackKeysOf(s: CatalogSong): string[] {
+  const core = titleCore(s.title || '')
+  if (!core) return []
+  return artistKeysOf(s).map((a) => `${a}|${core}`)
 }
 
 export interface CatalogSong {
@@ -135,7 +184,10 @@ export interface TasteProfile {
   oftenPlayed: number
   /** Liked songs with a sound fingerprint, i.e. what the sound model learns from */
   soundAnchors: number
-  /** Score taken off unplayed remixes, learned from how you rate them */
+  /**
+   * Score taken off unproven alt versions (remix / live / acoustic), learned from
+   * how you rate them. Also gates recommending alts you haven't played.
+   */
   remixPenalty: number
 }
 
@@ -148,7 +200,60 @@ export interface Recommendation {
 
 export type SongPlays = { plays: number; last: number }
 
-const VARIOUS = new Set(['various artists', 'various', 'va'])
+/** Named auto-playlist flavours sharing one taste profile */
+export type MixId = 'forYou' | 'discover' | 'rediscover'
+
+export type MixProfile = {
+  id: MixId
+  /** Play-count bias: familiar boosts often-played; fresh wants unknowns */
+  familiarity: 'any' | 'familiar' | 'fresh'
+  /** stale = only songs not heard in STALE_DAYS */
+  recency: 'any' | 'stale'
+  /** Rediscover may surface songs you've already rated */
+  ratedOk: boolean
+  /** Discover: skip artists you already rate highly */
+  requireUnheardArtist: boolean
+  /** Multipliers on FEATURE_WEIGHT */
+  featureScale: Partial<Record<FeatureKind, number>>
+  soundScale: number
+}
+
+export const MIX_PROFILES: Record<MixId, MixProfile> = {
+  forYou: {
+    id: 'forYou',
+    familiarity: 'familiar',
+    recency: 'any',
+    ratedOk: false,
+    requireUnheardArtist: false,
+    featureScale: {},
+    soundScale: 1,
+  },
+  discover: {
+    id: 'discover',
+    familiarity: 'fresh',
+    recency: 'any',
+    ratedOk: false,
+    requireUnheardArtist: true,
+    featureScale: { artist: 0.35, album: 0.4, genre: 1.35, mood: 1.25, decade: 1 },
+    soundScale: 1.4,
+  },
+  rediscover: {
+    id: 'rediscover',
+    familiarity: 'familiar',
+    recency: 'stale',
+    ratedOk: true,
+    requireUnheardArtist: false,
+    featureScale: { artist: 1.1, album: 1, genre: 0.8, mood: 0.8, decade: 1.2 },
+    soundScale: 0.7,
+  },
+}
+
+export interface DailyMix {
+  id: string
+  title: string
+  subtitle: string
+  picks: Recommendation[]
+}
 
 function featuresOf(s: CatalogSong): Feature[] {
   const out = new Map<string, Feature>()
@@ -421,8 +526,19 @@ function percentile(sorted: Float64Array, q: number) {
 
 /** Closeness to the nearest cluster, 0 (typical library song) → 1 (as close as songs get) */
 function affinityScale(points: SoundPoint[], clusters: Cluster[]) {
-  const ds = new Float64Array(points.length)
-  points.forEach((p, i) => (ds[i] = nearestCluster(p, clusters).d))
+  // Full-library distance sort is O(n·k); sample on big indexes — percentiles stay stable
+  const MAX = 6_000
+  const sample =
+    points.length <= MAX
+      ? points
+      : (() => {
+          const step = points.length / MAX
+          const out: SoundPoint[] = new Array(MAX)
+          for (let i = 0; i < MAX; i++) out[i] = points[Math.floor(i * step)]!
+          return out
+        })()
+  const ds = new Float64Array(sample.length)
+  sample.forEach((p, i) => (ds[i] = nearestCluster(p, clusters).d))
   ds.sort()
   const near = percentile(ds, 0.05)
   const typical = percentile(ds, 0.5)
@@ -452,18 +568,59 @@ function soundReason(c: Cluster, energyZ: number, pulseZ: number): string {
   return `Sounds like ${who} · ${traits.join(', ')}`
 }
 
+function featureWeight(mix: MixProfile, kind: FeatureKind) {
+  return FEATURE_WEIGHT[kind] * (mix.featureScale[kind] ?? 1)
+}
+
+function daySeed(now: number) {
+  const d = new Date(now * 1000)
+  return d.getUTCFullYear() * 10_000 + (d.getUTCMonth() + 1) * 100 + d.getUTCDate()
+}
+
+function clusterSubtitle(c: Cluster): string {
+  const traits = [`~${Math.round(median(c.bpms))} BPM`]
+  const ez = timbreZ(c, ENERGY_DIM)
+  const pz = timbreZ(c, PULSE_DIM)
+  if (ez > 0.5) traits.push('high-energy')
+  else if (ez < -0.5) traits.push('mellow')
+  if (pz > 0.5) traits.push('driving beat')
+  else if (pz < -0.7) traits.push('loose rhythm')
+  return traits.join(' · ')
+}
+
+function staleReason(last: number, now: number, rating: number): string {
+  if (!last) {
+    return rating >= 4 ? `You rated this ${rating}★ · not played in a while` : 'Not played in a while'
+  }
+  const days = Math.floor((now - last) / 86_400)
+  const when =
+    days >= 365 ? `${Math.floor(days / 365)}y ago` : days >= 30 ? `${Math.floor(days / 30)}mo ago` : `${days}d ago`
+  if (rating >= 5) return `You rated this 5★ · last played ${when}`
+  if (rating >= 4) return `You rated this 4★ · last played ${when}`
+  return `Last played ${when}`
+}
+
+type RecOpts = {
+  count: number
+  mix?: MixId
+  now?: number
+  jitter?: number
+  plays?: Map<string, SongPlays>
+  sound?: Map<string, SoundFeatures | null>
+  /** Daily Mix: only boost / prefer this liked sound cluster */
+  cluster?: Cluster
+  /** Override RNG for day-stable Daily Mixes */
+  rng?: () => number
+}
+
 export function recommend(
   catalog: CatalogSong[],
-  opts: {
-    count: number
-    now?: number
-    jitter?: number
-    plays?: Map<string, SongPlays>
-    sound?: Map<string, SoundFeatures | null>
-  },
-): { profile: TasteProfile; picks: Recommendation[]; enoughSignal: boolean } {
+  opts: RecOpts,
+): { profile: TasteProfile; picks: Recommendation[]; enoughSignal: boolean; likedClusters: Cluster[] } {
+  const mix = MIX_PROFILES[opts.mix ?? 'forYou']
   const now = opts.now ?? Math.floor(Date.now() / 1000)
   const jitter = opts.jitter ?? JITTER
+  const rnd = opts.rng ?? Math.random
   const playsOf = opts.plays ?? new Map<string, SongPlays>()
   const profile: TasteProfile = {
     rated: 0,
@@ -478,15 +635,20 @@ export function recommend(
   }
   const stats = new Map<string, FeatureStat>()
   const signals = new Map<string, Signal>()
-  const remixes = new Set<string>()
-  const likedByVersion = { remix: [0, 0] as [number, number], original: [0, 0] as [number, number] }
+  const alts = new Set<string>()
+  /** Already-rated songs, keyed artist|titleCore — blocks singles/remasters/remixes of the same track */
+  const ratedTracks = new Set<string>()
+  const likedByVersion = { alt: [0, 0] as [number, number], studio: [0, 0] as [number, number] }
+  /** Artists with enough 4★+ that Discover should look elsewhere */
+  const familiarArtists = new Set<string>()
 
   for (const s of catalog) {
     const r = s.userRating ?? 0
-    const remix = isRemix(s.title || '')
-    if (remix) remixes.add(s.id)
+    const alt = isAltVersion(s.title || '')
+    if (alt) alts.add(s.id)
     if (r >= 1) {
-      const t = likedByVersion[remix ? 'remix' : 'original']
+      for (const k of trackKeysOf(s)) ratedTracks.add(k)
+      const t = likedByVersion[alt ? 'alt' : 'studio']
       t[1]++
       if (r >= 4) t[0]++
       profile.rated++
@@ -513,10 +675,23 @@ export function recommend(
     }
   }
 
-  const remixPenalty = remixPenaltyFor(likedByVersion)
-  profile.remixPenalty = Math.round(remixPenalty * 100) / 100
+  for (const [key, st] of stats) {
+    if (st.kind === 'artist' && st.five + st.four >= 2) familiarArtists.add(key)
+  }
+
+  const altPenalty = altPenaltyFor(likedByVersion)
+  profile.remixPenalty = Math.round(altPenalty * 100) / 100
+  /**
+   * When you dislike alt versions, only recommend ones you've already played.
+   * When the dislike is strong (you rate remixes/live ~½ as often as studio cuts),
+   * drop alts from mixes entirely — they were drowning out studio songs.
+   */
+  const skipAlts = altPenalty >= 0.55
+  const altPlayMin = skipAlts ? Infinity : altPenalty >= 0.35 ? PLAYS_MIN : 0
   const explicit = profile.fiveStar + profile.fourStar + profile.loved
-  if (explicit + profile.oftenPlayed < MIN_POSITIVE) return { profile, picks: [], enoughSignal: false }
+  if (explicit + profile.oftenPlayed < MIN_POSITIVE) {
+    return { profile, picks: [], enoughSignal: false, likedClusters: [] }
+  }
 
   // Sound clusters of what you like and what you don't
   const points = opts.sound ? soundPoints(catalog, opts.sound) : new Map<string, SoundPoint>()
@@ -536,20 +711,55 @@ export function recommend(
   const allPoints = [...points.values()]
   const likedScale = liked.length ? affinityScale(allPoints, liked) : null
   const dislikedScale = disliked.length ? affinityScale(allPoints, disliked) : null
+  const targetCluster = opts.cluster ?? null
+  // Precompute once — never call affinityScale inside the per-song loop
+  const targetScale = targetCluster ? affinityScale(allPoints, [targetCluster]) : null
 
   type Part = { contribution: number; reason: () => string }
-  const scored: (Recommendation & { artistKey: string; albumKey: string; remix: boolean })[] = []
+  type Scored = Recommendation & {
+    artistKey: string
+    albumKey: string
+    trackKey: string
+    alt: boolean
+  }
+  const scored: Scored[] = []
   for (const s of catalog) {
-    if ((s.userRating ?? 0) > 0) continue
+    const rating = s.userRating ?? 0
+    if (!mix.ratedOk && rating > 0) continue
+    if (mix.ratedOk) {
+      // Rediscover: favourites (or heavily played) you haven't hit lately
+      const pl = playsOf.get(s.id)
+      const plays = pl?.plays ?? 0
+      const last = pl?.last ?? 0
+      const likedSong = rating >= 4 || !!s.starred || plays >= 5
+      if (!likedSong) continue
+      if (last && now - last < STALE_DAYS * 86_400) continue
+      if (rating > 0 && rating < 4 && !s.starred && plays < 5) continue
+    }
     if (s.duration != null && s.duration > 0 && s.duration < MIN_DURATION_S) continue
+    // Already rated this song under another version (skip for rediscover of that id itself)
+    if (!mix.ratedOk && trackKeysOf(s).some((k) => ratedTracks.has(k))) continue
+    if (mix.ratedOk && rating === 0 && trackKeysOf(s).some((k) => ratedTracks.has(k))) continue
+
+    const pl = playsOf.get(s.id)
+    const plays = pl?.plays ?? 0
+    const alt = alts.has(s.id)
+    if (alt && plays < altPlayMin) continue
+
+    if (mix.familiarity === 'fresh' && plays > DISCOVER_MAX_PLAYS) continue
+
+    let primaryArtist = ''
+    const feats = featuresOf(s)
+    for (const f of feats) {
+      if (f.kind === 'artist' && !primaryArtist) primaryArtist = f.key
+    }
+    if (mix.requireUnheardArtist && primaryArtist && familiarArtists.has(primaryArtist)) continue
 
     // Leave this song's own signal out, so often-played songs aren't scored by themselves
-    const own = signals.get(s.id)
+    const own = mix.ratedOk && rating > 0 ? null : signals.get(s.id)
     const byKind = new Map<FeatureKind, number[]>()
     let best: Part | null = null
-    let primaryArtist = ''
-    for (const f of featuresOf(s)) {
-      if (f.kind === 'artist' && !primaryArtist) primaryArtist = f.key
+    for (const f of feats) {
       const st = stats.get(f.key)
       if (!st) continue
       const n = st.n - (own ? 1 : 0)
@@ -558,62 +768,93 @@ export function recommend(
       const list = byKind.get(f.kind) ?? []
       list.push(v)
       byKind.set(f.kind, list)
-      const contribution = v * FEATURE_WEIGHT[f.kind]
+      const contribution = v * featureWeight(mix, f.kind)
       if (contribution > 0 && (!best || contribution > best.contribution)) {
         const counts = own?.tag ? { ...st, [own.tag]: st[own.tag] - 1 } : st
         best = { contribution, reason: () => reasonFor(counts) }
       }
     }
 
-    // Strongest liked feature of each kind, dragged down by the strongest disliked one
     let score = 0
     for (const [kind, vals] of byKind) {
-      score += FEATURE_WEIGHT[kind] * (Math.max(0, ...vals) + Math.min(0, ...vals))
+      score += featureWeight(mix, kind) * (Math.max(0, ...vals) + Math.min(0, ...vals))
     }
 
+    const soundW = SOUND_WEIGHT * mix.soundScale
     const p = points.get(s.id)
     if (p && likedScale) {
-      const near = nearestCluster(p, liked)
-      let sound = likedScale(near.d) * Math.min(1, near.cluster!.weight / 2)
-      if (dislikedScale) {
-        const bad = nearestCluster(p, disliked)
-        if (bad.d < near.d) sound -= SOUND_NEGATIVE_SHARE * dislikedScale(bad.d) * Math.min(1, bad.cluster!.weight / 2)
+      const near = targetCluster
+        ? { cluster: targetCluster, d: Math.sqrt(dist2(p, targetCluster)) }
+        : nearestCluster(p, liked)
+      if (near.cluster) {
+        let sound =
+          (targetScale ? targetScale(near.d) : likedScale(near.d)) *
+          Math.min(1, near.cluster.weight / 2)
+        if (dislikedScale && !targetCluster) {
+          const bad = nearestCluster(p, disliked)
+          if (bad.d < near.d) {
+            sound -= SOUND_NEGATIVE_SHARE * dislikedScale(bad.d) * Math.min(1, bad.cluster!.weight / 2)
+          }
+        }
+        // Daily Mix: hard prefer the target cluster
+        if (targetCluster && likedScale) sound = Math.max(sound, likedScale(near.d) * 0.5)
+        score += soundW * sound
+        const contribution = soundW * sound
+        if (contribution > 0 && (!best || contribution > best.contribution)) {
+          const c = near.cluster
+          best = {
+            contribution,
+            reason: () =>
+              targetCluster
+                ? `Your ${clusterSubtitle(c)} lane`
+                : soundReason(c, timbreZ(c, ENERGY_DIM), timbreZ(c, PULSE_DIM)),
+          }
+        }
       }
-      score += SOUND_WEIGHT * sound
-      const contribution = SOUND_WEIGHT * sound
-      if (contribution > 0 && (!best || contribution > best.contribution)) {
-        const c = near.cluster!
-        best = { contribution, reason: () => soundReason(c, timbreZ(c, ENERGY_DIM), timbreZ(c, PULSE_DIM)) }
-      }
+    } else if (targetCluster) {
+      // Daily Mix needs a fingerprint to stay in-lane
+      continue
     }
 
-    const pl = playsOf.get(s.id)
-    const plays = pl?.plays ?? 0
-    if (plays >= PLAYS_MIN && !s.starred) {
+    if (mix.familiarity === 'familiar' && plays >= PLAYS_MIN && !s.starred && rating === 0) {
       const bonus = playsBonus(plays)
       score += bonus
       if (!best || bonus > best.contribution) {
         best = { contribution: bonus, reason: () => `Played ${plays} times but never rated` }
       }
     }
+    if (mix.familiarity === 'fresh' && !plays) score += UNPLAYED_BONUS * 3
+    else if (!plays && mix.recency !== 'stale') score += UNPLAYED_BONUS
+
+    if (mix.ratedOk && (rating >= 4 || s.starred)) {
+      const u = rating >= 1 ? RATING_UTILITY[rating] ?? LOVED_UTILITY : LOVED_UTILITY
+      score += u * 0.85
+      const last = pl?.last ?? 0
+      best = {
+        contribution: u,
+        reason: () => staleReason(last, now, rating),
+      }
+    }
+
     if (!best) continue
 
-    if (pl?.last && now - pl.last < RECENT_PLAY_DAYS * 86_400) score -= RECENT_PLAY_PENALTY
-    if (!plays) score += UNPLAYED_BONUS
-    // Remixes you keep playing have already proven themselves
-    const remix = remixes.has(s.id)
-    if (remix && plays < PLAYS_MIN) score -= remixPenalty
-    score += Math.random() * jitter
+    if (mix.recency !== 'stale' && pl?.last && now - pl.last < RECENT_PLAY_DAYS * 86_400) {
+      score -= RECENT_PLAY_PENALTY
+    }
+    if (alt) score -= altPenalty * 0.35
+    score += rnd() * jitter
     if (score < MIN_SCORE) continue
 
+    const trackKey = trackKeysOf(s)[0] || `song:${s.id}`
     scored.push({
       song: s,
       score,
       reason: best.reason(),
       bpm: opts.sound?.get(s.id)?.bpm,
-      remix,
+      alt,
       artistKey: primaryArtist || `song:${s.id}`,
       albumKey: s.albumId || `song:${s.id}`,
+      trackKey,
     })
   }
 
@@ -621,8 +862,9 @@ export function recommend(
   const pool = scored.slice(0, Math.max(400, opts.count * 10))
   const artistPicks = new Map<string, number>()
   const albumPicks = new Map<string, number>()
+  const trackPicks = new Map<string, number>()
   const picks: Recommendation[] = []
-  let remixPicks = 0
+  let altPicks = 0
   while (picks.length < opts.count && pool.length) {
     let bestIdx = 0
     let bestVal = -Infinity
@@ -632,19 +874,91 @@ export function recommend(
         c.score *
         ARTIST_REPEAT_DECAY ** (artistPicks.get(c.artistKey) ?? 0) *
         ALBUM_REPEAT_DECAY ** (albumPicks.get(c.albumKey) ?? 0) *
-        (c.remix && remixPenalty > 0 ? REMIX_REPEAT_DECAY ** remixPicks : 1)
+        TRACK_REPEAT_DECAY ** (trackPicks.get(c.trackKey) ?? 0) *
+        (c.alt && altPenalty > 0 ? ALT_REPEAT_DECAY ** altPicks : 1)
       if (val > bestVal) {
         bestVal = val
         bestIdx = i
       }
     }
     const [c] = pool.splice(bestIdx, 1)
-    if (c.remix) remixPicks++
+    if (c.alt) altPicks++
     artistPicks.set(c.artistKey, (artistPicks.get(c.artistKey) ?? 0) + 1)
     albumPicks.set(c.albumKey, (albumPicks.get(c.albumKey) ?? 0) + 1)
+    trackPicks.set(c.trackKey, (trackPicks.get(c.trackKey) ?? 0) + 1)
     picks.push({ song: c.song, score: Math.round(c.score * 1000) / 1000, reason: c.reason, bpm: c.bpm })
   }
-  return { profile, picks, enoughSignal: true }
+  return { profile, picks, enoughSignal: true, likedClusters: liked }
+}
+
+/**
+ * Spotify-style Daily Mixes — one playlist per liked sound cluster, sticky for the UTC day.
+ * One forYou pass (clusters + pool), then bucket picks into taste lanes.
+ */
+export function dailyMixes(
+  catalog: CatalogSong[],
+  opts: Omit<RecOpts, 'mix' | 'cluster' | 'count'> & { count?: number; maxMixes?: number },
+): { profile: TasteProfile; mixes: DailyMix[]; enoughSignal: boolean } {
+  const count = opts.count ?? 30
+  const maxMixes = opts.maxMixes ?? 5
+  const now = opts.now ?? Math.floor(Date.now() / 1000)
+  const seed = daySeed(now)
+  const rng = mulberry32(seed)
+
+  // Enough songs to fill ~maxMixes lanes without a second full-library score pass
+  const pool = recommend(catalog, {
+    ...opts,
+    mix: 'forYou',
+    count: Math.min(180, Math.max(count * 2, count * maxMixes)),
+    now,
+    jitter: 0.02,
+    rng,
+  })
+  if (!pool.enoughSignal || pool.likedClusters.length < 2) {
+    return { profile: pool.profile, mixes: [], enoughSignal: pool.enoughSignal }
+  }
+
+  const ordered = [...pool.likedClusters].sort((a, b) => b.weight - a.weight)
+  const top = ordered.slice(0, Math.min(maxMixes + 2, ordered.length))
+  for (let i = top.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1))
+    ;[top[i], top[j]] = [top[j], top[i]]
+  }
+  const chosen = top.slice(0, Math.min(maxMixes, top.length))
+  const buckets: Recommendation[][] = chosen.map(() => [])
+
+  const sound = opts.sound
+  const points = sound ? soundPoints(catalog, sound) : new Map<string, SoundPoint>()
+  for (const p of pool.picks) {
+    const pt = points.get(p.song.id)
+    if (!pt) continue
+    let bestI = 0
+    let bestD = Infinity
+    for (let i = 0; i < chosen.length; i++) {
+      const d = dist2(pt, chosen[i])
+      if (d < bestD) {
+        bestD = d
+        bestI = i
+      }
+    }
+    buckets[bestI].push({
+      ...p,
+      reason: `Your ${clusterSubtitle(chosen[bestI]!)} lane`,
+    })
+  }
+
+  const mixes: DailyMix[] = []
+  for (let i = 0; i < chosen.length; i++) {
+    const picks = buckets[i]!.slice(0, count)
+    if (picks.length < 8) continue
+    mixes.push({
+      id: `daily-${i + 1}`,
+      title: `Daily Mix ${i + 1}`,
+      subtitle: clusterSubtitle(chosen[i]!),
+      picks,
+    })
+  }
+  return { profile: pool.profile, mixes, enoughSignal: true }
 }
 
 // ── Library catalogue from the music server ──
@@ -771,6 +1085,50 @@ type Deps = {
   resolveUpstream: (cfg: ServerConfigStored) => Promise<Upstream>
 }
 
+async function loadRecContext(
+  deps: Deps,
+  user: UserRecord,
+  cfg: ServerConfigStored,
+  refresh: boolean,
+) {
+  const up = await deps.resolveUpstream(cfg)
+  const key = `${user.id}|${cfg.url}|${cfg.username}`
+  const catalog = await catalogFor(key, up, cfg, refresh)
+  const plays = songPlays(catalog, playsByTrack(user.id))
+  const soundKey = cfg.url.replace(/\/+$/, '')
+  ensureSoundIndex(soundKey, up, cfg, soundQueue(catalog, plays))
+  return { catalog, plays, soundKey, sound: soundFeatures(soundKey) }
+}
+
+function packPicks(picks: Recommendation[]) {
+  return {
+    songs: picks.map((p) => p.song),
+    reasons: Object.fromEntries(picks.map((p) => [p.song.id, p.reason])),
+    bpm: Object.fromEntries(picks.filter((p) => p.bpm).map((p) => [p.song.id, Math.round(p.bpm!)])),
+  }
+}
+
+/** Scoring a big library is expensive — cache mixes briefly; daily sticks for the UTC day */
+const MIX_CACHE_MS = 8 * 60_000
+const mixResponseCache = new Map<string, { at: number; day: number; body: unknown }>()
+
+function utcDayNum(ms = Date.now()) {
+  const d = new Date(ms)
+  return d.getUTCFullYear() * 10_000 + (d.getUTCMonth() + 1) * 100 + d.getUTCDate()
+}
+
+function cachedMix(key: string, daily: boolean, refresh: boolean): unknown | null {
+  if (refresh) return null
+  const hit = mixResponseCache.get(key)
+  if (!hit) return null
+  if (daily) return hit.day === utcDayNum() ? hit.body : null
+  return Date.now() - hit.at < MIX_CACHE_MS ? hit.body : null
+}
+
+function storeMix(key: string, body: unknown) {
+  mixResponseCache.set(key, { at: Date.now(), day: utcDayNum(), body })
+}
+
 export function registerRecommendRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/recommendations', async (req, reply) => {
     const user = deps.authUser(req)
@@ -784,34 +1142,82 @@ export function registerRecommendRoutes(app: FastifyInstance, deps: Deps) {
       .object({
         count: z.coerce.number().int().min(1).max(200).default(40),
         refresh: z.enum(['0', '1']).optional(),
+        mix: z.enum(['forYou', 'discover', 'rediscover']).default('forYou'),
       })
       .parse(req.query)
 
-    const up = await deps.resolveUpstream(cfg)
-    const key = `${user.id}|${cfg.url}|${cfg.username}`
-    let catalog: CatalogSong[]
+    const cacheKey = `mix|${user.id}|${cfg.url}|${cfg.username}|${q.mix}|${q.count}`
+    const hit = cachedMix(cacheKey, false, q.refresh === '1')
+    if (hit) return hit
+
+    let ctx: Awaited<ReturnType<typeof loadRecContext>>
     try {
-      catalog = await catalogFor(key, up, cfg, q.refresh === '1')
+      ctx = await loadRecContext(deps, user, cfg, q.refresh === '1')
     } catch (err) {
       return reply.code(502).send({ error: err instanceof Error ? err.message : String(err) })
     }
-    const plays = songPlays(catalog, playsByTrack(user.id))
-    const soundKey = cfg.url.replace(/\/+$/, '')
-    ensureSoundIndex(soundKey, up, cfg, soundQueue(catalog, plays))
-    const { profile, picks, enoughSignal } = recommend(catalog, {
+    const { profile, picks, enoughSignal } = recommend(ctx.catalog, {
       count: q.count,
-      plays,
-      sound: soundFeatures(soundKey),
+      mix: q.mix,
+      plays: ctx.plays,
+      sound: ctx.sound,
     })
-    return {
+    const body = {
       status: enoughSignal ? 'ok' : 'needsRatings',
-      songs: picks.map((p) => p.song),
-      reasons: Object.fromEntries(picks.map((p) => [p.song.id, p.reason])),
-      bpm: Object.fromEntries(picks.filter((p) => p.bpm).map((p) => [p.song.id, Math.round(p.bpm!)])),
-      profile: { ...profile, librarySize: catalog.length },
-      analysis: soundIndexStatus(soundKey, catalog.length),
+      mix: q.mix,
+      ...packPicks(picks),
+      profile: { ...profile, librarySize: ctx.catalog.length },
+      analysis: soundIndexStatus(ctx.soundKey, ctx.catalog.length),
       generatedAt: Date.now(),
     }
+    storeMix(cacheKey, body)
+    return body
+  })
+
+  app.get('/api/recommendations/daily', async (req, reply) => {
+    const user = deps.authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    const cfg = deps.serverConfig(user)
+    if (!cfg) return reply.code(400).send({ error: 'Connect a music server first' })
+    if (cfg.kind === 'local') {
+      return reply.code(501).send({ error: 'Recommendations need a Navidrome server' })
+    }
+    const q = z
+      .object({
+        count: z.coerce.number().int().min(1).max(100).default(30),
+        refresh: z.enum(['0', '1']).optional(),
+      })
+      .parse(req.query)
+
+    const cacheKey = `daily|${user.id}|${cfg.url}|${cfg.username}|${q.count}`
+    const hit = cachedMix(cacheKey, true, q.refresh === '1')
+    if (hit) return hit
+
+    let ctx: Awaited<ReturnType<typeof loadRecContext>>
+    try {
+      ctx = await loadRecContext(deps, user, cfg, q.refresh === '1')
+    } catch (err) {
+      return reply.code(502).send({ error: err instanceof Error ? err.message : String(err) })
+    }
+    const { profile, mixes, enoughSignal } = dailyMixes(ctx.catalog, {
+      count: q.count,
+      plays: ctx.plays,
+      sound: ctx.sound,
+    })
+    const body = {
+      status: enoughSignal ? 'ok' : 'needsRatings',
+      mixes: mixes.map((m) => ({
+        id: m.id,
+        title: m.title,
+        subtitle: m.subtitle,
+        ...packPicks(m.picks),
+      })),
+      profile: { ...profile, librarySize: ctx.catalog.length },
+      analysis: soundIndexStatus(ctx.soundKey, ctx.catalog.length),
+      generatedAt: Date.now(),
+    }
+    storeMix(cacheKey, body)
+    return body
   })
 
   app.post('/api/recommendations/rating', async (req, reply) => {

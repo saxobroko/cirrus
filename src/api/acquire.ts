@@ -70,6 +70,8 @@ export type AcquireState =
       enabled: true
       ts: number
       wanted: number | null
+      /** Local MusicBrainz mirror when configured in Admin settings */
+      musicbrainzUrl?: string | null
       downloads: AcquireDownload[]
       soularr: { phase: string; current: string | null; events: AcquireEvent[] }
       imports: AcquireImport[]

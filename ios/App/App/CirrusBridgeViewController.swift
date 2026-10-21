@@ -16,4 +16,6 @@ class CirrusBridgeViewController: CAPBridgeViewController {
     override open var supportedInterfaceOrientations: UIInterfaceOrientationMask {
         OrientationLock.mask
     }
+
+    override open var shouldAutorotate: Bool { true }
 }

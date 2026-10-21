@@ -119,6 +119,7 @@ import { QueuePanel } from './QueuePanel'
 import { NowPlaying } from './NowPlaying'
 import { NowPlayingStage } from './NowPlayingStage'
 import {
+  isDeviceLandscape,
   isLandscapeViewport,
   onOrientationChange,
   setLandscapeAllowed,
@@ -408,25 +409,71 @@ export function PlayerBar() {
 
   /** Stage overlay: button expand vs auto landscape */
   const [stageSource, setStageSource] = useState<StageSource | null>(null)
+  /** Only blocks *immediate* reopen after dismissing stage while still landscape */
   const suppressLandscapeOpen = useRef(false)
 
-  useEffect(() => {
-    // Unlock landscape while a track is loaded so rotate can enter stage
-    void setLandscapeAllowed(Boolean(song) || Boolean(stageSource))
-  }, [song, stageSource])
+  const openStage = useCallback((source: StageSource) => {
+    suppressLandscapeOpen.current = false
+    setStageSource(source)
+  }, [])
 
   useEffect(() => {
+    // Keep landscape unlocked — locking portrait on boot (before queue hydrate)
+    // left the phone sideways with full browse chrome instead of the stage.
+    void setLandscapeAllowed(true)
+    const t1 = window.setTimeout(() => void setLandscapeAllowed(true), 250)
+    const t2 = window.setTimeout(() => void setLandscapeAllowed(true), 1000)
+    return () => {
+      window.clearTimeout(t1)
+      window.clearTimeout(t2)
+    }
+  }, [])
+
+  // Open remote-style stage in landscape. Also polls native device orientation
+  // so Control Center “portrait lock” / late unlock still reaches stage.
+  useEffect(() => {
+    if (!song || stageSource || suppressLandscapeOpen.current) return
+    let cancelled = false
+    const tryOpen = async () => {
+      if (cancelled || suppressLandscapeOpen.current) return
+      if (isLandscapeViewport()) {
+        setStageSource('landscape')
+        return
+      }
+      // Phone on its side but UI still portrait — nudge unlock, then stage once CSS catches up
+      if (await isDeviceLandscape()) {
+        void setLandscapeAllowed(true)
+        window.setTimeout(() => {
+          if (!cancelled && !suppressLandscapeOpen.current && isLandscapeViewport()) {
+            setStageSource('landscape')
+          }
+        }, 400)
+      }
+    }
+    void tryOpen()
+    const id = window.setInterval(() => void tryOpen(), 1000)
+    return () => {
+      cancelled = true
+      window.clearInterval(id)
+    }
+  }, [song, songId, stageSource, nowPlayingOpen])
+
+  useEffect(() => {
+    let prevLandscape = isLandscapeViewport()
     return onOrientationChange((landscape) => {
       if (landscape) {
+        // Portrait → landscape is an intentional rotate into stage
+        if (!prevLandscape) suppressLandscapeOpen.current = false
+        prevLandscape = true
         if (suppressLandscapeOpen.current) return
         const st = usePlayerStore.getState()
-        const current = st.queue[st.queueIndex]
-        if (!current) return
+        if (!st.queue[st.queueIndex]) return
         setStageSource((cur) => cur ?? 'landscape')
         return
       }
-      // Back to portrait: dismiss only if we entered via rotate
+      prevLandscape = false
       suppressLandscapeOpen.current = false
+      // Back to portrait: dismiss only if we entered via rotate
       setStageSource((cur) => (cur === 'landscape' ? null : cur))
     })
   }, [])
@@ -436,9 +483,12 @@ export function PlayerBar() {
   }, [song, stageSource])
 
   const closeStage = useCallback(() => {
+    // Only suppress while still landscape so dismiss doesn't instantly bounce back
     if (isLandscapeViewport()) suppressLandscapeOpen.current = true
+    const fromButton = stageSource === 'button'
     setStageSource(null)
-  }, [])
+    if (fromButton) usePlayerStore.getState().setNowPlayingOpen(true)
+  }, [stageSource])
 
   /** Re-run load once the offline catalogue is ready so downloads win over streams */
   const downloadsInitialized = useDownloadsStore((s) => s.initialized)
@@ -2681,7 +2731,7 @@ export function PlayerBar() {
           }}
           onSeekEnd={endScrub}
           stageOpen={Boolean(stageSource)}
-          onOpenStage={() => setStageSource('button')}
+          onOpenStage={() => openStage('button')}
         />
       )}
       {stageSource && song && (
@@ -2697,7 +2747,10 @@ export function PlayerBar() {
               onClick={(e) => {
                 // Drop sticky iOS focus/hover before NP covers the bar
                 ;(e.currentTarget as HTMLButtonElement).blur()
-                setNowPlayingOpen(true)
+                // Landscape phone is often >720px → desktop NP with every control;
+                // go straight to the remote-style stage instead.
+                if (isLandscapeViewport()) openStage('button')
+                else setNowPlayingOpen(true)
               }}
               title="Open now playing"
             >

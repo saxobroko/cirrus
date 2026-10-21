@@ -39,6 +39,7 @@ import { requestLyricsGeneration } from './library/lyrics-queue.js'
 import { diagLog, serverDiag } from './diag-log.js'
 import { registerListenRoutes } from './listen-routes.js'
 import { registerAcquireRoutes } from './acquire.js'
+import { loadAppSettings, updateAppSettings } from './app-settings.js'
 import { registerNavidromeRoutes } from './navidrome-native.js'
 import { registerRecommendRoutes } from './recommend.js'
 import { insertListens, setPlayingNow } from './listens.js'
@@ -527,6 +528,87 @@ async function main() {
     // Fire-and-forget long scan
     void startLibraryScan(Boolean(body.force))
     return { ok: true, scan: getScanProgress() }
+  })
+
+  app.get('/api/admin/settings', async (req, reply) => {
+    const admin = requireAdmin(req)
+    if ('error' in admin) return reply.code(admin.status).send({ error: admin.error })
+    const s = loadAppSettings()
+    return {
+      musicbrainzUrl: s.musicbrainzUrl,
+      musicdashConfigured: Boolean((process.env.CIRRUS_MUSICDASH_URL || '').trim()),
+      envDefaultMusicbrainzUrl: (process.env.CIRRUS_MUSICBRAINZ_URL || '').trim().replace(/\/+$/, '') || null,
+    }
+  })
+
+  app.put('/api/admin/settings', async (req, reply) => {
+    const admin = requireAdmin(req)
+    if ('error' in admin) return reply.code(admin.status).send({ error: admin.error })
+    const parsed = z
+      .object({
+        musicbrainzUrl: z
+          .string()
+          .trim()
+          .max(300)
+          .refine(
+            (v) => !v || /^https?:\/\/[^\s]+$/i.test(v),
+            'Must be empty or an http(s) URL',
+          ),
+      })
+      .safeParse(req.body)
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.issues[0]?.message || 'Invalid settings' })
+    }
+    const s = updateAppSettings({
+      musicbrainzUrl: parsed.data.musicbrainzUrl.replace(/\/+$/, ''),
+    })
+    return { musicbrainzUrl: s.musicbrainzUrl }
+  })
+
+  app.post('/api/admin/settings/musicbrainz-probe', async (req, reply) => {
+    const admin = requireAdmin(req)
+    if ('error' in admin) return reply.code(admin.status).send({ error: admin.error })
+    const parsed = z
+      .object({
+        url: z
+          .string()
+          .trim()
+          .max(300)
+          .refine((v) => /^https?:\/\/[^\s]+$/i.test(v), 'Must be an http(s) URL'),
+      })
+      .safeParse(req.body)
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.issues[0]?.message || 'Invalid URL' })
+    }
+    const base = parsed.data.url.replace(/\/+$/, '')
+    const t0 = Date.now()
+    try {
+      const res = await fetch(
+        `${base}/ws/2/recording?${new URLSearchParams({
+          query: 'recording:"test"',
+          fmt: 'json',
+          limit: '1',
+        })}`,
+        {
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': 'Cirrus/1.0 (admin MusicBrainz probe)',
+          },
+          signal: AbortSignal.timeout(15_000),
+        },
+      )
+      const ms = Date.now() - t0
+      if (!res.ok) {
+        return reply.code(502).send({ ok: false, ms, error: `HTTP ${res.status}` })
+      }
+      return { ok: true, ms }
+    } catch (err) {
+      return reply.code(502).send({
+        ok: false,
+        ms: Date.now() - t0,
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
   })
 
   // ── Presence (remote now-playing) ──────────────────

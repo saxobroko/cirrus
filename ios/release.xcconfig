@@ -1,0 +1,2 @@
+// Release / Archive builds — keep Capacitor logging off for App Store binaries.
+CAPACITOR_DEBUG = false

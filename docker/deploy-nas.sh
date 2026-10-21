@@ -18,6 +18,8 @@ PUBLIC_HOST="${CIRRUS_PUBLIC_HOST:-cirrus.saxobroko.com}"
 # DLNA receivers to probe directly — SSDP multicast can't leave the bridged container
 RENDERERS="${CIRRUS_RENDERERS:-192.168.2.30}"
 MUSICDASH_URL="${CIRRUS_MUSICDASH_URL:-http://$NAS_HOST:30590}"
+# Optional local MusicBrainz mirror (enable in Admin or set CIRRUS_MUSICBRAINZ_URL)
+MUSICBRAINZ_URL="${CIRRUS_MUSICBRAINZ_URL:-}"
 LRCSMITH_IMAGE="${LRCSMITH_IMAGE:-lrcsmith:xpu}"
 LRCSMITH_ROOT="/mnt/SSDs/Castiel/Apps/lrcsmith"
 
@@ -71,7 +73,7 @@ fi
 
 info "Writing .env on NAS..."
 SECRET_FOR_ENV="${CIRRUS_SECRET:-}"
-ssh_cmd "APP_ROOT='$NAS_APP_ROOT' LRCLIB_URL='$LRCLIB_URL' CIRRUS_PORT='$CIRRUS_PORT' SECRET_FOR_ENV='$SECRET_FOR_ENV' RENDERERS='$RENDERERS' LAN_URL='http://$NAS_HOST:$CIRRUS_PORT' MUSICDASH_URL='$MUSICDASH_URL' python3 -" <<'PY'
+ssh_cmd "APP_ROOT='$NAS_APP_ROOT' LRCLIB_URL='$LRCLIB_URL' CIRRUS_PORT='$CIRRUS_PORT' SECRET_FOR_ENV='$SECRET_FOR_ENV' RENDERERS='$RENDERERS' LAN_URL='http://$NAS_HOST:$CIRRUS_PORT' MUSICDASH_URL='$MUSICDASH_URL' MUSICBRAINZ_URL='$MUSICBRAINZ_URL' python3 -" <<'PY'
 import os, secrets
 from pathlib import Path
 
@@ -86,6 +88,10 @@ if env_path.exists():
         existing[k.strip()] = v.strip()
 
 secret = os.environ.get("SECRET_FOR_ENV") or existing.get("CIRRUS_SECRET") or f"cirrus-{secrets.token_hex(24)}"
+# Keep a previously cleared CIRRUS_MUSICBRAINZ_URL empty; otherwise seed LAN mirror default
+mb = existing.get("CIRRUS_MUSICBRAINZ_URL")
+if mb is None:
+    mb = os.environ.get("MUSICBRAINZ_URL", "")
 lines = [
     f"CIRRUS_SECRET={secret}",
     "CIRRUS_ALLOW_REGISTER=false",
@@ -95,11 +101,12 @@ lines = [
     f"CIRRUS_RENDERERS={os.environ['RENDERERS']}",
     f"CIRRUS_LAN_URL={os.environ['LAN_URL']}",
     f"CIRRUS_MUSICDASH_URL={os.environ['MUSICDASH_URL']}",
+    f"CIRRUS_MUSICBRAINZ_URL={mb}",
     "TZ=Australia/Melbourne",
 ]
 env_path.write_text("\n".join(lines) + "\n")
 env_path.chmod(0o600)
-print("wrote", env_path, "secret_len=", len(secret))
+print("wrote", env_path, "secret_len=", len(secret), "mb=", mb or "(public)")
 PY
 
 info "Building image on NAS (this may take a few minutes)..."
@@ -147,6 +154,7 @@ compose = {
                 "CIRRUS_RENDERERS": env.get("CIRRUS_RENDERERS", ""),
                 "CIRRUS_LAN_URL": env.get("CIRRUS_LAN_URL", f"http://{nas_host}:{port}"),
                 "CIRRUS_MUSICDASH_URL": env.get("CIRRUS_MUSICDASH_URL", ""),
+                "CIRRUS_MUSICBRAINZ_URL": env.get("CIRRUS_MUSICBRAINZ_URL", ""),
                 # Drained by the lrcsmith-worker container (see below)
                 "CIRRUS_LRCSMITH_QUEUE_DIR": "/app/data/lrcsmith",
                 "TZ": env.get("TZ", "Australia/Melbourne"),

@@ -2,15 +2,18 @@ import { useCallback, useEffect, useState } from 'react'
 import {
   adminCreateUser,
   adminDeleteUser,
+  adminGetSettings,
   adminLibraryScan,
   adminLibraryStatus,
   adminListUsers,
+  adminProbeMusicBrainz,
+  adminPutSettings,
   adminUpdateUser,
   type AdminListUser,
   type UserRole,
 } from '../api/account'
 import { useAuthStore } from '../stores/auth'
-import { IconShield, IconUsers, IconRefresh, IconCirrusMark } from './Icons'
+import { IconShield, IconUsers, IconRefresh, IconCirrusMark, IconSearch } from './Icons'
 
 export function AdminPanel() {
   const me = useAuthStore((s) => s.user)
@@ -36,6 +39,9 @@ export function AdminPanel() {
     musicPaths: string[]
     scan?: { status: string; filesSeen: number; filesIndexed: number }
   } | null>(null)
+  const [mbUrl, setMbUrl] = useState('')
+  const [mbEnabled, setMbEnabled] = useState(false)
+  const [mbProbe, setMbProbe] = useState<string | null>(null)
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -49,6 +55,14 @@ export function AdminPanel() {
         setLib(l)
       } catch {
         setLib(null)
+      }
+      try {
+        const s = await adminGetSettings()
+        const url = s.musicbrainzUrl || s.envDefaultMusicbrainzUrl || ''
+        setMbUrl(url)
+        setMbEnabled(Boolean(s.musicbrainzUrl || s.envDefaultMusicbrainzUrl))
+      } catch {
+        /* settings endpoint optional on older servers */
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -197,6 +211,98 @@ export function AdminPanel() {
           Library module unavailable or not enabled on this host.
         </p>
       )}
+    </div>
+
+    <div className="prefs-card admin-panel">
+      <div className="prefs-card-head">
+        <IconSearch size={16} />
+        <h3>Admin · MusicBrainz</h3>
+      </div>
+      <p className="field-hint admin-lead">
+        Song search in Get music hits MusicBrainz. Point this at a local mirror
+        (for example <code>http://192.168.2.203:30600</code>) to skip the public
+        API rate limit. Leave off to use musicbrainz.org.
+      </p>
+      <label className="prefs-toggle">
+        <div className="prefs-label">
+          <strong>Use local MusicBrainz</strong>
+          <span>Optional LAN web-service base for song requests</span>
+        </div>
+        <input
+          type="checkbox"
+          checked={mbEnabled}
+          onChange={(e) => {
+            setMbEnabled(e.target.checked)
+            if (!e.target.checked) setMbProbe(null)
+          }}
+        />
+      </label>
+      {mbEnabled && (
+        <label className="field">
+          <span>MusicBrainz URL</span>
+          <input
+            type="url"
+            value={mbUrl}
+            onChange={(e) => setMbUrl(e.target.value)}
+            placeholder="http://192.168.2.203:30600"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+          />
+        </label>
+      )}
+      <div className="prefs-actions">
+        <button
+          type="button"
+          className="btn btn-primary btn-sm"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true)
+            setError(null)
+            setMsg(null)
+            setMbProbe(null)
+            try {
+              const url = mbEnabled ? mbUrl.trim().replace(/\/+$/, '') : ''
+              if (mbEnabled && !/^https?:\/\//i.test(url)) {
+                throw new Error('Enter a full http(s) URL for MusicBrainz')
+              }
+              const saved = await adminPutSettings({ musicbrainzUrl: url })
+              setMbUrl(saved.musicbrainzUrl)
+              setMbEnabled(Boolean(saved.musicbrainzUrl))
+              setMsg(
+                saved.musicbrainzUrl
+                  ? `Song search will use ${saved.musicbrainzUrl}`
+                  : 'Song search will use the public MusicBrainz API',
+              )
+            } catch (e) {
+              setError(e instanceof Error ? e.message : String(e))
+            } finally {
+              setBusy(false)
+            }
+          }}
+        >
+          Save
+        </button>
+        {mbEnabled && mbUrl.trim() && (
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={busy}
+            onClick={async () => {
+              setMbProbe('Checking…')
+              try {
+                const r = await adminProbeMusicBrainz(mbUrl.trim().replace(/\/+$/, ''))
+                setMbProbe(r.ok ? `Reachable in ${r.ms}ms` : r.error || 'Unreachable')
+              } catch (e) {
+                setMbProbe(e instanceof Error ? e.message : String(e))
+              }
+            }}
+          >
+            Test
+          </button>
+        )}
+      </div>
+      {mbProbe && <p className="field-hint">{mbProbe}</p>}
     </div>
 
     <div className="prefs-card admin-panel">

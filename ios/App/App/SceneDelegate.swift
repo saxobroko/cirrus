@@ -15,6 +15,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         self.window = window
         // Expect exactly one window (no storyboard CAPBridgeViewController).
         assert(windowScene.windows.count == 1, "extra UIWindow — storyboard still loading?")
+        OrientationLock.apply(allowed: true)
 
         SceneDelegateProxy.shared.scene(scene, willConnectTo: session, options: connectionOptions)
     }
