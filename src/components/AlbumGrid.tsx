@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Album } from '../api/types'
 import { CoverArt } from './CoverArt'
 import { useLibraryStore } from '../stores/library'
@@ -7,6 +7,10 @@ import { playAlbum, queueAlbum, goToArtist } from '../lib/media-actions'
 import { IconPlay, IconRefresh, IconPlus, IconUsers } from './Icons'
 import { useLongPress } from '../lib/use-long-press'
 import { openActionSheet } from '../stores/actionSheet'
+
+/** First paint budget — mounting ~300 cover tiles at once jetsams iOS WKWebView. */
+const RENDER_INITIAL = 36
+const RENDER_CHUNK = 36
 
 export function AlbumGrid({
   albums,
@@ -32,6 +36,37 @@ export function AlbumGrid({
   const longPress = useLongPress<Album>((album) => openActionSheet({ kind: 'album', album }))
 
   const showLoading = Boolean(loading && albums.length === 0)
+
+  // Progressive mount (same idea as SongTable) so Albums doesn't black-screen
+  // the Capacitor WebView under cover-decode + native cache pressure.
+  const [renderLimit, setRenderLimit] = useState(RENDER_INITIAL)
+  useEffect(() => {
+    setRenderLimit(RENDER_INITIAL)
+  }, [albums])
+  const visibleAlbums = useMemo(
+    () => albums.slice(0, renderLimit),
+    [albums, renderLimit],
+  )
+  const hasMore = renderLimit < albums.length
+  const sentinelRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!hasMore) return
+    const el = sentinelRef.current
+    if (!el) return
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return
+        setRenderLimit((n) => Math.min(n + RENDER_CHUNK, albums.length))
+      },
+      { root: null, rootMargin: '800px 0px' },
+    )
+    io.observe(el)
+    return () => io.disconnect()
+  }, [hasMore, albums.length, renderLimit])
+
+  // Prefer the 200px request bucket — full 280/300 tiles × dozens of cards
+  // was a major contributor to the Albums WebView jetsam on device.
+  const coverSize = compact ? 160 : 200
 
   return (
     <section className="content-section">
@@ -61,7 +96,7 @@ export function AlbumGrid({
         <div className="empty">No albums found</div>
       )}
       <div className={`album-grid ${compact ? 'album-grid--compact' : ''}`}>
-        {albums.map((album, i) => (
+        {visibleAlbums.map((album, i) => (
           <div
             key={album.id}
             className="album-card-wrap"
@@ -77,7 +112,7 @@ export function AlbumGrid({
                 <CoverArt
                   album={album}
                   id={album.coverArt || album.id}
-                  size={compact ? 200 : 280}
+                  size={coverSize}
                   alt={album.name}
                 />
                 <div
@@ -131,6 +166,7 @@ export function AlbumGrid({
           </div>
         ))}
       </div>
+      {hasMore && <div ref={sentinelRef} className="album-grid-sentinel" aria-hidden />}
     </section>
   )
 }

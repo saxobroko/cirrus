@@ -638,6 +638,11 @@ export function MainView() {
             </button>
           </div>
         )}
+        {view === 'albums' && (
+          <div className="mobile-page-title">
+            <h1>Albums</h1>
+          </div>
+        )}
         {view === 'stars' && (
           <div className="mobile-page-title">
             <h1>Liked</h1>

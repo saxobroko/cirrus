@@ -93,12 +93,13 @@ export function SearchView({
       return
     }
     if (q === searchQuery) return
+    // Typeahead only — do NOT push every keystroke into Recent (that filled
+    // the chip row with "Thru ur p" / "Thru ur py" / … prefixes).
     debounceRef.current = window.setTimeout(() => {
-      pushSearch(q)
       void search(server, q)
     }, 200)
     return () => window.clearTimeout(debounceRef.current)
-  }, [query, server, search, searchQuery, pushSearch])
+  }, [query, server, search, searchQuery])
 
   const flat = useMemo(() => {
     const items: FlatItem[] = []

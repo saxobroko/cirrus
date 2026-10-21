@@ -236,6 +236,14 @@ export default function App() {
           usePlayerStore.getState().setNowPlayingOpen(true)
           return
         }
+        // Views first — `cirrus://view/albums` must not be confused with
+        // item deep links like `cirrus://album/<id>`.
+        const viewMatch = /^cirrus:\/\/view\/([a-zA-Z]+)/.exec(url)
+        if (viewMatch) {
+          usePlayerStore.getState().setNowPlayingOpen(false)
+          useLibraryStore.getState().navigate(viewMatch[1] as ViewId)
+          return
+        }
         const itemMatch = /^cirrus:\/\/(album|playlist)\/([^/?#]+)/.exec(url)
         const cfg = useConfigStore.getState().server
         if (itemMatch && cfg) {
@@ -243,12 +251,6 @@ export default function App() {
           const id = decodeURIComponent(itemMatch[2])
           const lib = useLibraryStore.getState()
           void (itemMatch[1] === 'album' ? lib.loadAlbum(cfg, id) : lib.loadPlaylist(cfg, id))
-          return
-        }
-        const viewMatch = /^cirrus:\/\/view\/([a-zA-Z]+)/.exec(url)
-        if (viewMatch) {
-          usePlayerStore.getState().setNowPlayingOpen(false)
-          useLibraryStore.getState().navigate(viewMatch[1] as ViewId)
         }
       }),
     )

@@ -8049,6 +8049,15 @@ html.reduce-motion .intro-splash--exit {
   position: relative;
   animation: card-in 0.45s ease both;
   animation-delay: var(--stagger, 0ms);
+  /* Skip layout/paint for off-screen tiles (pairs with progressive mount) */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 220px;
+}
+
+.album-grid-sentinel {
+  height: 1px;
+  width: 100%;
+  pointer-events: none;
 }
 
 /* ─── Explicit badge ─────────────────────────────────── */
@@ -11707,6 +11716,24 @@ html.reduce-motion .intro-splash--exit {
 
   .player-artist {
     font-size: 0.74rem;
+  }
+
+  /* Mask the home-indicator gap under the floating pill so scrolled
+     content doesn't ghost through below the tab bar. */
+  .app-shell::after {
+    content: '';
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: calc(var(--nav-float) + 6px);
+    background: linear-gradient(
+      to bottom,
+      transparent,
+      #000 55%
+    );
+    z-index: 31;
+    pointer-events: none;
   }
 
   /* ── Floating glass tab bar ── */
