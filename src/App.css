@@ -6057,7 +6057,7 @@ html.reduce-motion .intro-splash--exit {
   );
 }
 
-/* ── Now playing: matte cover-wash stage ── */
+/* ── Now playing: blurred cover + matte wash stage ── */
 .np-backdrop {
   position: absolute;
   inset: 0;
@@ -6067,18 +6067,39 @@ html.reduce-motion .intro-splash--exit {
   background: var(--np-wash, #6e655e);
 }
 
-/* Soft colour bleed only — stage reads as a solid wash, not a blurred poster */
-.np-backdrop-img,
-.np-backdrop .cover-art {
-  /* Hidden: dark album art was painting a soft “card” blob over the wash */
-  display: none !important;
+/*
+  Full-bleed oversized blur (same idea as .app-dynamic-cover) — not a small
+  scaled tile, which read as a soft “card” blob on dark art.
+*/
+.np-backdrop-img {
+  position: absolute;
+  left: 50%;
+  top: 40%;
+  width: max(160vw, 160vh);
+  height: max(160vw, 160vh);
+  max-width: none;
+  margin: 0;
+  transform: translate(-50%, -50%);
+  object-fit: cover;
+  filter: blur(48px) saturate(1.55) brightness(0.85);
+  opacity: 0.85;
+  will-change: transform, filter;
+}
+
+.reduce-motion .np-backdrop-img {
+  filter: blur(32px) saturate(1.35) brightness(0.8);
+  opacity: 0.7;
 }
 
 .np-backdrop-veil {
   position: absolute;
   inset: 0;
-  /* Flat wash — no darkening gradient (read as a weird mid-screen overlay) */
-  background: var(--np-wash, #6e655e);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--np-wash, #6e655e) 28%, transparent) 0%,
+    color-mix(in srgb, var(--np-wash, #6e655e) 55%, rgba(0, 0, 0, 0.25)) 45%,
+    color-mix(in srgb, var(--np-wash, #6e655e) 78%, #000) 100%
+  );
 }
 
 .now-playing {
