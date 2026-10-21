@@ -1,0 +1,19 @@
+Cirrus 1.1.1 (9)
+
+What changed
+
+Landscape now opens the full-screen stage (big cover + lyrics) instead of the crowded Now Playing sheet. Back chevron closes it; chrome also fades out when idle — tap anywhere to bring controls back. If rotation feels stuck, check Control Center orientation lock.
+
+Purple karaoke fringe on the active lyric line is gone. Highlighted words are solid white again.
+
+Fixed the close/back control sometimes not registering after idle wake. Widget artwork should update more reliably. Removed the duplicate WebView path from the storyboard.
+
+CarPlay Audio entitlement is on the device build. Privacy manifests added for app + widget. ATS no longer allows arbitrary loads (LAN still works). Dark App Icon flattened for the store.
+
+Also in this build: Mix rail / For You refresh, recommendation server tweaks, admin + prefs bits, cover wash and playback clock polish, NAS deploy updates.
+
+Things to poke
+• Play something, rotate to landscape — stage should take over
+• Leave it idle, confirm chrome hides including the back chevron; tap to wake; back still works
+• Check synced lyrics for purple edge glow
+• Lock screen / Control Center artwork after a track change
