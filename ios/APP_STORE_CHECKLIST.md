@@ -119,27 +119,35 @@ Cover: account credentials stored for the user’s Cirrus/Subsonic host, optiona
 
 ### App Review Notes
 
+**Demo host (copyright-safe SoundHelix library only):**
+
+| Field | Value |
+|-------|--------|
+| Server URL | `https://cirrus-review.saxobroko.com` |
+| Username | `appreview` |
+| Password | See `tmp/review-credentials.txt` (NAS: `/mnt/SSDs/Castiel/Apps/cirrus-review/review-credentials.txt`) |
+
 ```
-Cirrus is a client for a user-operated music server (Subsonic/Navidrome API), often behind Cloudflare Zero Trust.
+Cirrus is a client for a user-operated music server (Subsonic-compatible API). It does not host or sell music.
+
+DEMO SERVER (copyright-safe)
+• Server URL: https://cirrus-review.saxobroko.com
+• Username: appreview
+• Password: (Demo Account Password field)
+• Library contains ONLY freely redistributable SoundHelix demo tracks — no commercial/copyrighted catalog.
 
 HOW TO TEST
-• Enter the demo Cirrus URL we provide below (HTTPS).
-• Sign in with the demo username/password.
-• If “Cloudflare Access” is enabled on the demo, use the Service Token Client ID/Secret we provide — the login screen has fields for these.
-• Play any track; verify Lock Screen controls and background audio.
+1. On first launch, enter the demo Server URL above.
+2. Sign in with the demo username/password.
+3. Browse the album and play any track. Lock Screen / Control Center controls should work with background audio.
+4. Registration is disabled on the demo host.
 
 LOCAL NETWORK
-• The app may prompt for Local Network access to reach LAN hosts (http://192.168.x.x). That is expected for home-lab users. The demo server is reachable over the public internet so Local Network is not required for review.
+The app may prompt for Local Network access for home-lab LAN hosts. Not required for this demo (public HTTPS).
 
-CARPLAY
-• [If included:] CarPlay Audio entitlement requested/approved; open in CarPlay simulator or car unit for browse/play.
-• [If not shipping CarPlay:] CarPlay is not enabled in this build.
+Cloudflare Access / Zero Trust is NOT required for the demo host.
 
-ACCOUNT DELETION
-• [After implemented:] Settings → … → Delete Account.
-• Admins on a self-hosted instance can also remove users from the Admin panel.
-
-Encryption: ITSAppUsesNonExemptEncryption=false (HTTPS only / standard OS crypto).
+Encryption: ITSAppUsesNonExemptEncryption=false.
 ```
 
 ---
