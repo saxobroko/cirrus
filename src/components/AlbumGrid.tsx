@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { type ReactNode } from 'react'
 import type { Album } from '../api/types'
 import { CoverArt } from './CoverArt'
 import { useLibraryStore } from '../stores/library'
 import { useConfigStore } from '../stores/config'
 import { playAlbum, queueAlbum, goToArtist } from '../lib/media-actions'
+import { useProgressiveList } from '../lib/use-progressive-list'
 import { IconPlay, IconRefresh, IconPlus, IconUsers } from './Icons'
 import { useLongPress } from '../lib/use-long-press'
 import { openActionSheet } from '../stores/actionSheet'
@@ -36,33 +37,11 @@ export function AlbumGrid({
   const longPress = useLongPress<Album>((album) => openActionSheet({ kind: 'album', album }))
 
   const showLoading = Boolean(loading && albums.length === 0)
-
-  // Progressive mount (same idea as SongTable) so Albums doesn't black-screen
-  // the Capacitor WebView under cover-decode + native cache pressure.
-  const [renderLimit, setRenderLimit] = useState(RENDER_INITIAL)
-  useEffect(() => {
-    setRenderLimit(RENDER_INITIAL)
-  }, [albums])
-  const visibleAlbums = useMemo(
-    () => albums.slice(0, renderLimit),
-    [albums, renderLimit],
+  const { visible, hasMore, sentinelRef } = useProgressiveList(
+    albums,
+    RENDER_INITIAL,
+    RENDER_CHUNK,
   )
-  const hasMore = renderLimit < albums.length
-  const sentinelRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (!hasMore) return
-    const el = sentinelRef.current
-    if (!el) return
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (!entries.some((e) => e.isIntersecting)) return
-        setRenderLimit((n) => Math.min(n + RENDER_CHUNK, albums.length))
-      },
-      { root: null, rootMargin: '800px 0px' },
-    )
-    io.observe(el)
-    return () => io.disconnect()
-  }, [hasMore, albums.length, renderLimit])
 
   // Prefer the 200px request bucket — full 280/300 tiles × dozens of cards
   // was a major contributor to the Albums WebView jetsam on device.
@@ -96,7 +75,7 @@ export function AlbumGrid({
         <div className="empty">No albums found</div>
       )}
       <div className={`album-grid ${compact ? 'album-grid--compact' : ''}`}>
-        {visibleAlbums.map((album, i) => (
+        {visible.map((album, i) => (
           <div
             key={album.id}
             className="album-card-wrap"

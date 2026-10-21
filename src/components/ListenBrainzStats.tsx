@@ -26,7 +26,6 @@ import {
   type StatsRange,
   type StatsSource,
 } from '../api/listens'
-import { coverArtUrl } from '../api/subsonic'
 import { matchAlbum, matchArtist, matchSong } from '../lib/listenbrainz-match'
 import { audioEngine } from '../lib/audio-engine'
 import { useAuthStore } from '../stores/auth'
@@ -38,6 +37,7 @@ import { useToastStore } from '../stores/toast'
 import { useLongPress } from '../lib/use-long-press'
 import { openActionSheet } from '../stores/actionSheet'
 import { EmptyState } from './EmptyState'
+import { CoverArt } from './CoverArt'
 import { IconChart, IconPlay, IconRefresh } from './Icons'
 
 type LbPressTarget =
@@ -111,17 +111,44 @@ function timeAgo(ts: number): string {
   return new Date(ts * 1000).toLocaleDateString()
 }
 
-function LbCover({ src, alt = '' }: { src: string | null; alt?: string }) {
-  const [failed, setFailed] = useState(false)
-  if (!src || failed) return <div className="lb-cover lb-cover--empty" aria-hidden />
+/**
+ * Prefer library CoverArt (native cache on iOS) over Cover Art Archive http
+ * URLs — raw CAA/Subsonic `<img>` src often paints empty in the Capacitor shell.
+ */
+function LbCover({
+  song,
+  caa,
+  alt = '',
+  size = 80,
+}: {
+  song?: Song | null
+  caa?: string | null
+  alt?: string
+  size?: number
+}) {
+  const [caaFailed, setCaaFailed] = useState(false)
+  const coverId = song?.coverArt || song?.albumId || song?.id
+  if (coverId) {
+    return (
+      <CoverArt
+        id={coverId}
+        song={song}
+        size={size}
+        className="lb-cover"
+        alt={alt}
+      />
+    )
+  }
+  if (!caa || caaFailed) return <div className="lb-cover lb-cover--empty" aria-hidden />
   return (
     <img
       className="lb-cover"
-      src={src}
+      src={caa}
       alt={alt}
       loading="lazy"
       decoding="async"
-      onError={() => setFailed(true)}
+      referrerPolicy="no-referrer"
+      onError={() => setCaaFailed(true)}
     />
   )
 }
@@ -581,9 +608,6 @@ export function ListenBrainzStats() {
     </div>
   )
 
-  const ownedCover = (song: Song | null | undefined) =>
-    song?.coverArt && server ? coverArtUrl(server, song.coverArt, 250) : null
-
   const maxArtist = Math.max(1, ...(data.artists?.items ?? []).map((a) => a.listen_count))
   const now = data.playingNow?.track_metadata
   const section = <T,>(value: T | null | undefined, label: string, render: (v: T) => ReactNode) =>
@@ -707,7 +731,7 @@ export function ListenBrainzStats() {
                       {...press({ kind: 'track', artist: r.artist_name, title: r.track_name })}
                     >
                       <span className="lb-rank">{i + 1}</span>
-                      <LbCover src={caaThumb(r) ?? ownedCover(match)} />
+                      <LbCover song={match} caa={caaThumb(r)} />
                       <span className="lb-row-text">
                         <span className="lb-row-title">{r.track_name}</span>
                         <span className="lb-row-sub">{r.artist_name}</span>
@@ -731,7 +755,7 @@ export function ListenBrainzStats() {
                   onClick={() => void openAlbum(r)}
                   {...press({ kind: 'album', artist: r.artist_name, name: r.release_name })}
                 >
-                  <LbCover src={caaThumb(r, 500)} alt={r.release_name} />
+                  <LbCover caa={caaThumb(r, 500)} alt={r.release_name} size={200} />
                   <span className="lb-row-title">{r.release_name}</span>
                   <span className="lb-row-sub">
                     {r.artist_name} · {r.listen_count}
@@ -784,7 +808,7 @@ export function ListenBrainzStats() {
                       onClick={() => playOwned(t.artist_name, t.track_name)}
                       {...press({ kind: 'track', artist: t.artist_name, title: t.track_name })}
                     >
-                      <LbCover src={listenCover(l) ?? ownedCover(match)} />
+                      <LbCover song={match} caa={listenCover(l)} />
                       <span className="lb-row-text">
                         <span className="lb-row-title">{t.track_name}</span>
                         <span className="lb-row-sub">{t.artist_name}</span>

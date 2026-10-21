@@ -790,6 +790,22 @@ html.swipe-back-settle .rail-song {
   background: linear-gradient(145deg, #1a1f2c, #12151c);
 }
 
+.cover-art--letter {
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--accent) 28%, #1a1f2c),
+    #12151c
+  );
+}
+
+.cover-art-letter {
+  font-size: clamp(1.4rem, 8vw, 2.4rem);
+  font-weight: 750;
+  letter-spacing: -0.03em;
+  color: rgba(255, 255, 255, 0.82);
+  line-height: 1;
+}
+
 /* ─── Artists ────────────────────────────────────────── */
 
 .artist-grid {
@@ -11314,6 +11330,61 @@ html.reduce-motion .intro-splash--exit {
 
   .main-header:has(.mobile-page-title--home) .search-bar {
     display: none;
+  }
+
+  /* Search: title on top, field full-width below (not field-then-title). */
+  .main-header--search {
+    flex-wrap: wrap;
+    align-items: stretch;
+    row-gap: 0.55rem;
+  }
+
+  .main-header--search .mobile-page-title {
+    flex: 1 1 100%;
+    order: 0;
+  }
+
+  .main-header--search .search-bar {
+    flex: 1 1 100%;
+    max-width: none;
+    order: 1;
+  }
+
+  .search-power-title {
+    display: none;
+  }
+
+  .matte-empty-suggest {
+    width: 100%;
+    margin-top: 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+  }
+
+  .matte-empty-suggest-title {
+    margin: 0;
+    padding: 0 0.1rem;
+    text-align: left;
+    font-size: 0.82rem;
+    font-weight: 650;
+    letter-spacing: 0.01em;
+    color: var(--text-muted);
+  }
+
+  .lb-cover.cover-art,
+  .lb-cover.cover-art--placeholder {
+    width: 44px;
+    height: 44px;
+    border-radius: 4px;
+  }
+
+  .lb-album .lb-cover.cover-art,
+  .lb-album .lb-cover.cover-art--placeholder {
+    width: 100%;
+    height: auto;
+    aspect-ratio: 1;
+    border-radius: 6px;
   }
 
   .mobile-header-actions {

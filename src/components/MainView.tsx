@@ -22,6 +22,7 @@ import { SmartPlaylistEditor } from './SmartPlaylistEditor'
 import type { NavidromePlaylist } from '../api/navidrome'
 import { describeRules } from '../lib/smart-rules'
 import { LetterIndex, firstLetter } from './LetterIndex'
+import { useProgressiveList } from '../lib/use-progressive-list'
 import { SearchView } from './SearchView'
 import { EmptyState } from './EmptyState'
 import { analyzeLibraryHealth } from '../lib/library-health'
@@ -511,6 +512,14 @@ export function MainView() {
     return [...set].sort((a, b) => (a === '#' ? 1 : b === '#' ? -1 : a.localeCompare(b)))
   }, [filteredArtists])
 
+  // 3k+ artist cards with CoverArt was leaving black placeholders / jetsam risk.
+  const {
+    visible: visibleArtists,
+    hasMore: hasMoreArtists,
+    sentinelRef: artistSentinelRef,
+    ensureIndex: ensureArtistIndex,
+  } = useProgressiveList(filteredArtists, 48, 48)
+
   if (!server) return null
 
   const onSearch = (e: React.FormEvent) => {
@@ -521,8 +530,14 @@ export function MainView() {
   }
 
   const jumpToArtistLetter = (L: string) => {
-    const el = document.getElementById(`artist-letter-${L}`)
-    el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    const idx = filteredArtists.findIndex((a) => firstLetter(a.name) === L)
+    ensureArtistIndex(idx)
+    // ensureIndex is async state — give the letter anchor a moment to mount.
+    window.setTimeout(() => {
+      document
+        .getElementById(`artist-letter-${L}`)
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }, 60)
   }
 
   const goBack = () => {
@@ -582,7 +597,10 @@ export function MainView() {
 
   return (
     <div className="main-pane" ref={paneRef}>
-      <header className="main-header" ref={headerRef}>
+      <header
+        className={`main-header${view === 'search' ? ' main-header--search' : ''}`}
+        ref={headerRef}
+      >
         {(view === 'album' ||
           view === 'artist' ||
           view === 'playlist' ||
@@ -641,6 +659,11 @@ export function MainView() {
         {view === 'albums' && (
           <div className="mobile-page-title">
             <h1>Albums</h1>
+          </div>
+        )}
+        {view === 'search' && (
+          <div className="mobile-page-title">
+            <h1>Search</h1>
           </div>
         )}
         {view === 'stars' && (
@@ -1253,10 +1276,10 @@ export function MainView() {
           <LetterIndex letters={artistLetters} onJump={jumpToArtistLetter} />
           {artistsLoading && <div className="loading">Loading…</div>}
           <div className="artist-grid">
-            {filteredArtists.map((a, idx) => {
+            {visibleArtists.map((a, idx) => {
               const L = firstLetter(a.name)
               const prevL =
-                idx > 0 ? firstLetter(filteredArtists[idx - 1].name) : null
+                idx > 0 ? firstLetter(visibleArtists[idx - 1]!.name) : null
               const showLetter = L !== prevL
               return (
                 <button
@@ -1269,9 +1292,10 @@ export function MainView() {
                 >
                   <CoverArt
                     id={a.coverArt || a.id}
-                    size={200}
+                    size={160}
                     className="artist-avatar"
                     alt={a.name}
+                    fallbackLabel={a.name}
                   />
                   <div className="artist-name">{a.name}</div>
                   {a.albumCount != null && (
@@ -1283,6 +1307,9 @@ export function MainView() {
               )
             })}
           </div>
+          {hasMoreArtists && (
+            <div ref={artistSentinelRef} className="album-grid-sentinel" aria-hidden />
+          )}
           {!artistsLoading && filteredArtists.length === 0 && (
             <div className="empty empty--rich">
               <p>No artists match that filter.</p>

@@ -219,24 +219,27 @@ export function DownloadsEmpty({ freeBytes }: { freeBytes?: number }) {
         Keep albums and playlists on this iPhone for flights and bad signal.
       </p>
       {picks.length > 0 ? (
-        <div className="matte-empty-cards">
-          {picks.map((album) => (
-            <button
-              key={album.id}
-              type="button"
-              className="matte-card"
-              onClick={() => server && void loadAlbum(server, album.id)}
-            >
-              <CoverArt id={album.coverArt || album.id} size={96} className="matte-card-art" alt="" />
-              <span className="matte-card-text">
-                <strong>{album.name}</strong>
-                <span>{album.artist}</span>
-              </span>
-              <span className="glass-round matte-card-action" aria-hidden>
-                <IconDownload size={16} />
-              </span>
-            </button>
-          ))}
+        <div className="matte-empty-suggest">
+          <h4 className="subhead matte-empty-suggest-title">Suggested downloads</h4>
+          <div className="matte-empty-cards">
+            {picks.map((album) => (
+              <button
+                key={album.id}
+                type="button"
+                className="matte-card"
+                onClick={() => server && void loadAlbum(server, album.id)}
+              >
+                <CoverArt id={album.coverArt || album.id} size={96} className="matte-card-art" alt="" />
+                <span className="matte-card-text">
+                  <strong>{album.name}</strong>
+                  <span>{album.artist}</span>
+                </span>
+                <span className="glass-round matte-card-action" aria-hidden>
+                  <IconDownload size={16} />
+                </span>
+              </button>
+            ))}
+          </div>
         </div>
       ) : (
         <button type="button" className="btn btn-secondary btn-sm" onClick={() => navigate('albums')}>

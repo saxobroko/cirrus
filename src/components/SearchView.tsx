@@ -209,7 +209,8 @@ export function SearchView({
   if (!q) {
     return (
       <section className="content-section search-power">
-        <h2 className="section-title">Search</h2>
+        {/* Desktop keeps the in-body title; mobile uses main-header "Search". */}
+        <h2 className="section-title search-power-title">Search</h2>
         <div className="search-hub">
           <p className="hint section-hint">
             Search songs, albums, artists, and playlists — type above or press{' '}

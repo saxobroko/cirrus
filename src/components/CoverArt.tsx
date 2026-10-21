@@ -52,6 +52,10 @@ interface CoverArtProps {
    * Eager load (player bar / now playing). Grids stay lazy.
    */
   priority?: boolean
+  /**
+   * Optional letter / short label when no art is available (artist grid).
+   */
+  fallbackLabel?: string
 }
 
 type SizedSrc = { src: string; size: number }
@@ -65,6 +69,7 @@ export function CoverArt({
   album = null,
   preferExternal = false,
   priority = false,
+  fallbackLabel,
 }: CoverArtProps) {
   const server = useConfigStore((s) => s.server)
   const enabled = useEnrichmentStore((s) => s.enabled)
@@ -305,13 +310,18 @@ export function CoverArt({
   const paintSrc = src || (!visible ? diskSrc : null) || null
 
   if (!paintSrc) {
+    const label = fallbackLabel?.trim()
     return (
       <div
         ref={setRef as Ref<HTMLDivElement>}
-        className={`cover-art cover-art--placeholder ${className}`}
+        className={`cover-art cover-art--placeholder ${label ? 'cover-art--letter' : ''} ${className}`}
         aria-hidden
       >
-        <IconMusic size={Math.min(40, size / 4)} />
+        {label ? (
+          <span className="cover-art-letter">{label.slice(0, 1).toUpperCase()}</span>
+        ) : (
+          <IconMusic size={Math.min(40, size / 4)} />
+        )}
       </div>
     )
   }
