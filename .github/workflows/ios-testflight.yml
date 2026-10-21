@@ -31,7 +31,13 @@ jobs:
         run: |
           set -euo pipefail
           ls /Applications | grep -i Xcode || true
-          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer || true
+          # Prefer highest numbered Xcode_*.app, else Xcode.app
+          XCODE_APP="$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1 || true)"
+          if [[ -z "${XCODE_APP}" && -d /Applications/Xcode.app ]]; then
+            XCODE_APP=/Applications/Xcode.app
+          fi
+          echo "Using ${XCODE_APP}"
+          sudo xcode-select -s "${XCODE_APP}/Contents/Developer"
           xcodebuild -version
 
       - name: Setup Node
