@@ -420,6 +420,11 @@ export async function changePassword(currentPassword: string, newPassword: strin
   })
 }
 
+/** Permanently delete the signed-in Cirrus account on this host. */
+export async function deleteMyAccount() {
+  return api<{ ok: boolean }>('/api/me', { method: 'DELETE' })
+}
+
 export function logout() {
   setToken(null)
 }

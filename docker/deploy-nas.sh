@@ -56,6 +56,7 @@ tar -C "$PROJECT_DIR" \
   tsconfig.json \
   tsconfig.app.json \
   tsconfig.node.json \
+  PRIVACY.md \
   public \
   src \
   server \

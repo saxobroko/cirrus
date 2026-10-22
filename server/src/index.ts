@@ -1668,6 +1668,22 @@ async function main() {
     return { ok: true }
   })
 
+  /** Self-service account deletion (App Store Guideline 5.1.1) */
+  app.delete('/api/me', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    if (user.role === 'admin' && adminCount() <= 1) {
+      return reply
+        .code(400)
+        .send({
+          error:
+            'Cannot delete the last admin account. Promote another admin first, or wipe the server data directory.',
+        })
+    }
+    deleteUser(user.id)
+    return { ok: true }
+  })
+
   /**
    * Music-server proxy — required for Cloudflare Zero Trust service tokens.
    * Browsers cannot reliably attach CF-Access-* headers to <audio>/<img>, and
@@ -1810,6 +1826,46 @@ async function main() {
   })
 
   registerBeetsRoutes(app, { requireAdmin })
+
+  // Public privacy policy (required for App Store; must not depend on private GitHub).
+  const privacyMdPath = join(__dirname, '../../PRIVACY.md')
+  app.get('/privacy', async (_req, reply) => {
+    if (!existsSync(privacyMdPath)) {
+      return reply.code(404).type('text/plain').send('Privacy policy not found')
+    }
+    const md = readFileSync(privacyMdPath, 'utf8')
+    const esc = md
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+    const withLinks = esc.replace(
+      /\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g,
+      '<a href="$2" rel="noopener noreferrer">$1</a>',
+    )
+    const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Cirrus Privacy Policy</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif;
+      line-height: 1.55; max-width: 40rem; margin: 2rem auto; padding: 0 1.25rem;
+      color: #e8e6e3; background: #121212; white-space: pre-wrap; }
+    @media (prefers-color-scheme: light) {
+      body { color: #1a1a1a; background: #fafafa; }
+    }
+    a { color: #7aa2ff; }
+  </style>
+</head>
+<body>${withLinks}</body>
+</html>`
+    return reply
+      .type('text/html; charset=utf-8')
+      .header('Cache-Control', 'public, max-age=3600')
+      .send(html)
+  })
 
   // Serve SPA in production.
   // Cache policy matters here: hashed /assets are immutable, but index.html

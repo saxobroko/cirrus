@@ -63,6 +63,7 @@ import { remotePageUrl } from '../lib/presence-sync'
 import { isNativeShell } from '../lib/api-base'
 import {
   changePassword,
+  deleteMyAccount,
   updateProfile,
 } from '../api/account'
 import { clearLyricsSessionCache } from '../lib/lyrics'
@@ -2955,6 +2956,52 @@ export function MainView() {
               </button>
             </div>
           </div>
+
+          {!direct && (
+            <div className="prefs-card">
+              <div className="prefs-card-head">
+                <IconUser size={16} />
+                <h3>Delete account</h3>
+              </div>
+              <p className="account-purpose-lead">
+                Permanently removes your Cirrus account on this server, including
+                stored music-server credentials and synced preferences. Downloaded
+                files on this device are cleared when you sign out. This cannot be
+                undone.
+              </p>
+              <div className="prefs-actions wrap">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={accountBusy}
+                  onClick={() => {
+                    const ok = window.confirm(
+                      'Delete your Cirrus account on this server permanently? This cannot be undone.',
+                    )
+                    if (!ok) return
+                    void (async () => {
+                      setAccountBusy(true)
+                      setAccountErr(null)
+                      setAccountMsg(null)
+                      try {
+                        await deleteMyAccount()
+                        logout()
+                        resetLocal()
+                        void useAuthStore.getState().bootstrap()
+                      } catch (e) {
+                        setAccountErr(e instanceof Error ? e.message : String(e))
+                      } finally {
+                        setAccountBusy(false)
+                      }
+                    })()
+                  }}
+                >
+                  Delete my account
+                </button>
+              </div>
+              {accountErr && <div className="alert alert-error">{accountErr}</div>}
+            </div>
+          )}
 
           {!direct && <ImportNavidrome />}
 
