@@ -3,7 +3,7 @@
 **Bundle ID:** `io.github.saxonbrooker.cirrus`  
 **Widget:** `io.github.saxonbrooker.cirrus.CirrusWidget`  
 **Team:** `F2AHYWP9BX` (Saxon Brooker — Individual)  
-**Version (repo):** marketing `1.1.1` · build `8` (`package.json` + Xcode aligned)
+**Version (repo):** marketing `1.1.1` · build `12` (iPhone only)
 
 ---
 
@@ -11,13 +11,14 @@
 
 | # | Item | Status / action |
 |---|------|-----------------|
-| 1 | **GM Xcode** | Machine currently uses **Xcode 27.0 Beta**. Install/select a release Xcode before Archive; beta toolchains are routinely rejected. |
-| 2 | **Distribution signing** | Only **Apple Development** identity found; no local Provisioning Profiles dir. Open project in Xcode → Signing → enable Automatic → let it create **Apple Distribution** + App Store profiles for app + widget + App Group. |
-| 3 | **App Store Connect app record** | Not verified from this machine (no ASC API issuer/env in shell). Create app if missing (see below). |
-| 4 | **Account deletion (Guideline 5.1.1)** | App supports **Create account** when the host allows register; admin can delete *other* users; **no self-service “delete my account”**. Add in-app deletion (or remove account creation from the iOS client) before submit. |
-| 5 | **Privacy policy URL** | Required in ASC for apps that collect account / server credentials. Host a public policy page and paste the URL. |
-| 6 | **CarPlay decision** | Info.plist registers a CarPlay scene; device entitlements file is **`App.entitlements` (no `carplay-audio`)**. Simulator-only uses `App-CarPlay.entitlements`. Either (A) request **CarPlay Audio** entitlement and ship with CarPlay entitlements on device, or (B) remove CarPlay scene/code from the store binary until approved. |
-| 7 | **Screenshots + metadata** | ASC listing incomplete until screenshots (6.7"/6.5"/iPad if universal), description, keywords, age rating, privacy nutrition labels are filled. |
+| 1 | **GM Xcode / CI** | Local Xcode may be beta; **TestFlight workflow** (`ios-testflight.yml`) builds on macos-15 GM. |
+| 2 | **Distribution signing** | Handled by CI automatic signing + ASC API key. |
+| 3 | **App Store Connect app record** | **Cirrus Music** (`6818104137`) — version 1.1.1 Prepare for Submission. |
+| 4 | **Account deletion (Guideline 5.1.1)** | **Done** — You → Delete account → `DELETE /api/me`. |
+| 5 | **Privacy policy URL** | **Done** — `https://cirrus-review.saxobroko.com/privacy` (also served on main host after deploy). |
+| 6 | **CarPlay** | Device entitlements include `carplay-audio`; leave as-is unless review complains. |
+| 7 | **Screenshots + metadata** | iPhone 6.7" SoundHelix screenshots COMPLETE; description/keywords/age 4+ set. **Still do: App Privacy nutrition labels in ASC UI** (API unavailable). |
+| 8 | **Store build** | Attach latest TF build (12+) after CI finishes; currently may still show build 11 until 12 processes. |
 
 ## Warnings (review friction)
 
