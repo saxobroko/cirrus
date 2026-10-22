@@ -3,8 +3,8 @@ import Capacitor
 import MediaPlayer
 import UIKit
 
-/// In-process AVPlayer used for CarPlay (and any `.carAudio` route).
-/// WebKit HTML5 audio is unreliable on the CarPlay audio graph.
+/// In-process AVPlayer for all local iOS shell playback (speaker, BT, CarPlay).
+/// WebKit HTML5 is idle on native; cast keepalive stays on a separate silent element.
 final class NativeStreamPlayer: NSObject {
     static let shared = NativeStreamPlayer()
 

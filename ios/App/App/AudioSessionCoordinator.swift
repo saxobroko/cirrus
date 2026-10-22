@@ -1,10 +1,9 @@
 import AVFoundation
 import UIKit
 
-/// Sets the playback category once at launch. CarPlay / `.carAudio` playback
-/// is owned by `NativeStreamPlayer` (AVPlayer). Do not bounce sample rates or
-/// re-activate the session on route changes — that interrupts WebKit and
-/// fights the native player.
+/// Sets the playback category once at launch. All local iOS shell playback is
+/// owned by `NativeStreamPlayer` (AVPlayer). Do not bounce sample rates or
+/// re-activate the session on route/foreground — that interrupts playback.
 enum AudioSessionCoordinator {
     static func start() {
         let session = AVAudioSession.sharedInstance()

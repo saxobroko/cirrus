@@ -1,7 +1,11 @@
 /**
- * In-process AVPlayer bridge for CarPlay / .carAudio routes.
+ * In-process AVPlayer bridge for the iOS Capacitor shell.
+ * Owns all local audible playback on iOS (speaker, Bluetooth, CarPlay).
+ * HTML5 <audio> remains for web and for DLNA cast keepalive only.
  */
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
+import { isNativeShell } from './api-base'
+import { isCasting } from './renderer-output'
 
 export type NativePlayerStatus = {
   state: 'playing' | 'paused' | 'ended' | 'error' | 'time' | 'stopped' | 'next' | 'previous'
@@ -40,6 +44,11 @@ const NativeStreamPlayer = registerPlugin<NativeStreamPlayerPlugin>('NativeStrea
 
 export function isNativeStreamPlayerAvailable(): boolean {
   return Capacitor.getPlatform() === 'ios'
+}
+
+/** True when AVPlayer should own local music (iOS shell, not casting). */
+export function shouldUseNativeAudioEngine(): boolean {
+  return isNativeStreamPlayerAvailable() && isNativeShell() && !isCasting()
 }
 
 export async function nativePlay(opts: PlayOpts): Promise<void> {
