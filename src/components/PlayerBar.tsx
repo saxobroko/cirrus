@@ -89,8 +89,10 @@ import {
   isNativeStreamPlayerAvailable,
   nativePause,
   nativePlay,
+  nativeReplace,
   nativeResume,
   nativeSeek,
+  nativeSetVolume,
   nativeStatus,
   nativeStop,
   shouldUseNativeAudioEngine,
@@ -598,32 +600,107 @@ export function PlayerBar() {
   const streamOptsRef = useRef(streamOpts)
   streamOptsRef.current = streamOpts
 
+  const nativeHandoffHeaders = useCallback(() => {
+    const cfg = useConfigStore.getState().server
+    if (!cfg) return {}
+    return {
+      ...getHostAccessHeaders(),
+      ...nativeMediaHeaders(cfg),
+      ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
+    }
+  }, [])
+
+  /** Mid-song URL upgrade on AVPlayer (live→cached / stream→download). */
+  const tryNativeHandoff = useCallback(
+    async (url: string, reason: string) => {
+      if (!nativeAudioRef.current || casting || draggingRef.current) return false
+      if (!url || handoffArmedUrlRef.current === url) return false
+      if (streamUrlRef.current === url) return false
+      const songId = loadedSongIdRef.current
+      if (!songId) return false
+      const sample = nativePosRef.current
+      const t = sample
+        ? sample.playing
+          ? sample.t + (Date.now() - sample.at) / 1000
+          : sample.t
+        : getClockTime() || savedPosRef.current || 0
+      handoffArmedUrlRef.current = url
+      const cfg = useConfigStore.getState().server
+      const artId = songRef.current?.coverArt || songRef.current?.albumId
+      logPlayback('native-handoff', {
+        songId,
+        reason,
+        at: Math.round(t),
+        to: url.startsWith('file') || url.includes('_capacitor_file_') ? 'file' : 'http',
+      })
+      try {
+        await nativeReplace({
+          url,
+          headers: nativeHandoffHeaders(),
+          position: t,
+          artworkUrl:
+            cfg && artId ? coverArtUrl(cfg, artId, 300) ?? undefined : undefined,
+        })
+        streamUrlRef.current = url
+        if (reason === 'stream-to-download') startedLiveRef.current = null
+        if (reason === 'live-to-cache') startedLiveRef.current = null
+        lastHandoffAtRef.current = Date.now()
+        return true
+      } catch {
+        if (handoffArmedUrlRef.current === url) handoffArmedUrlRef.current = null
+        logPlayback('native-handoff-failed', { songId, reason })
+        return false
+      }
+    },
+    [casting, nativeHandoffHeaders],
+  )
+
   /**
    * Arm live→cached handoff when the server is likely done. Called from
-   * `timeupdate` (fires while audio plays with the phone locked) — setInterval
-   * is throttled to near-zero in the background on iOS, which is why handoff
-   * never ran overnight and skipping came back.
+   * `timeupdate` (HTML5) or native time ticks / interval (AVPlayer).
    */
-  const maybeArmLiveHandoff = useCallback((audio: HTMLAudioElement) => {
-    const liveId = startedLiveRef.current
-    if (!liveId || liveId !== loadedSongIdRef.current) return
-    // Downloaded (or handed-off to download) — never arm a network cache URL
-    if (localTrackSrc(liveId) || mustPlayLocal(liveId)) {
-      startedLiveRef.current = null
-      return
-    }
-    if (audio.paused || draggingRef.current) return
-    const remaining = mediaDuration(audio) - mediaTime(audio)
-    if (remaining <= 15) return
-    const opts = streamOptsRef.current(liveId)
-    if (!transcodeLikelyCached(liveId, opts)) return
-    const cfg = useConfigStore.getState().server
-    if (!cfg) return
-    const cachedUrl = streamUrl(cfg, liveId, opts)
-    if (!cachedUrl || handoffArmedUrlRef.current === cachedUrl) return
-    if (streamUrlRef.current === cachedUrl) return
-    void trySeamlessHandoffRef.current(cachedUrl, 'live-to-cache')
-  }, [])
+  const maybeArmLiveHandoff = useCallback(
+    (audio?: HTMLAudioElement | null) => {
+      const liveId = startedLiveRef.current
+      if (!liveId || liveId !== loadedSongIdRef.current) return
+      // Downloaded (or handed-off to download) — never arm a network cache URL
+      if (localTrackSrc(liveId) || mustPlayLocal(liveId)) {
+        startedLiveRef.current = null
+        return
+      }
+      if (draggingRef.current) return
+
+      let remaining = 0
+      let playing = false
+      if (nativeAudioRef.current) {
+        const sample = nativePosRef.current
+        if (!sample?.playing) return
+        playing = true
+        const t = sample.t + (Date.now() - sample.at) / 1000
+        const d = sample.dur || songRef.current?.duration || 0
+        remaining = d > 0 ? d - t : 999
+      } else {
+        if (!audio || audio.paused) return
+        playing = true
+        remaining = mediaDuration(audio) - mediaTime(audio)
+      }
+      if (!playing || remaining <= 15) return
+
+      const opts = streamOptsRef.current(liveId)
+      if (!transcodeLikelyCached(liveId, opts)) return
+      const cfg = useConfigStore.getState().server
+      if (!cfg) return
+      const cachedUrl = streamUrl(cfg, liveId, opts)
+      if (!cachedUrl || handoffArmedUrlRef.current === cachedUrl) return
+      if (streamUrlRef.current === cachedUrl) return
+      if (nativeAudioRef.current) {
+        void tryNativeHandoff(cachedUrl, 'live-to-cache')
+      } else {
+        void trySeamlessHandoffRef.current(cachedUrl, 'live-to-cache')
+      }
+    },
+    [tryNativeHandoff],
+  )
 
   /** Next song id loaded onto the standby slot for gapless advance */
   const gaplessNextIdRef = useRef<string | null>(null)
@@ -679,9 +756,13 @@ export function PlayerBar() {
   useEffect(() => {
     if (!server) return
     const iv = window.setInterval(() => {
+      if (!usePlayerStore.getState().isPlaying) return
+      if (nativeAudioRef.current) {
+        maybeArmLiveHandoff(null)
+        return
+      }
       const audio = audioRef.current
       if (!audio || audio.paused) return
-      if (!usePlayerStore.getState().isPlaying) return
       maybeArmLiveHandoff(audio)
       maybeWarmUpcoming(audio)
       maybeArmGaplessNext(audio)
@@ -1074,9 +1155,8 @@ export function PlayerBar() {
 
   const recoverStream = useCallback(
     (reason: string) => {
-      const audio = audioRef.current
       const cfg = useConfigStore.getState().server
-      if (!audio || !cfg || !songId) return
+      if (!cfg || !songId) return
       if (loadedSongIdRef.current !== songId) return
       if (recoverCountRef.current >= 2) {
         logPlayback('recover-gave-up', { songId, title: songRef.current?.title, reason })
@@ -1084,6 +1164,54 @@ export function PlayerBar() {
         return
       }
       recoverCountRef.current += 1
+
+      if (nativeAudioRef.current) {
+        const sample = nativePosRef.current
+        const t = sample
+          ? sample.t
+          : savedPosRef.current || usePlayerStore.getState().currentTime || 0
+        lastRecoverPosRef.current = t
+        const local = localTrackSrc(songId)
+        const opts = streamOpts(songId)
+        const url = local ?? streamUrl(cfg, songId, opts)
+        if (!url) {
+          logPlayback('recover-noop', {
+            songId,
+            title: songRef.current?.title,
+            pos: Math.round(t * 10) / 10,
+            reason,
+            attempt: recoverCountRef.current,
+          })
+          if (mustPlayLocal(songId) && isOffline()) {
+            skipUnavailableTrack(usePlayerStore.getState(), 'local-failed')
+          }
+          return
+        }
+        streamUrlRef.current = url
+        const artId = songRef.current?.coverArt || songRef.current?.albumId
+        logPlayback('recover', {
+          songId,
+          title: songRef.current?.title,
+          pos: Math.round(t * 10) / 10,
+          reason,
+          attempt: recoverCountRef.current,
+          mode: local ? 'native-local' : 'native-stream',
+        })
+        void nativeReplace({
+          url,
+          headers: {
+            ...getHostAccessHeaders(),
+            ...nativeMediaHeaders(cfg),
+            ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
+          },
+          position: t,
+          artworkUrl: artId ? coverArtUrl(cfg, artId, 300) ?? undefined : undefined,
+        })
+        return
+      }
+
+      const audio = audioRef.current
+      if (!audio) return
       const t = audio.currentTime
         ? mediaTime(audio)
         : savedPosRef.current || usePlayerStore.getState().currentTime || 0
@@ -1532,15 +1660,27 @@ export function PlayerBar() {
   // on a network URL — seamless handoff to the local file (skip if already deep in).
   useEffect(() => {
     if (!songId || casting || !downloadsInitialized || !currentDownloaded) return
-    const audio = audioRef.current
     const src = streamUrlRef.current
-    if (!audio || !src || !/^https?:/i.test(src)) return
+    if (!src || !/^https?:/i.test(src)) return
     const local = localTrackSrc(songId)
     if (!local) return
+    if (nativeAudioRef.current) {
+      const sample = nativePosRef.current
+      const t = sample
+        ? sample.playing
+          ? sample.t + (Date.now() - sample.at) / 1000
+          : sample.t
+        : getClockTime()
+      if (t > 20) return
+      void tryNativeHandoff(local, 'stream-to-download')
+      return
+    }
+    const audio = audioRef.current
+    if (!audio) return
     const t = mediaTime(audio)
     if (t > 20) return
     void trySeamlessHandoffRef.current(local, 'stream-to-download')
-  }, [songId, casting, downloadsInitialized, currentDownloaded])
+  }, [songId, casting, downloadsInitialized, currentDownloaded, tryNativeHandoff])
 
   // Abort any armed handoff when the track or a user seek changes
   useEffect(() => {
@@ -1774,6 +1914,8 @@ export function PlayerBar() {
           if (e.playing && !usePlayerStore.getState().isPlaying) {
             usePlayerStore.getState().setPlaying(true)
           }
+          // timeupdate equivalent — arm live→cached while locked/backgrounded
+          if (e.playing) maybeArmLiveHandoff(null)
         }
       } else if (e.state === 'playing') {
         nativeHydratedRef.current = true
@@ -1784,6 +1926,12 @@ export function PlayerBar() {
         if (usePlayerStore.getState().isPlaying) {
           usePlayerStore.getState().setPlaying(false)
         }
+      } else if (e.state === 'error' && nativeAudioRef.current) {
+        logPlayback('native-error', {
+          songId: e.songId,
+          message: e.message,
+        })
+        recoverStreamRef.current(e.message || 'native AVPlayer error')
       }
     })
 
@@ -1791,7 +1939,7 @@ export function PlayerBar() {
       unwatchRoute()
       unwatchNative()
     }
-  }, [casting, pauseIntentionally, setCurrentTime, setDuration])
+  }, [casting, maybeArmLiveHandoff, pauseIntentionally, setCurrentTime, setDuration])
 
   // Keep native player on the current track — never restart a track native
   // already owns (phone open over a live car stream used to hitch / seek 0).
@@ -1861,18 +2009,20 @@ export function PlayerBar() {
   // Volume + iOS background-friendly attributes
   useEffect(() => {
     const audio = audioRef.current
-    if (!audio) return
+    const base = muted ? 0 : volume
+    const gain = Math.max(0, Math.min(1, base * replayGain))
     if (nativeAudioRef.current) {
-      audio.volume = 0
+      if (audio) audio.volume = 0
+      void nativeSetVolume(gain)
       return
     }
-    const base = muted ? 0 : volume
+    if (!audio) return
     audioEngine.setReplayGain(webAudioActive ? replayGain : 1)
-    audio.volume = webAudioActive ? base : Math.max(0, Math.min(1, base * replayGain))
+    audio.volume = webAudioActive ? base : gain
     audio.setAttribute('playsinline', 'true')
     audio.setAttribute('webkit-playsinline', 'true')
     audio.setAttribute('x-webkit-airplay', 'allow')
-  }, [volume, muted, replayGain, webAudioActive])
+  }, [volume, muted, replayGain, webAudioActive, casting])
 
   // Global keyboard bridge: arrow seek + queue toggle come from App shortcuts
   useEffect(() => {

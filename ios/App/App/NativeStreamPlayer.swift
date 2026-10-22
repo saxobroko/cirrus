@@ -19,6 +19,8 @@ final class NativeStreamPlayer: NSObject {
     private var currentURL: URL?
     private(set) var songId: String?
     private var metadata: [String: Any] = [:]
+    private var mediaHeaders: [String: String] = [:]
+    private var outputVolume: Float = 1
     private var pendingPlay = false
 
     weak var plugin: NativeStreamPlayerPlugin?
@@ -61,9 +63,10 @@ final class NativeStreamPlayer: NSObject {
             "artist": artist ?? "",
             "album": album ?? "",
         ]
+        mediaHeaders = headers
 
-        // Same track already loaded — keep buffer/position. URL may differ
-        // (car streaming https:// while phone re-hands a local file://).
+        // Same track already loaded — keep buffer/position (CarPlay adopt / remount).
+        // URL upgrades (live→cached, stream→download) must call `replace` instead.
         if let songId, songId == self.songId, player?.currentItem != nil,
            player?.currentItem?.status != .failed {
             CarPlayDiagnostics.log(
@@ -75,12 +78,62 @@ final class NativeStreamPlayer: NSObject {
                 seek(to: position)
             }
             if !isPlaying { resume() }
-            currentURL = playURL
             publishNowPlaying(artworkUrl: artworkUrl)
             NotificationCenter.default.post(name: .cirrusNativeAudioTakeover, object: nil)
             return
         }
 
+        load(
+            playURL: playURL,
+            headers: headers,
+            songId: songId,
+            artworkUrl: artworkUrl,
+            position: position,
+            reason: "play"
+        )
+    }
+
+    /// Force a new AVPlayerItem at the current (or given) position — used for
+    /// live→cached and stream→download upgrades without changing songId.
+    func replace(
+        url: URL,
+        headers: [String: String],
+        position: Double?,
+        artworkUrl: String?
+    ) {
+        configureSession()
+        bindRemoteCommands()
+        let playURL = Self.resolvePlayableURL(url)
+        mediaHeaders = headers
+        let pos = position ?? (currentTime > 0.5 ? currentTime : nil)
+        if let currentURL, Self.samePlayableAsset(currentURL, playURL) {
+            CarPlayDiagnostics.log("player", "replace noop sameURL t=\(Int(pos ?? 0))")
+            if let pos, abs(pos - currentTime) > 1 { seek(to: pos) }
+            return
+        }
+        load(
+            playURL: playURL,
+            headers: headers,
+            songId: songId,
+            artworkUrl: artworkUrl,
+            position: pos,
+            reason: "replace"
+        )
+    }
+
+    func setVolume(_ volume: Float) {
+        outputVolume = max(0, min(1, volume))
+        player?.volume = outputVolume
+    }
+
+    private func load(
+        playURL: URL,
+        headers: [String: String],
+        songId: String?,
+        artworkUrl: String?,
+        position: Double?,
+        reason: String
+    ) {
         tearDownPlayer(keepCommands: true)
 
         self.songId = songId
@@ -90,7 +143,7 @@ final class NativeStreamPlayer: NSObject {
         let host = playURL.host ?? (playURL.isFileURL ? "file" : "?")
         CarPlayDiagnostics.log(
             "player",
-            "load songId=\(songId ?? "?") \(scheme)://\(host)\(playURL.isFileURL ? " …/\(playURL.lastPathComponent)" : "")"
+            "\(reason) songId=\(songId ?? "?") \(scheme)://\(host)\(playURL.isFileURL ? " …/\(playURL.lastPathComponent)" : "")"
         )
 
         var options: [String: Any] = [:]
@@ -104,7 +157,9 @@ final class NativeStreamPlayer: NSObject {
         item.preferredForwardBufferDuration = 6
         let player = AVPlayer(playerItem: item)
         player.automaticallyWaitsToMinimizeStalling = true
-        player.allowsExternalPlayback = false
+        // Phone / AirPlay; CarPlay uses its own audio graph regardless.
+        player.allowsExternalPlayback = true
+        player.volume = outputVolume
         self.player = player
         pendingPlay = true
 
@@ -164,6 +219,16 @@ final class NativeStreamPlayer: NSObject {
 
         publishNowPlaying(artworkUrl: artworkUrl)
         NotificationCenter.default.post(name: .cirrusNativeAudioTakeover, object: nil)
+    }
+
+    /// True when two URLs point at the same asset (ignore auth query noise).
+    static func samePlayableAsset(_ a: URL, _ b: URL) -> Bool {
+        if a == b { return true }
+        if a.isFileURL, b.isFileURL { return a.path == b.path }
+        guard let ascheme = a.scheme?.lowercased(), let bscheme = b.scheme?.lowercased(),
+              ascheme == bscheme
+        else { return false }
+        return a.host == b.host && a.path == b.path
     }
 
     private func startPlayback(position: Double?) {
@@ -300,8 +365,10 @@ final class NativeStreamPlayer: NSObject {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
 
         guard let artworkUrl, let url = URL(string: artworkUrl) else { return }
-        let req = URLRequest(url: url)
-        // Artwork may need the same Access headers as streams — best-effort.
+        var req = URLRequest(url: url)
+        for (key, value) in mediaHeaders {
+            req.setValue(value, forHTTPHeaderField: key)
+        }
         URLSession.shared.dataTask(with: req) { data, _, _ in
             guard let data, let image = UIImage(data: data) else { return }
             let art = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
@@ -399,11 +466,13 @@ public class NativeStreamPlayerPlugin: CAPPlugin, CAPBridgedPlugin {
     public let jsName = "NativeStreamPlayer"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "play", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "replace", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "pause", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "resume", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "seek", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "stop", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "status", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setVolume", returnType: CAPPluginReturnPromise),
     ]
 
     override public func load() {
@@ -439,9 +508,40 @@ public class NativeStreamPlayerPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    @objc func replace(_ call: CAPPluginCall) {
+        guard let urlStr = call.getString("url"), !urlStr.isEmpty else {
+            call.reject("url is required")
+            return
+        }
+        let url = NativeStreamPlayer.resolvePlayableURL(urlStr)
+            ?? URL(string: urlStr)
+        guard let url else {
+            call.reject("url is required")
+            return
+        }
+        let headers = call.getObject("headers") as? [String: String] ?? [:]
+        DispatchQueue.main.async {
+            NativeStreamPlayer.shared.replace(
+                url: url,
+                headers: headers,
+                position: call.getDouble("position"),
+                artworkUrl: call.getString("artworkUrl")
+            )
+            call.resolve()
+        }
+    }
+
     @objc func pause(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
             NativeStreamPlayer.shared.pause()
+            call.resolve()
+        }
+    }
+
+    @objc func setVolume(_ call: CAPPluginCall) {
+        let volume = Float(call.getDouble("volume") ?? 1)
+        DispatchQueue.main.async {
+            NativeStreamPlayer.shared.setVolume(volume)
             call.resolve()
         }
     }

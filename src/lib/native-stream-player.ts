@@ -27,12 +27,21 @@ type PlayOpts = {
   position?: number
 }
 
+type ReplaceOpts = {
+  url: string
+  headers?: Record<string, string>
+  position?: number
+  artworkUrl?: string
+}
+
 interface NativeStreamPlayerPlugin {
   play(opts: PlayOpts): Promise<void>
+  replace(opts: ReplaceOpts): Promise<void>
   pause(): Promise<void>
   resume(): Promise<void>
   seek(opts: { position: number }): Promise<void>
   stop(): Promise<void>
+  setVolume(opts: { volume: number }): Promise<void>
   status(): Promise<{ playing: boolean; position: number; duration: number; songId: string }>
   addListener(
     event: 'status',
@@ -56,6 +65,12 @@ export async function nativePlay(opts: PlayOpts): Promise<void> {
   await NativeStreamPlayer.play(opts)
 }
 
+/** Force a new item at position (live→cached / stream→download / recover). */
+export async function nativeReplace(opts: ReplaceOpts): Promise<void> {
+  if (!isNativeStreamPlayerAvailable()) return
+  await NativeStreamPlayer.replace(opts)
+}
+
 export async function nativePause(): Promise<void> {
   if (!isNativeStreamPlayerAvailable()) return
   await NativeStreamPlayer.pause()
@@ -74,6 +89,11 @@ export async function nativeSeek(position: number): Promise<void> {
 export async function nativeStop(): Promise<void> {
   if (!isNativeStreamPlayerAvailable()) return
   await NativeStreamPlayer.stop()
+}
+
+export async function nativeSetVolume(volume: number): Promise<void> {
+  if (!isNativeStreamPlayerAvailable()) return
+  await NativeStreamPlayer.setVolume({ volume: Math.max(0, Math.min(1, volume)) })
 }
 
 export async function nativeStatus() {
