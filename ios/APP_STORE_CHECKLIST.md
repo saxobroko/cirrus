@@ -7,18 +7,21 @@
 
 ---
 
-## Pre-submit blockers
+## Submission status (2026-10-22)
+
+**1.1.1 build 12 — WAITING_FOR_REVIEW** (review submission `08f6ae29-d4a7-4005-a4ba-5aeeb2cfbfbb`).
 
 | # | Item | Status / action |
 |---|------|-----------------|
-| 1 | **GM Xcode / CI** | Local Xcode may be beta; **TestFlight workflow** (`ios-testflight.yml`) builds on macos-15 GM. |
+| 1 | **GM Xcode / CI** | **Done** — `ios-testflight.yml` on macos-15 with Xcode 26.3 / iOS 26.2 SDK (run `39820617843`). |
 | 2 | **Distribution signing** | Handled by CI automatic signing + ASC API key. |
-| 3 | **App Store Connect app record** | **Cirrus Music** (`6818104137`) — version 1.1.1 Prepare for Submission. |
-| 4 | **Account deletion (Guideline 5.1.1)** | **Done** — You → Delete account → `DELETE /api/me`. |
-| 5 | **Privacy policy URL** | **Done** — `https://cirrus-review.saxobroko.com/privacy` (also served on main host after deploy). |
-| 6 | **CarPlay** | Device entitlements include `carplay-audio`; leave as-is unless review complains. |
-| 7 | **Screenshots + metadata** | iPhone 6.7" SoundHelix screenshots COMPLETE; description/keywords/age 4+ set. **Still do: App Privacy nutrition labels in ASC UI** (API unavailable). |
-| 8 | **Store build** | Attach latest TF build (12+) after CI finishes; currently may still show build 11 until 12 processes. |
+| 3 | **App Store Connect app record** | **Cirrus Music** (`6818104137`) — version 1.1.1 **Waiting for Review**. |
+| 4 | **Account deletion (Guideline 5.1.1)** | **Done** — You → Delete account → `DELETE /api/me` (in build 12). |
+| 5 | **Privacy policy URL** | **Done** — `https://cirrus-review.saxobroko.com/privacy`. |
+| 6 | **Pricing + availability** | **Done** — Free (USA base) + available in all territories. |
+| 7 | **Screenshots + metadata** | iPhone 6.7" SoundHelix screenshots COMPLETE; Music / 4+ / privacy URL set. App Privacy “Data Not Collected” published in ASC UI. |
+| 8 | **Store build** | **Done** — build **12** attached and submitted. |
+| 9 | **Demo host** | `https://cirrus-review.saxobroko.com` — login `appreview` (password in ASC Demo Account + `tmp/review-credentials.txt`). |
 
 ## Warnings (review friction)
 
@@ -29,7 +32,7 @@
 - **Background audio** only (no fetch/voip) — OK; ensure Media controls work locked.
 - **Capacitor `appId`** in `capacitor.config.ts` is still Android’s `io.github.errnoresponse.cirrus`; iOS bundle id comes from Xcode. Do not “fix” by renaming without an Android migration plan.
 - **Xcode Cloud** workflow id present (`xcodecloud/manifest.json`); `ci_post_clone.sh` builds web + `cap sync`. Prefer Cloud/GM Xcode over beta local for store builds.
-- **iPad** is targeted (`TARGETED_DEVICE_FAMILY = 1,2`) — need iPad screenshots or uncheck iPad in ASC/Xcode if phone-only.
+- **iPhone-only** (`TARGETED_DEVICE_FAMILY = 1`) — no iPad screenshots required for this binary.
 
 ## Already in good shape
 
