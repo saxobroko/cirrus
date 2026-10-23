@@ -22,8 +22,28 @@ final class NativeStreamPlayer: NSObject {
     private var mediaHeaders: [String: String] = [:]
     private var outputVolume: Float = 1
     private var pendingPlay = false
+    /// Resume after an audio session interruption if we were playing.
+    private var resumeAfterInterruption = false
+    private var interruptionObserver: NSObjectProtocol?
 
     weak var plugin: NativeStreamPlayerPlugin?
+
+    override init() {
+        super.init()
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] note in
+            self?.handleInterruption(note)
+        }
+    }
+
+    deinit {
+        if let interruptionObserver {
+            NotificationCenter.default.removeObserver(interruptionObserver)
+        }
+    }
 
     var isPlaying: Bool {
         (player?.rate ?? 0) > 0.01
@@ -153,8 +173,11 @@ final class NativeStreamPlayer: NSObject {
         }
         let asset = AVURLAsset(url: playURL, options: options.isEmpty ? nil : options)
         let item = AVPlayerItem(asset: asset)
-        // Ask for a few seconds buffered before the car graph underruns.
-        item.preferredForwardBufferDuration = 6
+        // Longer buffer on AirPlay/AVR — short buffers underrun on the receiver.
+        let airplay = AVAudioSession.sharedInstance().currentRoute.outputs.contains {
+            $0.portType == .airPlay
+        }
+        item.preferredForwardBufferDuration = airplay ? 15 : 6
         let player = AVPlayer(playerItem: item)
         player.automaticallyWaitsToMinimizeStalling = true
         // Phone / AirPlay; CarPlay uses its own audio graph regardless.
@@ -162,6 +185,7 @@ final class NativeStreamPlayer: NSObject {
         player.volume = outputVolume
         self.player = player
         pendingPlay = true
+        resumeAfterInterruption = false
 
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             guard let self else { return }
@@ -250,6 +274,7 @@ final class NativeStreamPlayer: NSObject {
 
     func pause() {
         pendingPlay = false
+        resumeAfterInterruption = false
         player?.pause()
         updateNowPlaying(isPlaying: false)
         emit(["state": "paused", "songId": songId ?? "", "position": currentTime, "duration": duration])
@@ -258,9 +283,46 @@ final class NativeStreamPlayer: NSObject {
     func resume() {
         configureSession()
         pendingPlay = false
+        resumeAfterInterruption = false
         player?.play()
         updateNowPlaying(isPlaying: true)
         emit(["state": "playing", "songId": songId ?? "", "position": currentTime, "duration": duration])
+    }
+
+    private func handleInterruption(_ notification: Notification) {
+        guard let info = notification.userInfo,
+              let typeVal = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: typeVal)
+        else { return }
+
+        switch type {
+        case .began:
+            if isPlaying {
+                resumeAfterInterruption = true
+                player?.pause()
+                updateNowPlaying(isPlaying: false)
+                // Do not emit `paused` — that would stick the JS store as user-paused.
+            }
+        case .ended:
+            let opts = (info[AVAudioSessionInterruptionOptionKey] as? UInt)
+                .map { AVAudioSession.InterruptionOptions(rawValue: $0) } ?? []
+            if resumeAfterInterruption, opts.contains(.shouldResume) {
+                resumeAfterInterruption = false
+                configureSession()
+                player?.play()
+                updateNowPlaying(isPlaying: true)
+                emit([
+                    "state": "playing",
+                    "songId": songId ?? "",
+                    "position": currentTime,
+                    "duration": duration,
+                ])
+            } else {
+                resumeAfterInterruption = false
+            }
+        @unknown default:
+            break
+        }
     }
 
     func seek(to seconds: Double) {
