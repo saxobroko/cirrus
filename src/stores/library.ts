@@ -617,20 +617,24 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     }
     const { dailyMixesSyncedAt, dailyMixesStatus, dailyMixes, dailyMixesLoading } = get()
     const emptyOk = dailyMixesStatus === 'ok' && dailyMixes.length === 0
+    // Old blurbs were only "~127 BPM · high-energy" — refetch once for artist/genre lines
+    const staleBlurbs =
+      dailyMixes.length > 0 && dailyMixes.every((m) => /^~\d+\s*BPM\b/.test(m.subtitle.trim()))
+    const force = opts?.force || staleBlurbs
     const cached =
       (dailyMixesStatus === 'ok' && dailyMixes.length > 0) || dailyMixesStatus === 'needsRatings'
-    if (!opts?.force && cached && (isFresh(dailyMixesSyncedAt, HOME_FRESH_MS) || isOffline())) {
+    if (!force && cached && (isFresh(dailyMixesSyncedAt, HOME_FRESH_MS) || isOffline())) {
       if (dailyMixesLoading) set({ dailyMixesLoading: false })
       return
     }
     if (inflight.has('dailyMixes')) {
-      if (!opts?.force) return
+      if (!force) return
       inflight.delete('dailyMixes')
     }
     inflight.add('dailyMixes')
     set({ dailyMixesLoading: true })
     try {
-      const r = await getDailyMixes({ count: 30, refresh: opts?.force })
+      const r = await getDailyMixes({ count: 30, refresh: force })
       set({
         dailyMixes: r.mixes,
         dailyMixesStatus: r.status,
