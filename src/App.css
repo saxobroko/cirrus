@@ -2719,12 +2719,28 @@ html.dynamic-theme .mobile-nav {
 .app-dynamic-cover {
   position: fixed;
   inset: 0;
+  /* Extend under the home indicator — inset:0 can leave a black strip on iOS
+     when the visual viewport and layout viewport disagree. */
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
+  min-height: 100%;
+  min-height: 100dvh;
   z-index: 0;
   pointer-events: none;
   overflow: hidden;
-  background-color: #6e655e;
+  background-color: var(--app-wash, #6e655e);
   transition: background-color var(--dur-theme) var(--ease-out);
-  contain: strict;
+}
+
+html.cover-bg,
+html.cover-bg body {
+  /* Match the wash so safe-area / overscroll edges aren't pure black */
+  background: var(--app-wash, var(--cover-bg, var(--bg)));
 }
 
 html.cover-bg .aurora {
@@ -2753,11 +2769,12 @@ html.cover-bg .app-shell {
 .app-dynamic-cover-veil {
   position: absolute;
   inset: 0;
+  /* Keep the bottom readable without crushing the wash to pure black */
   background: linear-gradient(
     180deg,
-    rgba(0, 0, 0, 0.12) 0%,
-    rgba(0, 0, 0, 0.22) 55%,
-    rgba(0, 0, 0, 0.38) 100%
+    rgba(0, 0, 0, 0.1) 0%,
+    rgba(0, 0, 0, 0.18) 50%,
+    rgba(0, 0, 0, 0.28) 100%
   );
 }
 
@@ -12060,24 +12077,6 @@ html.reduce-motion .intro-splash--exit {
 
   .player-artist {
     font-size: 0.74rem;
-  }
-
-  /* Mask the home-indicator gap under the floating pill so scrolled
-     content doesn't ghost through below the tab bar. */
-  .app-shell::after {
-    content: '';
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: calc(var(--nav-float) + 6px);
-    background: linear-gradient(
-      to bottom,
-      transparent,
-      #000 55%
-    );
-    z-index: 31;
-    pointer-events: none;
   }
 
   /* ── Floating glass tab bar ── */

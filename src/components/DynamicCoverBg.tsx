@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { CoverArt } from './CoverArt'
 import { usePlayerStore } from '../stores/player'
 import { usePrefsStore } from '../stores/prefs'
-import { useCoverBg } from '../lib/use-cover-wash'
+import { useCoverWash } from '../lib/use-cover-wash'
 
 /**
  * Full-viewport blurred cover backdrop — same language as Now Playing / remote.
@@ -16,7 +16,8 @@ export function DynamicCoverBg() {
   const dynamicTheme = usePrefsStore((s) => s.dynamicTheme)
   const song = usePlayerStore((s) => s.queue[s.queueIndex] ?? null)
   const coverId = song && (livelyUi || dynamicTheme) ? song.coverArt || song.albumId : null
-  const bg = useCoverBg(coverId)
+  // Mid matte wash (not near-black palette.bg) so safe-area edges stay tinted
+  const wash = useCoverWash(coverId)
 
   useEffect(() => {
     if (!coverId || !livelyUi) return
@@ -26,9 +27,9 @@ export function DynamicCoverBg() {
   }, [coverId, livelyUi])
 
   useEffect(() => {
-    if (!bg) return
-    document.documentElement.style.setProperty('--app-wash', bg)
-  }, [bg])
+    if (!wash) return
+    document.documentElement.style.setProperty('--app-wash', wash)
+  }, [wash])
 
   if (!song || !coverId) return null
 
