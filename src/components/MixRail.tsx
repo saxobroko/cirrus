@@ -666,14 +666,43 @@ export function DailyMixesRail({ size = 'comfortable' }: { size?: HomeSectionSiz
   )
 }
 
+/** Prefer unique album art, then fill/tile up to 16 for a 4×4 mosaic. */
+function dailyMixMosaicCovers(songs: DailyMixPayload['songs'], n = 16) {
+  const out: DailyMixPayload['songs'] = []
+  const seen = new Set<string>()
+  for (const s of songs) {
+    const key = s.coverArt || s.albumId || s.id
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(s)
+    if (out.length >= n) return out
+  }
+  for (const s of songs) {
+    if (out.some((x) => x.id === s.id)) continue
+    out.push(s)
+    if (out.length >= n) return out
+  }
+  // Tile what we have so the square stays full
+  if (out.length && out.length < n) {
+    const base = out.slice()
+    while (out.length < n) out.push(base[out.length % base.length]!)
+  }
+  return out
+}
+
 function DailyMixCard({ mix, onOpen }: { mix: DailyMixPayload; onOpen: () => void }) {
-  const covers = mix.songs.slice(0, 4)
+  const covers = dailyMixMosaicCovers(mix.songs, 16)
   return (
-    <button type="button" className="daily-mix-card" role="listitem" onClick={onOpen}>
-      <div className="daily-mix-mosaic" aria-hidden>
+    <button type="button" className="daily-mix-card rail-card" role="listitem" onClick={onOpen}>
+      <div className="daily-mix-mosaic rail-card-art" aria-hidden>
         {covers.length
-          ? covers.map((s) => (
-              <CoverArt key={s.id} id={s.coverArt || s.albumId || s.id} size={120} alt="" />
+          ? covers.map((s, i) => (
+              <CoverArt
+                key={`${s.id}-${i}`}
+                id={s.coverArt || s.albumId || s.id}
+                size={64}
+                alt=""
+              />
             ))
           : (
               <div className="daily-mix-mosaic-empty">
@@ -682,8 +711,8 @@ function DailyMixCard({ mix, onOpen }: { mix: DailyMixPayload; onOpen: () => voi
             )}
       </div>
       <div className="daily-mix-card-text">
-        <div className="daily-mix-card-title">{mix.title}</div>
-        <div className="daily-mix-card-sub">{mix.subtitle}</div>
+        <div className="daily-mix-card-title rail-card-name">{mix.title}</div>
+        <div className="daily-mix-card-sub rail-card-meta">{mix.subtitle}</div>
       </div>
     </button>
   )
