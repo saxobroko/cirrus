@@ -13148,7 +13148,7 @@ html.reduce-motion .intro-splash--exit {
   color: var(--accent);
 }
 
-/* Daily mix rail: one square, 4×4 of tiny covers (not a tall stack) */
+/* Daily mix: stamped cover = 4×4 mosaic + tinted veil + big number */
 .daily-mix-card {
   display: flex;
   flex-direction: column;
@@ -13162,16 +13162,34 @@ html.reduce-motion .intro-splash--exit {
   padding: 0;
 }
 
+.daily-mix-cover {
+  --dm-hue: 348;
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: inherit;
+  background: #121212;
+  isolation: isolate;
+}
+
+.rail-card-art > .daily-mix-cover {
+  border-radius: 12px;
+}
+
+.daily-mix-cover-wrap {
+  overflow: hidden;
+  border-radius: 16px;
+}
+
 .daily-mix-mosaic {
+  position: absolute;
+  inset: 0;
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   grid-template-rows: repeat(4, 1fr);
   gap: 1px;
-  aspect-ratio: 1;
-  width: 100%;
-  overflow: hidden;
-  border-radius: 12px;
-  background: rgba(0, 0, 0, 0.35);
+  background: rgba(0, 0, 0, 0.45);
 }
 
 .daily-mix-mosaic .cover-art {
@@ -13190,7 +13208,89 @@ html.reduce-motion .intro-splash--exit {
   grid-row: 1 / -1;
   display: grid;
   place-items: center;
-  color: var(--accent);
+  color: hsl(var(--dm-hue) 70% 70%);
+}
+
+.daily-mix-cover-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    linear-gradient(
+      155deg,
+      hsla(var(--dm-hue), 78%, 48%, 0.55) 0%,
+      hsla(var(--dm-hue), 70%, 28%, 0.35) 38%,
+      rgba(0, 0, 0, 0.55) 72%,
+      rgba(0, 0, 0, 0.78) 100%
+    );
+}
+
+.daily-mix-cover-stripe {
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+  left: -20%;
+  right: -20%;
+  top: 42%;
+  height: 18%;
+  transform: rotate(-18deg);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    hsla(var(--dm-hue), 90%, 62%, 0.92) 18%,
+    hsla(var(--dm-hue), 95%, 72%, 0.95) 50%,
+    hsla(var(--dm-hue), 90%, 58%, 0.9) 82%,
+    transparent 100%
+  );
+  box-shadow: 0 8px 28px hsla(var(--dm-hue), 80%, 40%, 0.45);
+  mix-blend-mode: screen;
+}
+
+.daily-mix-cover-badge {
+  position: absolute;
+  z-index: 3;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 0.55rem 0.65rem 0.5rem;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.05rem;
+  pointer-events: none;
+  background: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.55) 100%);
+}
+
+.daily-mix-cover-label {
+  font-size: 0.62rem;
+  font-weight: 750;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.92);
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.55);
+}
+
+.daily-mix-cover-num {
+  font-size: 2.35rem;
+  font-weight: 850;
+  line-height: 0.9;
+  letter-spacing: -0.04em;
+  color: #fff;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.55);
+}
+
+.daily-mix-cover--detail .daily-mix-cover-badge {
+  padding: 1rem 1.1rem 0.9rem;
+}
+
+.daily-mix-cover--detail .daily-mix-cover-label {
+  font-size: 0.78rem;
+  letter-spacing: 0.16em;
+}
+
+.daily-mix-cover--detail .daily-mix-cover-num {
+  font-size: 4.2rem;
 }
 
 .daily-mix-card-title {

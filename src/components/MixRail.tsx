@@ -690,25 +690,64 @@ function dailyMixMosaicCovers(songs: DailyMixPayload['songs'], n = 16) {
   return out
 }
 
-function DailyMixCard({ mix, onOpen }: { mix: DailyMixPayload; onOpen: () => void }) {
+const DAILY_MIX_HUES = [348, 198, 162, 38, 276, 18, 222, 96]
+
+function dailyMixNumber(mix: DailyMixPayload) {
+  const fromTitle = mix.title.match(/(\d+)\s*$/)
+  if (fromTitle) return Math.max(1, Number(fromTitle[1]))
+  const fromId = mix.id.match(/(\d+)/)
+  if (fromId) return Math.max(1, Number(fromId[1]))
+  return 1
+}
+
+function DailyMixCover({
+  mix,
+  size = 'rail',
+}: {
+  mix: DailyMixPayload
+  size?: 'rail' | 'detail'
+}) {
   const covers = dailyMixMosaicCovers(mix.songs, 16)
+  const num = dailyMixNumber(mix)
+  const hue = DAILY_MIX_HUES[(num - 1) % DAILY_MIX_HUES.length]!
+  const thumb = size === 'detail' ? 120 : 64
+  return (
+    <div
+      className={`daily-mix-cover daily-mix-cover--${size}`}
+      style={{ '--dm-hue': String(hue) } as CSSProperties}
+      aria-hidden
+    >
+      <div className="daily-mix-mosaic">
+        {covers.length ? (
+          covers.map((s, i) => (
+            <CoverArt
+              key={`${s.id}-${i}`}
+              id={s.coverArt || s.albumId || s.id}
+              size={thumb}
+              alt=""
+            />
+          ))
+        ) : (
+          <div className="daily-mix-mosaic-empty">
+            <IconStar size={size === 'detail' ? 48 : 28} />
+          </div>
+        )}
+      </div>
+      <div className="daily-mix-cover-veil" />
+      <div className="daily-mix-cover-stripe" />
+      <div className="daily-mix-cover-badge">
+        <span className="daily-mix-cover-label">Daily Mix</span>
+        <span className="daily-mix-cover-num">{num}</span>
+      </div>
+    </div>
+  )
+}
+
+function DailyMixCard({ mix, onOpen }: { mix: DailyMixPayload; onOpen: () => void }) {
   return (
     <button type="button" className="daily-mix-card rail-card" role="listitem" onClick={onOpen}>
-      <div className="daily-mix-mosaic rail-card-art" aria-hidden>
-        {covers.length
-          ? covers.map((s, i) => (
-              <CoverArt
-                key={`${s.id}-${i}`}
-                id={s.coverArt || s.albumId || s.id}
-                size={64}
-                alt=""
-              />
-            ))
-          : (
-              <div className="daily-mix-mosaic-empty">
-                <IconStar size={28} />
-              </div>
-            )}
+      <div className="rail-card-art">
+        <DailyMixCover mix={mix} size="rail" />
       </div>
       <div className="daily-mix-card-text">
         <div className="daily-mix-card-title rail-card-name">{mix.title}</div>
@@ -754,8 +793,8 @@ export function DailyMixPage() {
   }
 
   const songs = mix.songs
-  const covers = songs.slice(0, 4)
-  const wash = useCoverWash(covers[0] ? covers[0].coverArt || covers[0].albumId : null)
+  const lead = songs[0]
+  const wash = useCoverWash(lead ? lead.coverArt || lead.albumId : null)
   const totalDuration = songs.reduce((sum, s) => sum + (s.duration ?? 0), 0)
   const play = (list: Song[]) => {
     if (list.length) playQueue(list, 0, { source: 'manual', sourceLabel: mix.title })
@@ -767,17 +806,9 @@ export function DailyMixPage() {
       style={wash ? ({ '--detail-wash': wash } as CSSProperties) : undefined}
     >
       <div className="detail-hero">
-        {covers.length === 4 ? (
-          <div className="detail-cover for-you-mosaic" aria-hidden>
-            {covers.map((s) => (
-              <CoverArt key={s.id} id={s.coverArt || s.albumId || s.id} size={200} alt="" />
-            ))}
-          </div>
-        ) : (
-          <div className="detail-cover for-you-mosaic for-you-mosaic--empty" aria-hidden>
-            <IconStar size={56} />
-          </div>
-        )}
+        <div className="detail-cover daily-mix-cover-wrap">
+          <DailyMixCover mix={mix} size="detail" />
+        </div>
         <div className="detail-info">
           <div className="detail-type">Daily mix</div>
           <h1>{mix.title}</h1>
