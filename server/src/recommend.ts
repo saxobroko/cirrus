@@ -550,7 +550,12 @@ function median(xs: number[]) {
   return s[Math.floor(s.length / 2)] ?? 0
 }
 
-function soundReason(c: Cluster, energyZ: number, pulseZ: number): string {
+function soundReason(
+  c: Cluster,
+  energyZ: number,
+  pulseZ: number,
+  song?: CatalogSong,
+): string {
   const liked = c.five + c.four
   const who =
     c.five >= 2 && c.five >= c.four
@@ -560,11 +565,18 @@ function soundReason(c: Cluster, energyZ: number, pulseZ: number): string {
         : c.plays
           ? 'songs you play a lot'
           : "songs you've loved"
-  const traits = [`~${Math.round(median(c.bpms))} BPM`]
-  if (energyZ > 0.5) traits.push('high-energy')
-  else if (energyZ < -0.5) traits.push('mellow')
-  if (pulseZ > 0.5) traits.push('driving beat')
-  else if (pulseZ < -0.7) traits.push('loose rhythm')
+  // Prefer what’s on the track (genre/mood) over generic energy tags
+  const flavor =
+    (song && (songGenreLabels(song)[0] || song.moods?.[0]?.trim())) || undefined
+  const traits: string[] = []
+  if (flavor) traits.push(flavor)
+  else {
+    traits.push(`~${Math.round(median(c.bpms))} BPM`)
+    if (energyZ > 0.5) traits.push('high-energy')
+    else if (energyZ < -0.5) traits.push('mellow')
+    if (pulseZ > 0.5) traits.push('driving beat')
+    else if (pulseZ < -0.7) traits.push('loose rhythm')
+  }
   return `Sounds like ${who} · ${traits.join(', ')}`
 }
 
@@ -577,15 +589,86 @@ function daySeed(now: number) {
   return d.getUTCFullYear() * 10_000 + (d.getUTCMonth() + 1) * 100 + d.getUTCDate()
 }
 
-function clusterSubtitle(c: Cluster): string {
-  const traits = [`~${Math.round(median(c.bpms))} BPM`]
+function clusterVibe(c: Cluster): string[] {
+  const traits: string[] = []
   const ez = timbreZ(c, ENERGY_DIM)
   const pz = timbreZ(c, PULSE_DIM)
   if (ez > 0.5) traits.push('high-energy')
   else if (ez < -0.5) traits.push('mellow')
-  if (pz > 0.5) traits.push('driving beat')
-  else if (pz < -0.7) traits.push('loose rhythm')
+  if (pz > 0.5) traits.push('driving')
+  else if (pz < -0.7) traits.push('laid-back')
+  return traits
+}
+
+function clusterSubtitle(c: Cluster): string {
+  const traits = [`~${Math.round(median(c.bpms))} BPM`, ...clusterVibe(c)]
+  if (traits.length === 1 && traits[0]!.startsWith('~')) {
+    // Keep a readable fallback when the lane has no strong vibe tag
+    return traits[0]!
+  }
   return traits.join(' · ')
+}
+
+/** Rank string labels by how often they appear in the mix. */
+function topLabels(labels: Iterable<string>, n: number): string[] {
+  const counts = new Map<string, number>()
+  for (const raw of labels) {
+    const label = raw.trim()
+    if (!label || VARIOUS.has(normKey(label))) continue
+    counts.set(label, (counts.get(label) ?? 0) + 1)
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, n)
+    .map(([k]) => k)
+}
+
+function songArtistLabel(s: CatalogSong): string {
+  return (s.displayArtist || s.artist || s.artists?.[0]?.name || '').trim()
+}
+
+function songGenreLabels(s: CatalogSong): string[] {
+  if (s.genres?.length) return s.genres.map((g) => g.name).filter(Boolean)
+  return s.genre ? [s.genre] : []
+}
+
+/**
+ * Card blurb for a Daily Mix — who/what is in the lane, not just BPM/energy tags.
+ * e.g. "Post Malone, Sheppard + more · dance pop"
+ */
+function dailyMixSubtitle(c: Cluster, picks: Recommendation[]): string {
+  const artists = topLabels(
+    picks.map((p) => songArtistLabel(p.song)),
+    3,
+  )
+  const genres = topLabels(
+    picks.flatMap((p) => songGenreLabels(p.song)),
+    2,
+  )
+  const moods = topLabels(
+    picks.flatMap((p) => p.song.moods ?? []),
+    1,
+  )
+
+  const parts: string[] = []
+  if (artists.length >= 2) {
+    const more = artists.length > 2 || picks.length > artists.length
+    parts.push(`${artists[0]}, ${artists[1]}${more ? ' + more' : ''}`)
+  } else if (artists.length === 1) {
+    parts.push(artists[0]!)
+  }
+
+  const flavor = genres[0] || moods[0]
+  if (flavor) {
+    const already = parts.some((p) => p.toLowerCase().includes(flavor.toLowerCase()))
+    if (!already) parts.push(flavor)
+  } else {
+    // No tags on the library — fall back to one short vibe word
+    const vibe = clusterVibe(c)[0]
+    if (vibe) parts.push(vibe)
+  }
+
+  return parts.length ? parts.join(' · ') : clusterSubtitle(c)
 }
 
 function staleReason(last: number, now: number, rating: number): string {
@@ -807,7 +890,7 @@ export function recommend(
             reason: () =>
               targetCluster
                 ? `Your ${clusterSubtitle(c)} lane`
-                : soundReason(c, timbreZ(c, ENERGY_DIM), timbreZ(c, PULSE_DIM)),
+                : soundReason(c, timbreZ(c, ENERGY_DIM), timbreZ(c, PULSE_DIM), s),
           }
         }
       }
@@ -951,11 +1034,17 @@ export function dailyMixes(
   for (let i = 0; i < chosen.length; i++) {
     const picks = buckets[i]!.slice(0, count)
     if (picks.length < 8) continue
+    const subtitle = dailyMixSubtitle(chosen[i]!, picks)
+    const head = subtitle.split(' · ')[0] || subtitle
     mixes.push({
       id: `daily-${i + 1}`,
       title: `Daily Mix ${i + 1}`,
-      subtitle: clusterSubtitle(chosen[i]!),
-      picks,
+      subtitle,
+      picks: picks.map((p) => ({
+        ...p,
+        // Replace generic "Your high-energy lane" with who this mix is for
+        reason: p.reason.startsWith('Your ') ? `Fits ${head}` : p.reason,
+      })),
     })
   }
   return { profile: pool.profile, mixes, enoughSignal: true }
