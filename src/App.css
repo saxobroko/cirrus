@@ -11593,10 +11593,10 @@ html.reduce-motion .intro-splash--exit {
   html.cirrus-standalone .main-header {
     padding: max(0.65rem, var(--safe-top)) 1rem 0.6rem;
     min-height: 0;
-    background: rgba(0, 0, 0, 0.62);
-    backdrop-filter: blur(20px) saturate(1.6);
-    -webkit-backdrop-filter: blur(20px) saturate(1.6);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+    background: rgba(255, 255, 255, 0.06);
+    backdrop-filter: blur(28px) saturate(1.85);
+    -webkit-backdrop-filter: blur(28px) saturate(1.85);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   }
 
   .mobile-page-title h1 {
@@ -14217,8 +14217,15 @@ html.cover-bg .output-row {
   html.cover-bg .main-header,
   html.cover-bg.cirrus-native .main-header,
   html.cover-bg.cirrus-standalone .main-header {
-    background: color-mix(in srgb, var(--app-wash, #3a3734) 72%, transparent);
-    border-bottom-color: transparent;
+    /* Same frosted material as the floating player / tab bar */
+    background: color-mix(
+      in srgb,
+      var(--chrome-glass, rgba(36, 36, 38, 0.58)) 72%,
+      transparent
+    );
+    backdrop-filter: blur(28px) saturate(1.85);
+    -webkit-backdrop-filter: blur(28px) saturate(1.85);
+    border-bottom: 1px solid var(--hairline, rgba(255, 255, 255, 0.1));
   }
 
   html.cover-bg .player-bar,
