@@ -11581,6 +11581,8 @@ html.reduce-motion .intro-splash--exit {
     background: none;
     padding-top: 0;
     padding-bottom: 0;
+    /* Let header backdrop-filter sample the cover wash outside the shell */
+    isolation: auto;
   }
 
   .main-view {
@@ -11593,10 +11595,21 @@ html.reduce-motion .intro-splash--exit {
   html.cirrus-standalone .main-header {
     padding: max(0.65rem, var(--safe-top)) 1rem 0.6rem;
     min-height: 0;
-    background: rgba(255, 255, 255, 0.06);
-    backdrop-filter: blur(28px) saturate(1.85);
-    -webkit-backdrop-filter: blur(28px) saturate(1.85);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    /* Ultra-thin material — mostly blur, little fill */
+    background:
+      linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.14) 0%,
+        rgba(255, 255, 255, 0.04) 55%,
+        rgba(255, 255, 255, 0.02) 100%
+      ),
+      rgba(0, 0, 0, 0.14);
+    backdrop-filter: blur(60px) saturate(2.2);
+    -webkit-backdrop-filter: blur(60px) saturate(2.2);
+    border-bottom: none;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.14),
+      0 12px 24px -16px rgba(0, 0, 0, 0.45);
   }
 
   .mobile-page-title h1 {
@@ -14217,15 +14230,20 @@ html.cover-bg .output-row {
   html.cover-bg .main-header,
   html.cover-bg.cirrus-native .main-header,
   html.cover-bg.cirrus-standalone .main-header {
-    /* Same frosted material as the floating player / tab bar */
-    background: color-mix(
-      in srgb,
-      var(--chrome-glass, rgba(36, 36, 38, 0.58)) 72%,
-      transparent
-    );
-    backdrop-filter: blur(28px) saturate(1.85);
-    -webkit-backdrop-filter: blur(28px) saturate(1.85);
-    border-bottom: 1px solid var(--hairline, rgba(255, 255, 255, 0.1));
+    background:
+      linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.16) 0%,
+        rgba(255, 255, 255, 0.05) 50%,
+        rgba(255, 255, 255, 0.02) 100%
+      ),
+      rgba(0, 0, 0, 0.1);
+    backdrop-filter: blur(60px) saturate(2.2);
+    -webkit-backdrop-filter: blur(60px) saturate(2.2);
+    border-bottom: none;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.16),
+      0 12px 24px -16px rgba(0, 0, 0, 0.4);
   }
 
   html.cover-bg .player-bar,
