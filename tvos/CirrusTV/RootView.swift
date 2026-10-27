@@ -7,9 +7,6 @@ struct RootView: View {
         Group {
             if app.signedIn, let player = app.player {
                 RemoteView(player: player)
-                    .onExitCommand {
-                        // Long-press Menu — sign out is available via Settings later
-                    }
             } else {
                 LoginView(
                     apiBase: $app.apiBase,

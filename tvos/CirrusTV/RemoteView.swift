@@ -14,7 +14,6 @@ struct RemoteView: View {
             }
             .padding(48)
         }
-        .focusSection()
     }
 
     private var background: some View {
@@ -116,7 +115,6 @@ struct RemoteView: View {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 40))
             }
-            .buttonStyle(.card)
             Button { player.next() } label: {
                 Image(systemName: "forward.fill").font(.title)
             }
@@ -137,7 +135,10 @@ struct RemoteView: View {
         }
         .padding(28)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .background(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(Color.white.opacity(0.08))
+        )
     }
 
     private func formatTime(_ t: Double) -> String {

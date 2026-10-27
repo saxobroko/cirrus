@@ -8,6 +8,12 @@ struct LoginView: View {
     var busy: Bool
     var onSubmit: () -> Void
 
+    @FocusState private var focused: Field?
+
+    private enum Field: Hashable {
+        case server, user, pass
+    }
+
     var body: some View {
         VStack(spacing: 28) {
             Text("Cirrus")
@@ -17,17 +23,22 @@ struct LoginView: View {
                 .foregroundStyle(.secondary)
 
             TextField("https://cirrus.example.com", text: $apiBase)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
+                .focused($focused, equals: .server)
                 .frame(maxWidth: 720)
+                .submitLabel(.next)
+                .onSubmit { focused = .user }
 
             TextField("Username", text: $username)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
+                .focused($focused, equals: .user)
                 .frame(maxWidth: 720)
+                .submitLabel(.next)
+                .onSubmit { focused = .pass }
 
             SecureField("Password", text: $password)
+                .focused($focused, equals: .pass)
                 .frame(maxWidth: 720)
+                .submitLabel(.go)
+                .onSubmit { onSubmit() }
 
             if let error {
                 Text(error)
@@ -39,10 +50,10 @@ struct LoginView: View {
                 onSubmit()
             }
             .disabled(busy || apiBase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            .buttonStyle(.borderedProminent)
         }
         .padding(60)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(red: 0.02, green: 0.03, blue: 0.05).ignoresSafeArea())
+        .onAppear { focused = .server }
     }
 }

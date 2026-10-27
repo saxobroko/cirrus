@@ -10,7 +10,7 @@
 		1EE97723B120209413E0651D /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0BD7E1800CC263B2601759 /* RootView.swift */; };
 		2BBE6E217FE33B303EDA078B /* MediaPlayer.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 35F03B9F6E58E0A07F1A4FD4 /* MediaPlayer.framework */; };
 		2E71159BFCD698421AB2C116 /* RemoteView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 507C67E071E6DD99C00A7810 /* RemoteView.swift */; };
-		653C9D804F912367EDBD15EA /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = B213B7A33D77F5BCDB6D1203 /* AppDelegate.swift */; };
+		899B1E006D3ADC358A8438A0 /* CirrusTVApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBC173749C60AC5CB4E2E123 /* CirrusTVApp.swift */; };
 		8B90622226895529797B8671 /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F87B66BCD6CD11F5ED803378 /* AVFoundation.framework */; };
 		8D35D4FC74B278A62F52C2BD /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F44277416A7BC976EE63B93A /* Assets.xcassets */; };
 		A335220FEC6D520222930C5F /* PlayerModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FB16F87ACB320090E5CB828 /* PlayerModel.swift */; };
@@ -29,8 +29,8 @@
 		7FB16F87ACB320090E5CB828 /* PlayerModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerModel.swift; sourceTree = "<group>"; };
 		8B0BD7E1800CC263B2601759 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		A22E607CB37588EBE61AFEA2 /* TvStreamPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TvStreamPlayer.swift; sourceTree = "<group>"; };
-		B213B7A33D77F5BCDB6D1203 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		C60F6E9C3423B0C3D262973D /* CirrusAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CirrusAPI.swift; sourceTree = "<group>"; };
+		DBC173749C60AC5CB4E2E123 /* CirrusTVApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CirrusTVApp.swift; sourceTree = "<group>"; };
 		EA2D8F6988EED73F8FF91C1C /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		F44277416A7BC976EE63B93A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F87B66BCD6CD11F5ED803378 /* AVFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVFoundation.framework; path = System/Library/Frameworks/AVFoundation.framework; sourceTree = SDKROOT; };
@@ -52,10 +52,10 @@
 		3B8B884E47FEB701BE634B73 /* CirrusTV */ = {
 			isa = PBXGroup;
 			children = (
-				B213B7A33D77F5BCDB6D1203 /* AppDelegate.swift */,
 				2F2CE6A0A54DB21ED4DC5847 /* AppModel.swift */,
 				F44277416A7BC976EE63B93A /* Assets.xcassets */,
 				C60F6E9C3423B0C3D262973D /* CirrusAPI.swift */,
+				DBC173749C60AC5CB4E2E123 /* CirrusTVApp.swift */,
 				EA2D8F6988EED73F8FF91C1C /* Info.plist */,
 				7BB5FC1A429C59B5A6B620FD /* LoginView.swift */,
 				7FB16F87ACB320090E5CB828 /* PlayerModel.swift */,
@@ -164,9 +164,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				653C9D804F912367EDBD15EA /* AppDelegate.swift in Sources */,
 				C98A9164AAB9B1B3C39878FB /* AppModel.swift in Sources */,
 				C3F6AA858780C89675EF66D7 /* CirrusAPI.swift in Sources */,
+				899B1E006D3ADC358A8438A0 /* CirrusTVApp.swift in Sources */,
 				B822E4B51FDB6DC73FC69BD0 /* LoginView.swift in Sources */,
 				A335220FEC6D520222930C5F /* PlayerModel.swift in Sources */,
 				2E71159BFCD698421AB2C116 /* RemoteView.swift in Sources */,
