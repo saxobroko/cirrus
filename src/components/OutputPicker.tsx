@@ -60,16 +60,17 @@ export function OutputPicker({ onDone }: { onDone: () => void }) {
       .then((list) => {
         const self = getDeviceId()
         const online = list.filter((d) => d.deviceId !== self && d.platform !== 'renderer')
-        setCastables(online.filter((d) => d.platform === 'tvos'))
+        const isAppleTv = (d: PresenceDevice) =>
+          d.platform === 'tvos' || /apple\s*tv/i.test(d.name)
+        setCastables(online.filter(isAppleTv))
         setOthers(
-          online.filter(
-            (d) => d.platform !== 'tvos' && Boolean(d.state?.song),
-          ),
+          online.filter((d) => !isAppleTv(d) && Boolean(d.state?.song)),
         )
       })
-      .catch(() => {
+      .catch((err) => {
         setCastables([])
         setOthers([])
+        setError(err instanceof Error ? err.message : 'Could not list devices')
       })
     try {
       setRenderers(await listRenderers(refresh))
@@ -253,14 +254,20 @@ export function OutputPicker({ onDone }: { onDone: () => void }) {
           to a Cirrus server connection in Settings to use it.
         </p>
       )}
+      {!direct && castables.length === 0 && !searching && !error && (
+        <p className="output-note">
+          No Apple TV online. Open Cirrus on the TV, sign in with the same
+          account, and wait until it says “Online — visible in Play on”.
+        </p>
+      )}
       {!direct &&
         renderers?.length === 0 &&
         castables.length === 0 &&
         !searching &&
         !error && (
           <p className="output-note">
-            No receivers found. Open Cirrus on Apple TV, or list DLNA IPs in{' '}
-            <code>CIRRUS_RENDERERS</code> for network speakers.
+            No DLNA receivers either — list IPs in <code>CIRRUS_RENDERERS</code>{' '}
+            if you use network speakers.
           </p>
         )}
       {error && <p className="output-note output-note--error">{error}</p>}

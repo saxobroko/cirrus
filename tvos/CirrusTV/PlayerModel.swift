@@ -13,6 +13,7 @@ final class PlayerModel: ObservableObject {
     @Published var shuffle = false
     @Published var repeatMode: String = "all"
     @Published var statusText: String = "Waiting for a cast from your phone…"
+    @Published var presenceStatus: String = "Connecting…"
     @Published var coverURL: URL?
 
     private let api: CirrusAPI
@@ -46,9 +47,17 @@ final class PlayerModel: ObservableObject {
         publishTask?.cancel()
         pollTask = Task { await pollLoop() }
         publishTask = Task { await publishLoop() }
-        Task {
-            try? await api.registerPresence(deviceId: deviceId, name: deviceName)
+        Task { await ensureRegistered(force: true) }
+    }
+
+    private func ensureRegistered(force: Bool = false) async {
+        do {
+            try await api.registerPresence(deviceId: deviceId, name: deviceName)
+            presenceStatus = "Online — visible in Play on"
             await publishNow(force: true)
+        } catch {
+            presenceStatus = "Not visible: \(error.localizedDescription)"
+            statusText = presenceStatus
         }
     }
 
@@ -221,8 +230,14 @@ final class PlayerModel: ObservableObject {
     }
 
     private func publishLoop() async {
+        var ticks = 0
         while !Task.isCancelled {
+            // Re-register every ~30s so a server restart doesn't drop us
+            if ticks % 30 == 0 {
+                await ensureRegistered(force: ticks == 0)
+            }
             await publishNow(force: false)
+            ticks += 1
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
     }

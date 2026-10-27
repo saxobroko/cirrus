@@ -61,7 +61,7 @@ struct MusicServerConfig: Decodable {
     var url: String
     var lanUrl: String?
     var username: String
-    var password: String
+    var password: String?
     var legacyAuth: Bool?
     var kind: String?
 }
@@ -112,11 +112,20 @@ final class CirrusAPI {
             let platform: String
         }
         struct Res: Decodable { let device: [String: String]? }
-        let _: Res = try await send(
-            "POST",
-            "/api/presence/register",
-            body: Body(deviceId: deviceId, name: name, platform: "tvos")
-        )
+        // Prefer tvos; fall back to web if the server build predates that platform enum.
+        do {
+            let _: Res = try await send(
+                "POST",
+                "/api/presence/register",
+                body: Body(deviceId: deviceId, name: name, platform: "tvos")
+            )
+        } catch {
+            let _: Res = try await send(
+                "POST",
+                "/api/presence/register",
+                body: Body(deviceId: deviceId, name: name, platform: "web")
+            )
+        }
     }
 
     func publishState(_ state: PresenceStateBody, deviceId: String) async throws {
@@ -152,7 +161,8 @@ final class CirrusAPI {
     private func mediaURL(server: MusicServerConfig, action: String, params: [String: String]) -> URL? {
         let root = baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard var components = URLComponents(string: "\(root)/api/proxy/rest/\(action)") else { return nil }
-        ensureMediaAuth(password: server.password)
+        let password = server.password ?? ""
+        ensureMediaAuth(password: password)
         var items: [URLQueryItem] = [
             URLQueryItem(name: "c", value: "CirrusTV"),
             URLQueryItem(name: "v", value: "1.16.1"),
@@ -160,7 +170,7 @@ final class CirrusAPI {
             URLQueryItem(name: "u", value: server.username),
         ]
         if server.legacyAuth == true {
-            items.append(URLQueryItem(name: "p", value: server.password))
+            items.append(URLQueryItem(name: "p", value: password))
         } else if let t = mediaToken, let s = mediaSalt {
             items.append(URLQueryItem(name: "t", value: t))
             items.append(URLQueryItem(name: "s", value: s))
