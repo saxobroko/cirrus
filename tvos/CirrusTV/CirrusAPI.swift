@@ -16,6 +16,56 @@ struct PresenceSongDTO: Codable, Equatable, Identifiable {
     var duration: Double?
     var year: Int?
     var path: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, artist, album, albumId, coverArt, duration, year, path
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = (try? c.decode(String.self, forKey: .title)) ?? "Unknown"
+        artist = try? c.decode(String.self, forKey: .artist)
+        album = try? c.decode(String.self, forKey: .album)
+        albumId = try? c.decode(String.self, forKey: .albumId)
+        coverArt = try? c.decode(String.self, forKey: .coverArt)
+        path = try? c.decode(String.self, forKey: .path)
+        duration = Self.flexDouble(c, .duration)
+        if let y = Self.flexDouble(c, .year) {
+            year = Int(y)
+        } else {
+            year = try? c.decode(Int.self, forKey: .year)
+        }
+    }
+
+    init(
+        id: String,
+        title: String,
+        artist: String? = nil,
+        album: String? = nil,
+        albumId: String? = nil,
+        coverArt: String? = nil,
+        duration: Double? = nil,
+        year: Int? = nil,
+        path: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.albumId = albumId
+        self.coverArt = coverArt
+        self.duration = duration
+        self.year = year
+        self.path = path
+    }
+
+    private static func flexDouble(_ c: KeyedDecodingContainer<CodingKeys>, _ key: CodingKeys) -> Double? {
+        if let d = try? c.decode(Double.self, forKey: key) { return d }
+        if let i = try? c.decode(Int.self, forKey: key) { return Double(i) }
+        if let s = try? c.decode(String.self, forKey: key), let d = Double(s) { return d }
+        return nil
+    }
 }
 
 struct PresenceCastDTO: Decodable {
@@ -29,6 +79,26 @@ struct PresenceCastDTO: Decodable {
     enum CodingKeys: String, CodingKey {
         case songs, index, startTime, playing, shuffle
         case repeatMode = "repeat"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        songs = (try? c.decode([PresenceSongDTO].self, forKey: .songs)) ?? []
+        if let i = try? c.decode(Int.self, forKey: .index) {
+            index = i
+        } else if let d = try? c.decode(Double.self, forKey: .index) {
+            index = Int(d)
+        } else {
+            index = 0
+        }
+        startTime = {
+            if let d = try? c.decode(Double.self, forKey: .startTime) { return d }
+            if let i = try? c.decode(Int.self, forKey: .startTime) { return Double(i) }
+            return nil
+        }()
+        playing = try? c.decode(Bool.self, forKey: .playing)
+        repeatMode = try? c.decode(String.self, forKey: .repeatMode)
+        shuffle = try? c.decode(Bool.self, forKey: .shuffle)
     }
 }
 
@@ -47,6 +117,7 @@ enum AnyCodableValue: Decodable {
     init(from decoder: Decoder) throws {
         let c = try decoder.singleValueContainer()
         if let n = try? c.decode(Double.self) { self = .number(n); return }
+        if let i = try? c.decode(Int.self) { self = .number(Double(i)); return }
         if let b = try? c.decode(Bool.self) { self = .bool(b); return }
         self = .string((try? c.decode(String.self)) ?? "")
     }
@@ -64,6 +135,21 @@ struct MusicServerConfig: Decodable {
     var password: String?
     var legacyAuth: Bool?
     var kind: String?
+
+    enum CodingKeys: String, CodingKey {
+        case name, url, lanUrl, username, password, legacyAuth, kind
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try? c.decode(String.self, forKey: .name)
+        url = (try? c.decode(String.self, forKey: .url)) ?? ""
+        lanUrl = try? c.decode(String.self, forKey: .lanUrl)
+        username = (try? c.decode(String.self, forKey: .username)) ?? ""
+        password = try? c.decode(String.self, forKey: .password)
+        legacyAuth = try? c.decode(Bool.self, forKey: .legacyAuth)
+        kind = try? c.decode(String.self, forKey: .kind)
+    }
 }
 
 struct PresenceStateBody: Encodable {
@@ -81,7 +167,6 @@ struct PresenceStateBody: Encodable {
 final class CirrusAPI {
     var baseURL: URL
     var token: String?
-    /// Stable media auth salt for the session (AVPlayer-friendly URLs)
     private var mediaSalt: String?
     private var mediaToken: String?
     private var mediaPassword: String?
@@ -111,16 +196,16 @@ final class CirrusAPI {
             let name: String
             let platform: String
         }
-        struct Res: Decodable { let device: [String: String]? }
-        // Prefer tvos; fall back to web if the server build predates that platform enum.
+        // Prefer tvos; fall back to web if the server build predates that platform.
+        // Ignore response body — server device objects aren't flat string maps.
         do {
-            let _: Res = try await send(
+            try await sendVoid(
                 "POST",
                 "/api/presence/register",
                 body: Body(deviceId: deviceId, name: name, platform: "tvos")
             )
         } catch {
-            let _: Res = try await send(
+            try await sendVoid(
                 "POST",
                 "/api/presence/register",
                 body: Body(deviceId: deviceId, name: name, platform: "web")
@@ -129,9 +214,8 @@ final class CirrusAPI {
     }
 
     func publishState(_ state: PresenceStateBody, deviceId: String) async throws {
-        struct Res: Decodable { let ok: Bool? }
         let enc = deviceId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? deviceId
-        let _: Res = try await send("PUT", "/api/presence/\(enc)/state", body: state)
+        try await sendVoid("PUT", "/api/presence/\(enc)/state", body: state)
     }
 
     func pollCommands(deviceId: String, waitMs: Int = 25_000) async throws -> [PresenceCommandDTO] {
@@ -157,7 +241,6 @@ final class CirrusAPI {
         ])
     }
 
-    /// Always go through the Cirrus host proxy so CF Access / local library work.
     private func mediaURL(server: MusicServerConfig, action: String, params: [String: String]) -> URL? {
         let root = baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard var components = URLComponents(string: "\(root)/api/proxy/rest/\(action)") else { return nil }
@@ -204,7 +287,18 @@ final class CirrusAPI {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    private func send<T: Decodable, B: Encodable>(_ method: String, _ path: String, body: B?) async throws -> T {
+    private func sendVoid<B: Encodable>(_ method: String, _ path: String, body: B?) async throws {
+        let _: EmptyOK = try await send(method, path, body: body, allowEmpty: true)
+    }
+
+    private struct EmptyOK: Decodable {}
+
+    private func send<T: Decodable, B: Encodable>(
+        _ method: String,
+        _ path: String,
+        body: B?,
+        allowEmpty: Bool = false
+    ) async throws -> T {
         let base = baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let url = URL(string: base + path) else { throw URLError(.badURL) }
         var req = URLRequest(url: url)
@@ -226,9 +320,19 @@ final class CirrusAPI {
                 NSLocalizedDescriptionKey: String(msg.prefix(160)),
             ])
         }
-        if data.isEmpty {
+        if data.isEmpty || allowEmpty {
+            if T.self == EmptyOK.self {
+                return EmptyOK() as! T
+            }
             return try JSONDecoder().decode(T.self, from: Data("{}".utf8))
         }
-        return try JSONDecoder().decode(T.self, from: data)
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            let snippet = String(data: data, encoding: .utf8).map { String($0.prefix(200)) } ?? ""
+            throw NSError(domain: "CirrusAPI", code: -1, userInfo: [
+                NSLocalizedDescriptionKey: "Bad JSON (\(error.localizedDescription)) \(snippet)",
+            ])
+        }
     }
 }

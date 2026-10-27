@@ -138,7 +138,13 @@ final class PlayerModel: ObservableObject {
     private func handleCommand(_ cmd: PresenceCommandDTO) {
         switch cmd.type {
         case "cast":
-            if let cast = cmd.cast { applyCast(cast) }
+            if let cast = cmd.cast {
+                applyCast(cast)
+            } else if let raw = cmd.value?.string,
+                      let data = raw.data(using: .utf8),
+                      let cast = try? JSONDecoder().decode(PresenceCastDTO.self, from: data) {
+                applyCast(cast)
+            }
         case "play":
             resume()
         case "pause":

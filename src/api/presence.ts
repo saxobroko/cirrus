@@ -255,10 +255,23 @@ export async function castToPresenceDevice(
   deviceId: string,
   payload: PresenceCastPayload,
 ): Promise<void> {
-  await presenceApi(`/api/presence/${encodeURIComponent(deviceId)}/cast`, {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  })
+  try {
+    await presenceApi(`/api/presence/${encodeURIComponent(deviceId)}/cast`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+    return
+  } catch (primary) {
+    // Fallback for servers that only know command types (value = JSON cast payload)
+    try {
+      await presenceApi(`/api/presence/${encodeURIComponent(deviceId)}/command`, {
+        method: 'POST',
+        body: JSON.stringify({ type: 'cast', value: JSON.stringify(payload) }),
+      })
+    } catch {
+      throw primary
+    }
+  }
 }
 
 export async function unregisterPresence(deviceId: string): Promise<void> {

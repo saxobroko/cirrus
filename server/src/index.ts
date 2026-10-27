@@ -57,6 +57,7 @@ import {
   subscribeState,
   updateDeviceLyrics,
   updateDeviceState,
+  type PresenceCastPayload,
   type PresenceCommandType,
   type PresencePlatform,
   type PresenceSong,
@@ -813,6 +814,7 @@ async function main() {
           'shuffle',
           'repeat',
           'rate',
+          'cast',
         ]),
         value: z.union([z.number(), z.boolean(), z.string()]).optional(),
       })
@@ -822,6 +824,38 @@ async function main() {
     }
     if (!getDevice(user.id, deviceId)) {
       return reply.code(404).send({ error: 'Device offline' })
+    }
+    // `cast` via command uses value as JSON string of the cast payload
+    if (parsed.data.type === 'cast') {
+      let castPayload: PresenceCastPayload | undefined
+      if (typeof parsed.data.value === 'string') {
+        try {
+          const raw = JSON.parse(parsed.data.value) as {
+            songs?: PresenceSong[]
+            index?: number
+            startTime?: number
+            playing?: boolean
+            repeat?: 'off' | 'all' | 'one'
+            shuffle?: boolean
+          }
+          if (Array.isArray(raw.songs) && raw.songs.length) {
+            castPayload = {
+              songs: raw.songs,
+              index: Math.max(0, Number(raw.index) || 0),
+              startTime: Math.max(0, Number(raw.startTime) || 0),
+              playing: raw.playing !== false,
+              repeat: raw.repeat === 'off' || raw.repeat === 'one' ? raw.repeat : 'all',
+              shuffle: Boolean(raw.shuffle),
+            }
+          }
+        } catch {
+          return reply.code(400).send({ error: 'Invalid cast JSON' })
+        }
+      }
+      if (!castPayload) return reply.code(400).send({ error: 'Cast payload required' })
+      const cmd = enqueueCast(user.id, deviceId, castPayload)
+      if (!cmd) return reply.code(404).send({ error: 'Device offline' })
+      return { ok: true, command: cmd }
     }
     const cmd = enqueueCommand(
       user.id,
