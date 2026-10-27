@@ -12,25 +12,37 @@ struct RemoteView: View {
     }
 
     var body: some View {
-        ZStack {
-            background
-            HStack(alignment: .center, spacing: 48) {
-                playerColumn
-                    .frame(maxWidth: 520)
-                    .frame(maxWidth: .infinity)
-                lyricsColumn
-                    .frame(maxWidth: .infinity)
-                    .frame(maxHeight: .infinity)
+        GeometryReader { geo in
+            let padX: CGFloat = 56
+            let padY: CGFloat = 40
+            let gap: CGFloat = 48
+            let contentW = geo.size.width - padX * 2
+            let contentH = geo.size.height - padY * 2
+            // Player column ~42% like remote-desk; cover sized to vh like `min(100%, 44vh, 460px)`.
+            let playerW = min(520, contentW * 0.42)
+            let coverSize = min(playerW, contentH * 0.44, 460)
+
+            ZStack {
+                background
+                HStack(alignment: .center, spacing: gap) {
+                    playerColumn(coverSize: coverSize, width: playerW)
+                        .frame(width: playerW, height: contentH, alignment: .center)
+
+                    lyricsColumn
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .padding(.horizontal, padX)
+                .padding(.vertical, padY)
+                .frame(width: geo.size.width, height: geo.size.height)
             }
-            .padding(.horizontal, 64)
-            .padding(.vertical, 48)
         }
+        .ignoresSafeArea()
         .onAppear {
             if focused == nil { focused = .play }
         }
     }
 
-    // MARK: - Background (remote-desk-bg)
+    // MARK: - Background
 
     private var background: some View {
         ZStack {
@@ -60,19 +72,22 @@ struct RemoteView: View {
         .ignoresSafeArea()
     }
 
-    // MARK: - Player column
+    // MARK: - Player column (remote-desk-player)
 
-    private var playerColumn: some View {
-        VStack(spacing: 20) {
-            cover
+    private func playerColumn(coverSize: CGFloat, width: CGFloat) -> some View {
+        VStack(spacing: 18) {
+            cover(size: coverSize)
             meta
+                .frame(width: width, alignment: .leading)
             dock
-            Spacer(minLength: 0)
+                .frame(width: width)
         }
-        .frame(maxWidth: 460)
+        // Fixed intrinsic height — never compress the cover to fit lyrics.
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: width)
     }
 
-    private var cover: some View {
+    private func cover(size: CGFloat) -> some View {
         Group {
             if let url = player.coverURL {
                 AsyncImage(url: url) { phase in
@@ -87,55 +102,55 @@ struct RemoteView: View {
                 placeholderCover
             }
         }
-        .aspectRatio(1, contentMode: .fit)
-        .frame(maxWidth: 420)
+        .frame(width: size, height: size)
+        .clipped()
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .shadow(color: .black.opacity(0.55), radius: 40, y: 18)
+        .layoutPriority(10)
     }
 
     private var placeholderCover: some View {
-        RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .fill(Color.white.opacity(0.06))
-            .overlay {
-                Image(systemName: "music.note")
-                    .font(.system(size: 56))
-                    .foregroundStyle(.white.opacity(0.35))
-            }
+        ZStack {
+            Color.white.opacity(0.06)
+            Image(systemName: "music.note")
+                .font(.system(size: 56))
+                .foregroundStyle(.white.opacity(0.35))
+        }
     }
 
     private var meta: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             Text("Playing on \(player.deviceName)")
                 .font(.system(size: 13, weight: .semibold))
                 .tracking(1.4)
                 .textCase(.uppercase)
                 .foregroundStyle(.white.opacity(0.5))
             Text(player.currentSong?.title ?? "Nothing playing")
-                .font(.system(size: 32, weight: .bold))
+                .font(.system(size: 30, weight: .bold))
                 .foregroundStyle(.white)
                 .lineLimit(2)
+                .minimumScaleFactor(0.85)
             Text(player.currentSong?.artist ?? "Cast from your iPhone")
-                .font(.system(size: 20, weight: .medium))
+                .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(.white.opacity(0.8))
+                .lineLimit(1)
             if let album = player.currentSong?.album {
                 let year = player.currentSong?.year.map(String.init)
                 Text([album, year].compactMap { $0 }.joined(separator: " · "))
-                    .font(.system(size: 15))
+                    .font(.system(size: 14))
                     .foregroundStyle(.white.opacity(0.5))
+                    .lineLimit(1)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var dock: some View {
-        VStack(spacing: 22) {
+        VStack(spacing: 12) {
             progress
             transport
-                .frame(height: 76)
             volumeRow
-                .frame(height: 36)
         }
-        .frame(maxWidth: .infinity)
     }
 
     private var progress: some View {
@@ -167,21 +182,21 @@ struct RemoteView: View {
             chromeIcon("shuffle", field: .shuffle, on: player.shuffle) {
                 player.toggleShuffle()
             }
-            Spacer(minLength: 12)
-            chromeIcon("backward.fill", field: .prev, size: 28) {
+            Spacer(minLength: 8)
+            chromeIcon("backward.fill", field: .prev, size: 26) {
                 player.prev()
             }
             playButton
-                .padding(.horizontal, 22)
-            chromeIcon("forward.fill", field: .next, size: 28) {
+                .padding(.horizontal, 18)
+            chromeIcon("forward.fill", field: .next, size: 26) {
                 player.next()
             }
-            Spacer(minLength: 12)
+            Spacer(minLength: 8)
             chromeIcon(repeatSymbol, field: .repeatMode, on: player.repeatMode != "off") {
                 player.cycleRepeat()
             }
         }
-        .padding(.horizontal, 2)
+        .frame(height: 72)
     }
 
     private var playButton: some View {
@@ -195,9 +210,8 @@ struct RemoteView: View {
                     .foregroundStyle(.black)
                     .offset(x: player.isPlaying ? 0 : 1.5)
             }
-            .frame(width: 80, height: 80)
-            .scaleEffect(focused == .play ? 1.1 : 1)
-            .opacity(focused == .play ? 1 : 0.96)
+            .frame(width: 72, height: 72)
+            .scaleEffect(focused == .play ? 1.08 : 1)
         }
         .buttonStyle(RemotePlainButtonStyle())
         .focused($focused, equals: .play)
@@ -214,7 +228,7 @@ struct RemoteView: View {
                 Image(systemName: volumeIcon)
                     .font(.system(size: 15))
                     .foregroundStyle(.white.opacity(0.75))
-                    .frame(width: 36, height: 36)
+                    .frame(width: 32, height: 32)
                     .scaleEffect(focused == .mute ? 1.12 : 1)
             }
             .buttonStyle(RemotePlainButtonStyle())
@@ -238,7 +252,8 @@ struct RemoteView: View {
                     }
                 }
             }
-            .frame(height: 28)
+            .frame(height: 4)
+            .frame(maxHeight: 28)
             .focusable(true)
             .focused($focused, equals: .volume)
             .focusEffectDisabled()
@@ -249,16 +264,13 @@ struct RemoteView: View {
                 default: break
                 }
             }
-            .onPlayPauseCommand {
-                player.toggleMute()
-            }
 
             Image(systemName: "speaker.wave.3.fill")
                 .font(.system(size: 15))
                 .foregroundStyle(.white.opacity(0.55))
                 .frame(width: 28)
         }
-        .padding(.horizontal, 2)
+        .frame(height: 32)
     }
 
     private var volumeIcon: String {
@@ -279,9 +291,8 @@ struct RemoteView: View {
             Image(systemName: system)
                 .font(.system(size: size, weight: .semibold))
                 .foregroundStyle(.white.opacity(on || focused == field ? 1 : 0.82))
-                .frame(width: 48, height: 48)
+                .frame(width: 44, height: 44)
                 .scaleEffect(focused == field ? 1.12 : 1)
-                .opacity(on ? 1 : 0.9)
         }
         .buttonStyle(RemotePlainButtonStyle())
         .focused($focused, equals: field)
@@ -291,7 +302,7 @@ struct RemoteView: View {
     // MARK: - Lyrics column
 
     private var lyricsColumn: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             lyricsHeader
             lyricsBody
         }
@@ -383,14 +394,21 @@ struct RemoteView: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 18) {
+                        LazyVStack(alignment: .leading, spacing: 16) {
+                            // Top pad so first lines can scroll to center when active
+                            Color.clear.frame(height: 80)
                             ForEach(Array(player.lyricLines.enumerated()), id: \.offset) { index, line in
                                 lyricRow(line, active: index == player.activeLyricIndex)
                                     .id(index)
                             }
+                            Color.clear.frame(height: 120)
                         }
-                        .padding(.vertical, 10)
                         .padding(.trailing, 8)
+                    }
+                    .onAppear {
+                        if player.followLyrics {
+                            proxy.scrollTo(player.activeLyricIndex, anchor: UnitPoint(x: 0.5, y: 0.4))
+                        }
                     }
                     .onChange(of: player.activeLyricIndex) { _, idx in
                         guard player.followLyrics else { return }
@@ -411,19 +429,19 @@ struct RemoteView: View {
 
     private func lyricRow(_ line: LyricLineDTO, active: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(line.text)
-                .font(.system(size: active ? 34 : 24, weight: active ? .bold : .regular))
-                .foregroundStyle(.white.opacity(active ? 1 : 0.3))
+            Text(line.text.isEmpty ? " " : line.text)
+                .font(.system(size: active ? 36 : 24, weight: active ? .bold : .regular))
+                .foregroundStyle(.white.opacity(active ? 1 : 0.28))
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
             if let tr = line.translation, !tr.isEmpty {
                 Text(tr)
                     .font(.system(size: active ? 22 : 18))
-                    .foregroundStyle(.white.opacity(active ? 0.65 : 0.2))
+                    .foregroundStyle(.white.opacity(active ? 0.65 : 0.18))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .animation(.easeInOut(duration: 0.22), value: active)
+        .animation(.easeInOut(duration: 0.2), value: active)
     }
 
     private func formatTime(_ t: Double) -> String {
@@ -438,7 +456,6 @@ struct RemoteView: View {
     }
 }
 
-/// Strip tvOS default platters so chrome matches the web remote.
 private struct RemotePlainButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label

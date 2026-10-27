@@ -296,14 +296,24 @@ final class PlayerModel: ObservableObject {
     }
 
     private func updateActiveLyric(at time: Double) {
-        guard lyricsSynced, !lyricLines.isEmpty else {
+        guard !lyricLines.isEmpty else {
             activeLyricIndex = 0
             return
         }
+        let timed = lyricLines.enumerated().compactMap { i, line -> (Int, Double)? in
+            guard let start = line.start, start.isFinite else { return nil }
+            return (i, start)
+        }
+        guard !timed.isEmpty else {
+            // Plain lyrics — keep first line lit so the pane never looks “dead”
+            if !lyricsSynced { lyricsSynced = false }
+            activeLyricIndex = 0
+            return
+        }
+        if !lyricsSynced { lyricsSynced = true }
         let t = time + lyricOffset
-        var idx = 0
-        for (i, line) in lyricLines.enumerated() {
-            guard let start = line.start else { continue }
+        var idx = timed[0].0
+        for (i, start) in timed {
             if start <= t + 0.08 {
                 idx = i
             } else {
@@ -315,13 +325,25 @@ final class PlayerModel: ObservableObject {
         }
     }
 
+    private static func doubleValue(_ any: Any?) -> Double? {
+        if let d = any as? Double { return d }
+        if let f = any as? Float { return Double(f) }
+        if let n = any as? NSNumber { return n.doubleValue }
+        if let i = any as? Int { return Double(i) }
+        return nil
+    }
+
     private func handlePlayerStatus(_ data: [String: Any]) {
-        if let pos = data["position"] as? Double {
+        if let pos = Self.doubleValue(data["position"]) {
             currentTime = pos
             updateActiveLyric(at: pos)
         }
-        if let dur = data["duration"] as? Double, dur > 0 { duration = dur }
-        if let playing = data["playing"] as? Bool { isPlaying = playing }
+        if let dur = Self.doubleValue(data["duration"]), dur > 0 { duration = dur }
+        if let playing = data["playing"] as? Bool {
+            isPlaying = playing
+        } else if let n = data["playing"] as? NSNumber {
+            isPlaying = n.boolValue
+        }
         let state = data["state"] as? String
         if state == "ended" {
             if repeatMode == "one" {
