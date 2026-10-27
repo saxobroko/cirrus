@@ -25,6 +25,9 @@ final class NativeStreamPlayer: NSObject {
     /// Resume after an audio session interruption if we were playing.
     private var resumeAfterInterruption = false
     private var interruptionObserver: NSObjectProtocol?
+    /// CarPlay often fires a system `play` on scene connect — ignore briefly
+    /// unless we intentionally adopted an already-playing snapshot.
+    private var remotePlaySuppressedUntil: Date?
 
     weak var plugin: NativeStreamPlayerPlugin?
 
@@ -69,7 +72,8 @@ final class NativeStreamPlayer: NSObject {
         artist: String?,
         album: String?,
         artworkUrl: String?,
-        position: Double?
+        position: Double?,
+        autoplay: Bool = true
     ) {
         configureSession()
         bindRemoteCommands()
@@ -91,13 +95,17 @@ final class NativeStreamPlayer: NSObject {
            player?.currentItem?.status != .failed {
             CarPlayDiagnostics.log(
                 "player",
-                "reuse songId=\(songId) t=\(Int(currentTime)) ignoreURL=\(currentURL != playURL)"
+                "reuse songId=\(songId) t=\(Int(currentTime)) autoplay=\(autoplay) ignoreURL=\(currentURL != playURL)"
             )
             // Phone foreground often passes position 0 — never yank mid-track.
             if let position, position > 2, abs(position - currentTime) > 3 {
                 seek(to: position)
             }
-            if !isPlaying { resume() }
+            if autoplay {
+                if !isPlaying { resume() }
+            } else if isPlaying {
+                pause()
+            }
             publishNowPlaying(artworkUrl: artworkUrl)
             NotificationCenter.default.post(name: .cirrusNativeAudioTakeover, object: nil)
             return
@@ -109,8 +117,23 @@ final class NativeStreamPlayer: NSObject {
             songId: songId,
             artworkUrl: artworkUrl,
             position: position,
-            reason: "play"
+            reason: autoplay ? "play" : "preload",
+            autoplay: autoplay
         )
+    }
+
+    /// Ignore CarPlay/lock-screen play commands until `deadline` (scene connect).
+    func suppressRemotePlay(until deadline: Date) {
+        remotePlaySuppressedUntil = deadline
+    }
+
+    private var remotePlaySuppressed: Bool {
+        guard let until = remotePlaySuppressedUntil else { return false }
+        if Date() >= until {
+            remotePlaySuppressedUntil = nil
+            return false
+        }
+        return true
     }
 
     /// Force a new AVPlayerItem at the current (or given) position — used for
@@ -146,13 +169,18 @@ final class NativeStreamPlayer: NSObject {
         player?.volume = outputVolume
     }
 
+    func setAllowsExternalPlayback(_ allowed: Bool) {
+        player?.allowsExternalPlayback = allowed
+    }
+
     private func load(
         playURL: URL,
         headers: [String: String],
         songId: String?,
         artworkUrl: String?,
         position: Double?,
-        reason: String
+        reason: String,
+        autoplay: Bool = true
     ) {
         tearDownPlayer(keepCommands: true)
 
@@ -180,11 +208,12 @@ final class NativeStreamPlayer: NSObject {
         item.preferredForwardBufferDuration = airplay ? 15 : 6
         let player = AVPlayer(playerItem: item)
         player.automaticallyWaitsToMinimizeStalling = true
-        // Phone / AirPlay; CarPlay uses its own audio graph regardless.
-        player.allowsExternalPlayback = true
+        // AirPlay/AVR mirroring fights CarPlay — keep external playback off
+        // while the CarPlay scene owns the UI.
+        player.allowsExternalPlayback = !CarPlayBridge.shared.sceneConnected
         player.volume = outputVolume
         self.player = player
-        pendingPlay = true
+        pendingPlay = autoplay
         resumeAfterInterruption = false
 
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
@@ -196,8 +225,14 @@ final class NativeStreamPlayer: NSObject {
                 } ?? "?"
                 CarPlayDiagnostics.log("player", "error \(msg) @ \(where_)")
                 self.emit(["state": "error", "message": msg, "songId": songId ?? ""])
-            } else if item.status == .readyToPlay, self.pendingPlay {
-                self.startPlayback(position: position)
+            } else if item.status == .readyToPlay {
+                if self.pendingPlay {
+                    self.startPlayback(position: position)
+                } else if let position, position > 0.5 {
+                    // Preload only — do not emit `paused` (that marks user-paused in JS).
+                    self.seek(to: position)
+                    self.updateNowPlaying(isPlaying: false)
+                }
             }
         }
 
@@ -464,7 +499,10 @@ final class NativeStreamPlayer: NSObject {
         center.changePlaybackPositionCommand.isEnabled = true
 
         center.playCommand.addTarget { [weak self] _ in
-            self?.resume()
+            guard let self else { return .commandFailed }
+            // CarPlay scene connect often synthesizes play — don't surprise-start.
+            if self.remotePlaySuppressed { return .success }
+            self.resume()
             return .success
         }
         center.pauseCommand.addTarget { [weak self] _ in
@@ -473,7 +511,13 @@ final class NativeStreamPlayer: NSObject {
         }
         center.togglePlayPauseCommand.addTarget { [weak self] _ in
             guard let self else { return .commandFailed }
-            if self.isPlaying { self.pause() } else { self.resume() }
+            if self.isPlaying {
+                self.pause()
+            } else if self.remotePlaySuppressed {
+                return .success
+            } else {
+                self.resume()
+            }
             return .success
         }
         center.nextTrackCommand.addTarget { [weak self] _ in
@@ -555,6 +599,7 @@ public class NativeStreamPlayerPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         let headers = call.getObject("headers") as? [String: String] ?? [:]
+        let autoplay = call.getBool("autoplay") ?? true
         DispatchQueue.main.async {
             NativeStreamPlayer.shared.play(
                 url: url,
@@ -564,7 +609,8 @@ public class NativeStreamPlayerPlugin: CAPPlugin, CAPBridgedPlugin {
                 artist: call.getString("artist"),
                 album: call.getString("album"),
                 artworkUrl: call.getString("artworkUrl"),
-                position: call.getDouble("position")
+                position: call.getDouble("position"),
+                autoplay: autoplay
             )
             call.resolve()
         }

@@ -93,6 +93,14 @@ enum NativeSubsonicClient {
             CarPlayDiagnostics.log("adopt", "skip — snapshot \(Int(age))s old")
             return
         }
+        // Connecting CarPlay must not start music from a paused/idle phone.
+        guard snap.isPlaying else {
+            CarPlayDiagnostics.log(
+                "adopt",
+                "skip start — \(snap.title) paused at \(Int(snap.position(at: Date())))"
+            )
+            return
+        }
         let urlStr = streamUrl(session, id: snap.songId)
         guard let url = URL(string: urlStr), !urlStr.isEmpty else {
             CarPlayDiagnostics.log("adopt", "bad stream URL for \(snap.songId)")
@@ -101,7 +109,7 @@ enum NativeSubsonicClient {
         let position = snap.position(at: Date())
         CarPlayDiagnostics.log(
             "adopt",
-            "AVPlayer ← phone NP \(snap.title) id=\(snap.songId) pos=\(Int(position)) playing=\(snap.isPlaying)"
+            "AVPlayer ← phone NP \(snap.title) id=\(snap.songId) pos=\(Int(position)) playing=true"
         )
         DispatchQueue.main.async {
             NativeStreamPlayer.shared.play(
@@ -112,11 +120,9 @@ enum NativeSubsonicClient {
                 artist: snap.artist,
                 album: snap.album,
                 artworkUrl: coverUrl(session, id: snap.songId),
-                position: position
+                position: position,
+                autoplay: true
             )
-            if !snap.isPlaying {
-                NativeStreamPlayer.shared.pause()
-            }
             NativeCarPlayQueue.shared.set(
                 songs: [
                     Song(

@@ -82,6 +82,7 @@ import {
   isCasting,
   rendererSeek,
   rendererTime,
+  returnToPhone,
   useOutputStore,
 } from '../lib/renderer-output'
 import { initCastKeepalive, watchAudioRoute } from '../lib/cast-keepalive'
@@ -1542,8 +1543,11 @@ export function PlayerBar() {
       const headers = nativeMediaHeaders(cfg)
       const artId = songRef.current?.coverArt || songRef.current?.albumId
       const resumePos = offset || startAt || 0
+      const wantPlay = usePlayerStore.getState().isPlaying
       void nativeStatus().then((st) => {
-        // Remount while AVPlayer already plays this track — adopt, don't restart.
+        // Remount while AVPlayer already owns this track — adopt, don't restart.
+        // Only mirror playing→store when native is actually playing (never
+        // force-start from a paused restore).
         if (st.songId === songId && (st.playing || st.position > 1)) {
           nativeHydratedRef.current = true
           if (st.playing) usePlayerStore.getState().setPlaying(true)
@@ -1568,6 +1572,8 @@ export function PlayerBar() {
           }
           return
         }
+        // Launch / track change: preload at position, only autoplay if the
+        // store already wants playback (user tapped play, not session restore).
         void nativePlay({
           url: src,
           headers: {
@@ -1581,6 +1587,7 @@ export function PlayerBar() {
           album: songRef.current?.album,
           artworkUrl: artId ? coverArtUrl(cfg, artId, 300) ?? undefined : undefined,
           position: resumePos,
+          autoplay: wantPlay,
         }).then(() => {
           nativeHydratedRef.current = true
         })
@@ -1796,7 +1803,36 @@ export function PlayerBar() {
       }
       if (isPlaying) {
         userPausedNativeRef.current = false
-        void nativeResume()
+        // Resume if native already has this track; otherwise start (preload may
+        // have loaded it paused on launch).
+        void nativeStatus().then((st) => {
+          if (!usePlayerStore.getState().isPlaying) return
+          if (st.songId === songId) {
+            void nativeResume()
+            return
+          }
+          const cfg = useConfigStore.getState().server
+          const song = usePlayerStore.getState().queue[usePlayerStore.getState().queueIndex]
+          const url = streamUrlRef.current
+          if (!cfg || !song || !url) return
+          const headers = nativeMediaHeaders(cfg)
+          const artId = song.coverArt || song.albumId
+          void nativePlay({
+            url,
+            headers: {
+              ...getHostAccessHeaders(),
+              ...headers,
+              ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
+            },
+            songId: song.id,
+            title: song.title,
+            artist: song.artist,
+            album: song.album,
+            artworkUrl: artId ? coverArtUrl(cfg, artId, 300) ?? undefined : undefined,
+            position: getClockTime() || savedPosRef.current || 0,
+            autoplay: true,
+          })
+        })
       } else {
         userPausedNativeRef.current = true
         void nativePause()
@@ -1839,15 +1875,17 @@ export function PlayerBar() {
       }
     }
 
-    const adoptOrPushNative = () => {
-      if (casting || !shouldUseNativeAudioEngine()) return
+    const adoptOrPushNative = (opts?: { onlyIfPlaying?: boolean }) => {
+      if (!shouldUseNativeAudioEngine()) return
       muteHtml5()
       const cfg = useConfigStore.getState().server
       const song = usePlayerStore.getState().queue[usePlayerStore.getState().queueIndex]
       const url = streamUrlRef.current
+      const wantPlay = usePlayerStore.getState().isPlaying
       void nativeStatus().then((st) => {
         if (st.songId) {
           nativeHydratedRef.current = true
+          // Mirror live native → store, but never invent a play from a pause.
           if (st.playing) usePlayerStore.getState().setPlaying(true)
           nativePosRef.current = {
             t: st.position || 0,
@@ -1867,7 +1905,9 @@ export function PlayerBar() {
           return
         }
         nativeHydratedRef.current = true
-        if (!cfg || !song || !url || !usePlayerStore.getState().isPlaying) return
+        if (!cfg || !song || !url) return
+        if (opts?.onlyIfPlaying && !wantPlay) return
+        if (!wantPlay) return
         const position = getClockTime() || savedPosRef.current || 0
         const headers = nativeMediaHeaders(cfg)
         const artId = song.coverArt || song.albumId
@@ -1884,8 +1924,19 @@ export function PlayerBar() {
           album: song.album,
           artworkUrl: artId ? coverArtUrl(cfg, artId, 300) ?? undefined : undefined,
           position,
+          autoplay: true,
         })
       })
+    }
+
+    /** Leave the bedroom AVR / DLNA receiver when entering the car. */
+    const stopCastForCar = async () => {
+      if (!isCasting()) return
+      const wasPlaying = usePlayerStore.getState().isPlaying
+      await returnToPhone({ keepPlaying: false })
+      // returnToPhone leaves phone paused; restore intent only if we should
+      // continue in the car (user was actively playing through the cast).
+      if (wasPlaying) usePlayerStore.getState().setPlaying(true)
     }
 
     if (casting) {
@@ -1893,15 +1944,25 @@ export function PlayerBar() {
       nativePosRef.current = null
       nativeHydratedRef.current = false
     } else {
-      adoptOrPushNative()
+      // Mount: sync with live native if any, but don't start from a paused session.
+      adoptOrPushNative({ onlyIfPlaying: true })
     }
 
-    // Route changes no longer switch engines. CarPlay cold-start may already
-    // own AVPlayer — re-adopt when the car scene appears.
+    let carRouteActive = false
+    // Route changes no longer switch engines. CarPlay connect must stop cast
+    // and must not surprise-start a paused session.
     const unwatchRoute = watchAudioRoute(({ airplay, carAudio, carPlayScene }) => {
       airplayRef.current = Boolean(airplay)
-      if (casting || !shouldUseNativeAudioEngine()) return
-      if (carAudio || carPlayScene) adoptOrPushNative()
+      const car = Boolean(carAudio || carPlayScene)
+      const enteredCar = car && !carRouteActive
+      carRouteActive = car
+      if (!enteredCar) return
+      void (async () => {
+        await stopCastForCar()
+        if (!shouldUseNativeAudioEngine()) return
+        // Transfer only if something is supposed to be playing after cast stop.
+        adoptOrPushNative({ onlyIfPlaying: true })
+      })()
     })
 
     const unwatchNative = watchNativePlayer((e) => {
@@ -2006,6 +2067,7 @@ export function PlayerBar() {
         }
         return
       }
+      const wantPlay = usePlayerStore.getState().isPlaying
       void nativePlay({
         url,
         headers: {
@@ -2018,7 +2080,8 @@ export function PlayerBar() {
         artist: song.artist,
         album: song.album,
         artworkUrl: artId ? coverArtUrl(cfg, artId, 300) ?? undefined : undefined,
-        position: audio ? mediaTime(audio) : 0,
+        position: audio ? mediaTime(audio) : getClockTime() || 0,
+        autoplay: wantPlay,
       }).then(() => {
         nativeHydratedRef.current = true
       })

@@ -34,9 +34,13 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
         CarPlayBridge.shared.setSceneConnected(true)
         CarPlayDiagnostics.log("scene", "connected")
         CarPlayDiagnostics.noteAudio()
-        // If the phone was already playing via HTML5/WebKit, move that track
-        // onto AVPlayer immediately — CarPlay Now Playing otherwise resumes
-        // the WebKit session (bad audio, and no native play log).
+        // CarPlay synthesizes a remote `play` on connect — suppress so a paused
+        // phone doesn't suddenly start in the car. Explicit CarPlay taps still
+        // go through NativeSubsonicClient.play (not MPRemoteCommandCenter).
+        NativeStreamPlayer.shared.suppressRemotePlay(until: Date().addingTimeInterval(2.5))
+        // Don't keep AirPlay/AVR as an external route while the car UI is up.
+        NativeStreamPlayer.shared.setAllowsExternalPlayback(false)
+        // Only transfer if the phone was already playing — never surprise-start.
         NativeSubsonicClient.adoptPhoneNowPlaying()
         // Best-effort phone scene for session sync later — not required to browse.
         CirrusWebHost.shared.ensureRunning()
@@ -69,6 +73,7 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
         CPNowPlayingTemplate.shared.remove(self)
         CarPlayBridge.shared.onInvalidate = nil
         CarPlayBridge.shared.setSceneConnected(false)
+        NativeStreamPlayer.shared.setAllowsExternalPlayback(true)
         CarPlayDiagnostics.log("scene", "disconnected")
         tabTemplates.removeAll()
         self.interfaceController = nil

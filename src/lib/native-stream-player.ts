@@ -25,6 +25,8 @@ type PlayOpts = {
   album?: string
   artworkUrl?: string
   position?: number
+  /** When false, preload/seek only — used on launch so restore doesn't autoplay. */
+  autoplay?: boolean
 }
 
 type ReplaceOpts = {
