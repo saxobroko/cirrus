@@ -19,11 +19,13 @@ final class PlayerModel: ObservableObject {
     @Published var lyricsSynced = false
     @Published var lyricsStatus: String = ""
     @Published var activeLyricIndex: Int = 0
+    @Published var lyricOffset: Double = 0
+    @Published var followLyrics = true
 
     private let api: CirrusAPI
     private var server: MusicServerConfig?
     private let deviceId: String
-    private let deviceName: String
+    let deviceName: String
     private var pollTask: Task<Void, Never>?
     private var publishTask: Task<Void, Never>?
     private var lyricsTask: Task<Void, Never>?
@@ -122,7 +124,45 @@ final class PlayerModel: ObservableObject {
     func seek(_ t: Double) {
         currentTime = max(0, t)
         player.seek(to: currentTime)
+        updateActiveLyric(at: currentTime)
         Task { await publishNow(force: true) }
+    }
+
+    func toggleShuffle() {
+        shuffle.toggle()
+        Task { await publishNow(force: true) }
+    }
+
+    func cycleRepeat() {
+        switch repeatMode {
+        case "off": repeatMode = "all"
+        case "all": repeatMode = "one"
+        default: repeatMode = "off"
+        }
+        Task { await publishNow(force: true) }
+    }
+
+    func setVolume(_ v: Double) {
+        volume = min(1, max(0, v))
+        if volume > 0 { muted = false }
+        player.setVolume(Float(muted ? 0 : volume))
+        Task { await publishNow(force: true) }
+    }
+
+    func toggleMute() {
+        muted.toggle()
+        player.setVolume(Float(muted ? 0 : volume))
+        Task { await publishNow(force: true) }
+    }
+
+    func nudgeLyricOffset(_ delta: Double) {
+        lyricOffset = (lyricOffset + delta * 10).rounded() / 10
+        updateActiveLyric(at: currentTime)
+    }
+
+    func resetLyricOffset() {
+        lyricOffset = 0
+        updateActiveLyric(at: currentTime)
     }
 
     // MARK: - Cast / commands
@@ -219,6 +259,8 @@ final class PlayerModel: ObservableObject {
         lyricsSynced = false
         activeLyricIndex = 0
         lyricsStatus = ""
+        lyricOffset = 0
+        followLyrics = true
     }
 
     private func loadLyrics(for song: PresenceSongDTO, server: MusicServerConfig) {
@@ -228,6 +270,8 @@ final class PlayerModel: ObservableObject {
         lyricLines = []
         lyricsSynced = false
         activeLyricIndex = 0
+        lyricOffset = 0
+        followLyrics = true
         lyricsStatus = "Looking up lyrics…"
         let songId = song.id
         lyricsTask = Task {
@@ -256,10 +300,11 @@ final class PlayerModel: ObservableObject {
             activeLyricIndex = 0
             return
         }
+        let t = time + lyricOffset
         var idx = 0
         for (i, line) in lyricLines.enumerated() {
             guard let start = line.start else { continue }
-            if start <= time + 0.08 {
+            if start <= t + 0.08 {
                 idx = i
             } else {
                 break
