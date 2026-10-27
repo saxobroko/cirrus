@@ -347,7 +347,7 @@ final class CirrusAPI {
             "id": songId,
             "enhanced": "true",
         ]) else { return nil }
-        guard let data = try? await URLSession.shared.data(from: url).0,
+        guard let data = try? await mediaData(url: url),
               let env = try? JSONDecoder().decode(Envelope.self, from: data),
               let entries = env.subsonicResponse?.lyricsList?.structuredLyrics,
               !entries.isEmpty
@@ -400,7 +400,7 @@ final class CirrusAPI {
             "artist": artist,
             "title": title,
         ]) else { return nil }
-        guard let data = try? await URLSession.shared.data(from: url).0,
+        guard let data = try? await mediaData(url: url),
               let env = try? JSONDecoder().decode(Envelope.self, from: data),
               let text = env.subsonicResponse?.lyrics?.value?.trimmingCharacters(in: .whitespacesAndNewlines),
               !text.isEmpty
@@ -427,21 +427,17 @@ final class CirrusAPI {
         return normalizeStarts(mapped, duration: duration)
     }
 
-    /// OpenSubsonic uses ms; some servers send seconds. Match web client heuristics.
+    /// OpenSubsonic structured lyrics use milliseconds (Cirrus library always does).
     private static func normalizeStarts(_ lines: [LyricLineDTO], duration: Double?) -> [LyricLineDTO] {
         let starts = lines.compactMap(\.start).filter { $0.isFinite }
-        guard let max = starts.max() else { return lines }
+        guard let maxStart = starts.max() else { return lines }
         let dur = duration ?? 0
-        let looksLikeSeconds = max <= 600 && (dur <= 0 || max <= dur * 1.35)
-        if looksLikeSeconds && max < 1000 {
-            if dur > 0 && max > dur * 2 {
-                return lines.map { l in
-                    guard let s = l.start else { return l }
-                    return LyricLineDTO(start: s / 1000, text: l.text, translation: l.translation)
-                }
-            }
-            return lines
-        }
+        // Already seconds if the largest stamp fits in the track (+slack).
+        let alreadySeconds =
+            maxStart <= 600
+            && (dur <= 0 || maxStart <= dur * 1.5)
+            && !(dur > 0 && maxStart > dur * 2)
+        if alreadySeconds { return lines }
         return lines.map { l in
             guard let s = l.start else { return l }
             return LyricLineDTO(start: s / 1000, text: l.text, translation: l.translation)
@@ -537,6 +533,19 @@ final class CirrusAPI {
     }
 
     // MARK: - Media / HTTP
+
+    private func mediaData(url: URL) async throws -> Data {
+        var req = URLRequest(url: url)
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let token {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200 ..< 300).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        return data
+    }
 
     private func mediaURL(server: MusicServerConfig, action: String, params: [String: String]) -> URL? {
         let root = baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))

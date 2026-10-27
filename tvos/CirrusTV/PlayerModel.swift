@@ -29,6 +29,7 @@ final class PlayerModel: ObservableObject {
     private var pollTask: Task<Void, Never>?
     private var publishTask: Task<Void, Never>?
     private var lyricsTask: Task<Void, Never>?
+    private var lyricClockTask: Task<Void, Never>?
     private var lyricsSongId: String?
     private let player = TvStreamPlayer.shared
 
@@ -53,8 +54,10 @@ final class PlayerModel: ObservableObject {
     func start() {
         pollTask?.cancel()
         publishTask?.cancel()
+        lyricClockTask?.cancel()
         pollTask = Task { await pollLoop() }
         publishTask = Task { await publishLoop() }
+        lyricClockTask = Task { await lyricClockLoop() }
         Task { await ensureRegistered(force: true) }
     }
 
@@ -73,7 +76,16 @@ final class PlayerModel: ObservableObject {
         pollTask?.cancel()
         publishTask?.cancel()
         lyricsTask?.cancel()
+        lyricClockTask?.cancel()
         player.stop()
+    }
+
+    /// Independent of AVPlayer callbacks — keeps the active lyric lined up with `currentTime`.
+    private func lyricClockLoop() async {
+        while !Task.isCancelled {
+            updateActiveLyric(at: currentTime)
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
     }
 
     func togglePlay() {

@@ -310,7 +310,8 @@ struct RemoteView: View {
                         .stroke(Color.white.opacity(0.08), lineWidth: 1)
                 )
         )
-        .focusSection()
+        // Do NOT wrap lyrics in focusSection — tvOS dims unfocused sections and
+        // washes out the active-line highlight while transport has focus.
     }
 
     private var lyricsHeader: some View {
@@ -359,6 +360,7 @@ struct RemoteView: View {
                 .foregroundStyle(.white.opacity(player.followLyrics ? 1 : 0.7))
             }
         }
+        .focusSection()
     }
 
     private func offsetChip(_ title: String, field: FocusField, action: @escaping () -> Void) -> some View {
@@ -388,7 +390,7 @@ struct RemoteView: View {
                             Color.clear.frame(height: 48)
                             ForEach(Array(player.lyricLines.enumerated()), id: \.offset) { index, line in
                                 lyricRow(line, active: index == player.activeLyricIndex)
-                                    .id(index)
+                                    .id("\(index)-\(index == player.activeLyricIndex)")
                             }
                             Color.clear.frame(height: 80)
                         }
@@ -417,19 +419,21 @@ struct RemoteView: View {
     }
 
     private func lyricRow(_ line: LyricLineDTO, active: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(line.text.isEmpty ? " " : line.text)
-                .font(.system(size: active ? 32 : 22, weight: active ? .bold : .regular))
-                .foregroundStyle(.white.opacity(active ? 1 : 0.28))
+                .font(.system(size: active ? 38 : 22, weight: active ? .bold : .regular))
+                .foregroundStyle(active ? Color.white : Color.white.opacity(0.22))
+                .shadow(color: active ? .white.opacity(0.35) : .clear, radius: 10)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
             if let tr = line.translation, !tr.isEmpty {
                 Text(tr)
-                    .font(.system(size: active ? 19 : 16))
-                    .foregroundStyle(.white.opacity(active ? 0.65 : 0.18))
+                    .font(.system(size: active ? 22 : 16))
+                    .foregroundStyle(active ? Color.white.opacity(0.7) : Color.white.opacity(0.14))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .scaleEffect(active ? 1.02 : 1, anchor: .leading)
         .animation(.easeInOut(duration: 0.2), value: active)
     }
 
