@@ -1,0 +1,368 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		1EE97723B120209413E0651D /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0BD7E1800CC263B2601759 /* RootView.swift */; };
+		2BBE6E217FE33B303EDA078B /* MediaPlayer.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 35F03B9F6E58E0A07F1A4FD4 /* MediaPlayer.framework */; };
+		2E71159BFCD698421AB2C116 /* RemoteView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 507C67E071E6DD99C00A7810 /* RemoteView.swift */; };
+		653C9D804F912367EDBD15EA /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = B213B7A33D77F5BCDB6D1203 /* AppDelegate.swift */; };
+		8B90622226895529797B8671 /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F87B66BCD6CD11F5ED803378 /* AVFoundation.framework */; };
+		8D35D4FC74B278A62F52C2BD /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F44277416A7BC976EE63B93A /* Assets.xcassets */; };
+		A335220FEC6D520222930C5F /* PlayerModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FB16F87ACB320090E5CB828 /* PlayerModel.swift */; };
+		B822E4B51FDB6DC73FC69BD0 /* LoginView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BB5FC1A429C59B5A6B620FD /* LoginView.swift */; };
+		C3F6AA858780C89675EF66D7 /* CirrusAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = C60F6E9C3423B0C3D262973D /* CirrusAPI.swift */; };
+		C98A9164AAB9B1B3C39878FB /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F2CE6A0A54DB21ED4DC5847 /* AppModel.swift */; };
+		CEB4A031C0232409719E49E9 /* TvStreamPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A22E607CB37588EBE61AFEA2 /* TvStreamPlayer.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		2F2CE6A0A54DB21ED4DC5847 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
+		35F03B9F6E58E0A07F1A4FD4 /* MediaPlayer.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = MediaPlayer.framework; path = System/Library/Frameworks/MediaPlayer.framework; sourceTree = SDKROOT; };
+		4398C84E311183F640BFD4B8 /* CirrusTV.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = CirrusTV.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		507C67E071E6DD99C00A7810 /* RemoteView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteView.swift; sourceTree = "<group>"; };
+		7BB5FC1A429C59B5A6B620FD /* LoginView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginView.swift; sourceTree = "<group>"; };
+		7FB16F87ACB320090E5CB828 /* PlayerModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerModel.swift; sourceTree = "<group>"; };
+		8B0BD7E1800CC263B2601759 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
+		A22E607CB37588EBE61AFEA2 /* TvStreamPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TvStreamPlayer.swift; sourceTree = "<group>"; };
+		B213B7A33D77F5BCDB6D1203 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+		C60F6E9C3423B0C3D262973D /* CirrusAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CirrusAPI.swift; sourceTree = "<group>"; };
+		EA2D8F6988EED73F8FF91C1C /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		F44277416A7BC976EE63B93A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		F87B66BCD6CD11F5ED803378 /* AVFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVFoundation.framework; path = System/Library/Frameworks/AVFoundation.framework; sourceTree = SDKROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		090F3DAAD19C6CA39171FF76 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8B90622226895529797B8671 /* AVFoundation.framework in Frameworks */,
+				2BBE6E217FE33B303EDA078B /* MediaPlayer.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		3B8B884E47FEB701BE634B73 /* CirrusTV */ = {
+			isa = PBXGroup;
+			children = (
+				B213B7A33D77F5BCDB6D1203 /* AppDelegate.swift */,
+				2F2CE6A0A54DB21ED4DC5847 /* AppModel.swift */,
+				F44277416A7BC976EE63B93A /* Assets.xcassets */,
+				C60F6E9C3423B0C3D262973D /* CirrusAPI.swift */,
+				EA2D8F6988EED73F8FF91C1C /* Info.plist */,
+				7BB5FC1A429C59B5A6B620FD /* LoginView.swift */,
+				7FB16F87ACB320090E5CB828 /* PlayerModel.swift */,
+				507C67E071E6DD99C00A7810 /* RemoteView.swift */,
+				8B0BD7E1800CC263B2601759 /* RootView.swift */,
+				A22E607CB37588EBE61AFEA2 /* TvStreamPlayer.swift */,
+			);
+			path = CirrusTV;
+			sourceTree = "<group>";
+		};
+		B7738359FCA7CD2394F98769 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				F87B66BCD6CD11F5ED803378 /* AVFoundation.framework */,
+				35F03B9F6E58E0A07F1A4FD4 /* MediaPlayer.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		DEED303EE0D901CF8334D165 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				4398C84E311183F640BFD4B8 /* CirrusTV.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		FBCAD90E80EA721197EA2D68 = {
+			isa = PBXGroup;
+			children = (
+				3B8B884E47FEB701BE634B73 /* CirrusTV */,
+				B7738359FCA7CD2394F98769 /* Frameworks */,
+				DEED303EE0D901CF8334D165 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		F8250201FCE88E818763133F /* CirrusTV */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BF71E71650FEA2A3220C4730 /* Build configuration list for PBXNativeTarget "CirrusTV" */;
+			buildPhases = (
+				7C9E8420D78BDC87287EE6B4 /* Sources */,
+				6478D3D2236C9AE865A6E8DC /* Resources */,
+				090F3DAAD19C6CA39171FF76 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = CirrusTV;
+			packageProductDependencies = (
+			);
+			productName = CirrusTV;
+			productReference = 4398C84E311183F640BFD4B8 /* CirrusTV.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		D67F2483A3A28E470F3F7BFA /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					F8250201FCE88E818763133F = {
+						DevelopmentTeam = F2AHYWP9BX;
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = AD366FF612A7405B23A96115 /* Build configuration list for PBXProject "CirrusTV" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = FBCAD90E80EA721197EA2D68;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = DEED303EE0D901CF8334D165 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				F8250201FCE88E818763133F /* CirrusTV */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		6478D3D2236C9AE865A6E8DC /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8D35D4FC74B278A62F52C2BD /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		7C9E8420D78BDC87287EE6B4 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				653C9D804F912367EDBD15EA /* AppDelegate.swift in Sources */,
+				C98A9164AAB9B1B3C39878FB /* AppModel.swift in Sources */,
+				C3F6AA858780C89675EF66D7 /* CirrusAPI.swift in Sources */,
+				B822E4B51FDB6DC73FC69BD0 /* LoginView.swift in Sources */,
+				A335220FEC6D520222930C5F /* PlayerModel.swift in Sources */,
+				2E71159BFCD698421AB2C116 /* RemoteView.swift in Sources */,
+				1EE97723B120209413E0651D /* RootView.swift in Sources */,
+				CEB4A031C0232409719E49E9 /* TvStreamPlayer.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		175EEA4A2D51EC56057A78F9 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = F2AHYWP9BX;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_PREVIEWS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.saxonbrooker.cirrus.tvos;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = appletvos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 3;
+				TVOS_DEPLOYMENT_TARGET = 17.0;
+			};
+			name = Release;
+		};
+		76507438B11A542FAFE95423 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_LAUNCHIMAGE_NAME = LaunchImage;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = CirrusTV/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_NAME = Cirrus;
+				SDKROOT = appletvos;
+				TARGETED_DEVICE_FAMILY = 3;
+			};
+			name = Release;
+		};
+		76CB21E47E665D1AB4DDD9FF /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_LAUNCHIMAGE_NAME = LaunchImage;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = CirrusTV/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_NAME = Cirrus;
+				SDKROOT = appletvos;
+				TARGETED_DEVICE_FAMILY = 3;
+			};
+			name = Debug;
+		};
+		836A0C73DA5BDBD5FCFF9689 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = F2AHYWP9BX;
+				ENABLE_PREVIEWS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.saxonbrooker.cirrus.tvos;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = appletvos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 3;
+				TVOS_DEPLOYMENT_TARGET = 17.0;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		AD366FF612A7405B23A96115 /* Build configuration list for PBXProject "CirrusTV" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				836A0C73DA5BDBD5FCFF9689 /* Debug */,
+				175EEA4A2D51EC56057A78F9 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		BF71E71650FEA2A3220C4730 /* Build configuration list for PBXNativeTarget "CirrusTV" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				76CB21E47E665D1AB4DDD9FF /* Debug */,
+				76507438B11A542FAFE95423 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = D67F2483A3A28E470F3F7BFA /* Project object */;
+}

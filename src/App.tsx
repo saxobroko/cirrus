@@ -39,8 +39,10 @@ import { CommandPalette } from './components/CommandPalette'
 import { ShortcutsHelp } from './components/ShortcutsHelp'
 import { DynamicCoverBg } from './components/DynamicCoverBg'
 import { RemoteNowPlaying } from './components/RemoteNowPlaying'
+import { NowPlayingStage } from './components/NowPlayingStage'
 import { getCurrentSong, usePlayerStore } from './stores/player'
 import { isRemotePath, startPresenceSync } from './lib/presence-sync'
+import { isTvShell } from './lib/tv-shell'
 import { startNowPlayingWidgetSync } from './lib/now-playing-widget'
 import { startCarPlayBridge } from './lib/carplay'
 import { startCarPlaySessionSync } from './lib/carplay-session'
@@ -366,23 +368,27 @@ export default function App() {
       }    }
   }, [server, connected, warmLibrary])
 
-  // Advertise this player so /remote can control it (iOS included)
+  // Advertise this player so /remote can control it (iOS + Apple TV)
   useEffect(() => {
-    if (!user || !server || !connected || direct || isRemotePath()) return
+    if (!user || !server || !connected || direct) return
+    if (isRemotePath() && !isTvShell()) return
     void startPresenceSync()
   }, [user, server, connected, direct])
 
-  const remoteMode = isRemotePath()
+  const tvMode = isTvShell()
+  const remoteMode = isRemotePath() && !tvMode
   const appReady = !authBooting && !booting
   const sessionReady = (direct || Boolean(user)) && Boolean(server && connected)
   const needsMusicSetup = (direct || Boolean(user)) && (!server || !connected)
 
   useEffect(() => {
-    document.documentElement.classList.toggle('overlay-open', remoteMode)
+    document.documentElement.classList.toggle('overlay-open', remoteMode || tvMode)
+    document.documentElement.classList.toggle('cirrus-tv', tvMode)
     return () => {
       document.documentElement.classList.remove('overlay-open')
+      document.documentElement.classList.remove('cirrus-tv')
     }
-  }, [remoteMode])
+  }, [remoteMode, tvMode])
 
   // Global keyboard shortcuts — full desktop control surface
   useEffect(() => {
@@ -558,6 +564,14 @@ export default function App() {
   } else if (remoteMode && sessionReady) {
     // Remote now-playing display — controls + lyrics for another device
     body = <RemoteNowPlaying />
+  } else if (tvMode && sessionReady) {
+    // Apple TV: remote-view stage only; PlayerBar drives native AVPlayer
+    body = (
+      <div className={`app-shell app-shell--tv ${showIntro ? 'app-shell--behind-intro' : 'app-enter'}`}>
+        <PlayerBar />
+        <NowPlayingStage embedded onClose={() => {}} />
+      </div>
+    )
   } else if (sessionReady) {
     // 3) Player shell
     body = (
@@ -587,11 +601,11 @@ export default function App() {
         <i className="aurora-stars" />
         <i className="aurora-grid" />
       </div>
-      {!remoteMode && <DynamicCoverBg />}
+      {!remoteMode && !tvMode && <DynamicCoverBg />}
       {body}
       <ActionSheetHost />
       <Toast />
-      {showIntro && !remoteMode && (
+      {showIntro && !remoteMode && !tvMode && (
         <IntroSplash ready={appReady} onDone={dismissIntro} />
       )}
     </>

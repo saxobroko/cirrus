@@ -5,6 +5,7 @@ import { listPresenceDevices, type PresenceDevice } from '../api/presence'
 import { getDeviceId, getDeviceName } from '../lib/presence-sync'
 import {
   castTo,
+  castToDevice,
   controlDevice,
   returnToPhone,
   useOutputStore,
@@ -13,7 +14,28 @@ import {
 import { usePlayerStore } from '../stores/player'
 import { IconCheck, IconMonitor, IconPhone, IconRefresh, IconSpeaker } from './Icons'
 
-/** Pick where audio comes out: this device, or a receiver the server drives. */
+function IconTv({ size = 22, className }: { size?: number; className?: string }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden
+    >
+      <rect x="2" y="4" width="20" height="14" rx="2" />
+      <path d="M8 21h8" />
+      <path d="M12 18v3" />
+    </svg>
+  )
+}
+
+/** Pick where audio comes out: this device, Apple TV, or a DLNA receiver. */
 export function OutputPicker({ onDone }: { onDone: () => void }) {
   const active = useOutputStore((s) => s.renderer)
   const connecting = useOutputStore((s) => s.connecting)
@@ -22,11 +44,14 @@ export function OutputPicker({ onDone }: { onDone: () => void }) {
   const [searching, setSearching] = useState(false)
   const direct = useConnectionStore((s) => s.mode === 'direct')
 
+  const [castables, setCastables] = useState<PresenceDevice[]>([])
   const [others, setOthers] = useState<PresenceDevice[]>([])
 
   const load = useCallback(async (refresh: boolean) => {
     if (isDirectMode()) {
       setRenderers([])
+      setCastables([])
+      setOthers([])
       return
     }
     setSearching(true)
@@ -34,13 +59,18 @@ export function OutputPicker({ onDone }: { onDone: () => void }) {
     void listPresenceDevices()
       .then((list) => {
         const self = getDeviceId()
+        const online = list.filter((d) => d.deviceId !== self && d.platform !== 'renderer')
+        setCastables(online.filter((d) => d.platform === 'tvos'))
         setOthers(
-          list.filter(
-            (d) => d.deviceId !== self && d.platform !== 'renderer' && d.state?.song,
+          online.filter(
+            (d) => d.platform !== 'tvos' && Boolean(d.state?.song),
           ),
         )
       })
-      .catch(() => setOthers([]))
+      .catch(() => {
+        setCastables([])
+        setOthers([])
+      })
     try {
       setRenderers(await listRenderers(refresh))
     } catch (err) {
@@ -65,6 +95,11 @@ export function OutputPicker({ onDone }: { onDone: () => void }) {
   const pickRenderer = async (r: Renderer) => {
     await castTo(r)
     if (useOutputStore.getState().renderer?.id === r.id) onDone()
+  }
+
+  const pickTv = async (d: PresenceDevice) => {
+    await castToDevice(d)
+    if (useOutputStore.getState().renderer?.deviceId === d.deviceId) onDone()
   }
 
   const pickRemote = async (target: ActiveRenderer) => {
@@ -97,6 +132,34 @@ export function OutputPicker({ onDone }: { onDone: () => void }) {
         </span>
         {!active && <IconCheck size={20} className="output-row-check" />}
       </button>
+
+      {castables.map((d) => {
+        const isActive = active?.deviceId === d.deviceId
+        return (
+          <button
+            key={d.deviceId}
+            type="button"
+            className={`output-row ${isActive ? 'is-active' : ''}`}
+            onClick={() => void pickTv(d)}
+            disabled={connecting != null || isActive}
+          >
+            <span className="output-row-icon" aria-hidden>
+              <IconTv size={22} />
+            </span>
+            <span className="output-row-text">
+              <strong>{d.name}</strong>
+              <small>
+                {connecting === d.deviceId
+                  ? 'Connecting…'
+                  : d.state?.song
+                    ? `${d.state.isPlaying ? 'Playing' : 'Paused'} · ${d.state.song.title}`
+                    : 'Apple TV · ready to cast'}
+              </small>
+            </span>
+            {isActive && <IconCheck size={20} className="output-row-check" />}
+          </button>
+        )
+      })}
 
       {renderers?.map((r) => {
         const isActive = active?.id === r.id
@@ -132,8 +195,8 @@ export function OutputPicker({ onDone }: { onDone: () => void }) {
                   : elsewhere
                     ? `${r.session?.isPlaying ? 'Playing' : 'Paused'} · tap to control`
                     : busy
-                    ? `${r.model || 'Receiver'} · in use by another account`
-                    : `${r.model || r.manufacturer || 'Receiver'} · lossless over your network`}
+                      ? `${r.model || 'Receiver'} · in use by another account`
+                      : `${r.model || r.manufacturer || 'Receiver'} · lossless over your network`}
               </small>
             </span>
             {isActive && <IconCheck size={20} className="output-row-check" />}
@@ -147,36 +210,37 @@ export function OutputPicker({ onDone }: { onDone: () => void }) {
           {others.map((d) => {
             const isActive = active?.deviceId === d.deviceId
             return (
-            <button
-              key={d.deviceId}
-              type="button"
-              className={`output-row ${isActive ? 'is-active' : ''}`}
-              disabled={connecting != null || isActive}
-              onClick={() =>
-                void pickRemote({
-                  id: d.deviceId,
-                  name: d.name,
-                  model: '',
-                  deviceId: d.deviceId,
-                  kind: 'device',
-                })
-              }
-            >
-              <span className="output-row-icon" aria-hidden>
-                {d.platform === 'web' ? <IconMonitor size={22} /> : <IconPhone size={22} />}
-              </span>
-              <span className="output-row-text">
-                <strong>{d.name}</strong>
-                <small>
-                  {connecting === d.deviceId
-                    ? 'Connecting…'
-                    : `${d.state?.isPlaying ? 'Playing' : 'Paused'} · ${d.state?.song?.title ?? ''}${
-                        d.state?.song?.artist ? ` — ${d.state.song.artist}` : ''
-                      }`}
-                </small>
-              </span>
-              {isActive && <IconCheck size={20} className="output-row-check" />}
-            </button>
+              <button
+                key={d.deviceId}
+                type="button"
+                className={`output-row ${isActive ? 'is-active' : ''}`}
+                disabled={connecting != null || isActive}
+                onClick={() =>
+                  void pickRemote({
+                    id: d.deviceId,
+                    name: d.name,
+                    model: '',
+                    deviceId: d.deviceId,
+                    kind: 'device',
+                    ownsQueue: false,
+                  })
+                }
+              >
+                <span className="output-row-icon" aria-hidden>
+                  {d.platform === 'web' ? <IconMonitor size={22} /> : <IconPhone size={22} />}
+                </span>
+                <span className="output-row-text">
+                  <strong>{d.name}</strong>
+                  <small>
+                    {connecting === d.deviceId
+                      ? 'Connecting…'
+                      : `${d.state?.isPlaying ? 'Playing' : 'Paused'} · ${d.state?.song?.title ?? ''}${
+                          d.state?.song?.artist ? ` — ${d.state.song.artist}` : ''
+                        }`}
+                  </small>
+                </span>
+                {isActive && <IconCheck size={20} className="output-row-check" />}
+              </button>
             )
           })}
         </>
@@ -189,12 +253,16 @@ export function OutputPicker({ onDone }: { onDone: () => void }) {
           to a Cirrus server connection in Settings to use it.
         </p>
       )}
-      {!direct && renderers?.length === 0 && !searching && !error && (
-        <p className="output-note">
-          No receivers found. The Cirrus server looks for DLNA renderers on its
-          network — in Docker, list their IPs in <code>CIRRUS_RENDERERS</code>.
-        </p>
-      )}
+      {!direct &&
+        renderers?.length === 0 &&
+        castables.length === 0 &&
+        !searching &&
+        !error && (
+          <p className="output-note">
+            No receivers found. Open Cirrus on Apple TV, or list DLNA IPs in{' '}
+            <code>CIRRUS_RENDERERS</code> for network speakers.
+          </p>
+        )}
       {error && <p className="output-note output-note--error">{error}</p>}
 
       {!direct && (

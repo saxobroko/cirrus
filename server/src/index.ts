@@ -52,6 +52,7 @@ import {
   removeDevice,
   startPresenceSweeper,
   subscribeCommands,
+  enqueueCast,
   subscribeLyrics,
   subscribeState,
   updateDeviceLyrics,
@@ -652,7 +653,7 @@ async function main() {
         deviceId: z.string().min(8).max(128),
         name: z.string().min(1).max(64).optional(),
         platform: z
-          .enum(['ios', 'android', 'web', 'unknown'])
+          .enum(['ios', 'android', 'web', 'tvos', 'unknown'])
           .optional()
           .default('unknown'),
       })
@@ -828,6 +829,43 @@ async function main() {
       parsed.data.type as PresenceCommandType,
       parsed.data.value,
     )
+    if (!cmd) return reply.code(404).send({ error: 'Device offline' })
+    return { ok: true, command: cmd }
+  })
+
+  /** Hand queue + position to another Cirrus player (Apple TV). */
+  app.post('/api/presence/:deviceId/cast', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    const { deviceId } = req.params as { deviceId: string }
+    const parsed = z
+      .object({
+        songs: z.array(presenceSongSchema).min(1).max(1000),
+        index: z.number().int().min(0),
+        startTime: z.number().min(0).optional().default(0),
+        playing: z.boolean().optional().default(true),
+        repeat: z.enum(['off', 'all', 'one']).optional().default('all'),
+        shuffle: z.boolean().optional().default(false),
+      })
+      .safeParse(req.body)
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Invalid cast payload' })
+    }
+    if (!getDevice(user.id, deviceId)) {
+      return reply.code(404).send({ error: 'Device offline' })
+    }
+    const { songs, index, startTime, playing, repeat, shuffle } = parsed.data
+    if (index >= songs.length) {
+      return reply.code(400).send({ error: 'Cast index out of range' })
+    }
+    const cmd = enqueueCast(user.id, deviceId, {
+      songs: songs as PresenceSong[],
+      index,
+      startTime,
+      playing,
+      repeat,
+      shuffle,
+    })
     if (!cmd) return reply.code(404).send({ error: 'Device offline' })
     return { ok: true, command: cmd }
   })

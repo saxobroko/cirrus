@@ -8,6 +8,7 @@ import { Capacitor } from '@capacitor/core'
 import {
   parseRateCommand,
   pollPresenceCommands,
+  presenceSongToSong,
   publishPresenceLyrics,
   publishPresenceState,
   registerPresence,
@@ -17,13 +18,14 @@ import {
   type PresencePlatform,
 } from '../api/presence'
 import { getToken } from '../api/account'
-import { getClockSample } from './playback-clock'
+import { getClockSample, publishClock } from './playback-clock'
 import { recordServerTimeSample, serverClockOffset } from './server-clock'
 import { isDirectMode } from './connection-mode'
 import { getBuildApiBase, getStoredApiBase, isNativeShell } from './api-base'
 import { activeHostLanBase } from './lan-route'
 import { isCasting } from './renderer-output'
-import { usePlayerStore } from '../stores/player'
+import { isTvShell } from './tv-shell'
+import { setRestoreTime, usePlayerStore } from '../stores/player'
 import { getCachedLyrics, subscribeLyricsCache } from './lyrics'
 
 const DEVICE_ID_KEY = 'cirrus-device-id'
@@ -79,6 +81,7 @@ export function getDeviceName(): string {
   } catch {
     /* ignore */
   }
+  if (isTvShell()) return 'Apple TV'
   if (Capacitor.isNativePlatform()) {
     const p = Capacitor.getPlatform()
     if (p === 'ios') return 'iPhone'
@@ -87,6 +90,7 @@ export function getDeviceName(): string {
   }
   try {
     const ua = navigator.userAgent
+    if (/AppleTV|tvOS|TV/i.test(ua)) return 'Apple TV'
     if (/iPad|Macintosh/i.test(ua) && navigator.maxTouchPoints > 1) return 'iPad'
     if (/Mac/i.test(ua)) return 'Mac'
     if (/Windows/i.test(ua)) return 'Windows'
@@ -109,6 +113,7 @@ export function setDeviceName(name: string) {
 }
 
 function platform(): PresencePlatform {
+  if (isTvShell()) return 'tvos'
   if (Capacitor.isNativePlatform()) {
     const p = Capacitor.getPlatform()
     if (p === 'ios') return 'ios'
@@ -165,7 +170,8 @@ function buildPayload() {
 
 async function publish(force = false) {
   if (!deviceId || !getToken() || isDirectMode()) return
-  if (isRemotePath()) return
+  // /remote display never publishes; tvOS player always does
+  if (isRemotePath() && !isTvShell()) return
   // The receiver publishes the real state while this device is its remote —
   // show this device idle rather than frozen on the song it handed off
   const payload = isCasting()
@@ -197,7 +203,8 @@ async function publish(force = false) {
 
 /** Mirror this device's lyrics (timings + translations) so remotes show the same thing. */
 async function publishLyrics() {
-  if (!deviceId || !getToken() || isDirectMode() || isRemotePath() || isCasting()) return
+  if (!deviceId || !getToken() || isDirectMode() || isCasting()) return
+  if (isRemotePath() && !isTvShell()) return
   if (lyricsInFlight) return
   const s = usePlayerStore.getState()
   const song = s.queue[s.queueIndex]
@@ -233,9 +240,46 @@ async function publishLyrics() {
   }
 }
 
+function applyCast(cmd: PresenceCommand) {
+  const payload = cmd.cast
+  if (!payload?.songs?.length) return
+  const songs = payload.songs.map(presenceSongToSong)
+  const index = Math.min(Math.max(0, payload.index || 0), songs.length - 1)
+  const startTime = Math.max(0, Number(payload.startTime) || 0)
+  const wantRepeat =
+    payload.repeat === 'off' || payload.repeat === 'one' || payload.repeat === 'all'
+      ? payload.repeat
+      : 'all'
+  const song = songs[index]
+  // Apply queue directly — don't toggleShuffle (that would reshuffle the cast order)
+  usePlayerStore.setState({
+    queue: songs,
+    originalQueue: songs,
+    queueIndex: index,
+    isPlaying: payload.playing !== false,
+    currentTime: startTime > 0.5 ? startTime : 0,
+    duration: song?.duration ?? 0,
+    shuffle: Boolean(payload.shuffle),
+    repeat: wantRepeat,
+    scrobbled: false,
+    autoplay: false,
+    queueSource: 'manual',
+    queueSourceLabel: 'Cast',
+    queueSourceId: null,
+    seekToken: usePlayerStore.getState().seekToken + 1,
+  })
+  if (startTime > 0.5 && song) {
+    setRestoreTime(song.id, startTime)
+    publishClock(startTime)
+  }
+}
+
 function applyCommand(cmd: PresenceCommand) {
   const player = usePlayerStore.getState()
   switch (cmd.type) {
+    case 'cast':
+      applyCast(cmd)
+      break
     case 'play':
       player.setPlaying(true)
       break
@@ -323,7 +367,8 @@ export function remotePageUrl(deviceId?: string): string {
 }
 
 export async function startPresenceSync(): Promise<void> {
-  if (isRemotePath() || isDirectMode()) return
+  // /remote is a mirror-only display; tvOS is a real player that publishes.
+  if ((isRemotePath() && !isTvShell()) || isDirectMode()) return
   if (!getToken()) return
   if (started) return
   if (starting) return starting

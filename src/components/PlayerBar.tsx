@@ -55,6 +55,7 @@ import {
 } from '../lib/cover-theme'
 import { pushWidgetArtwork } from '../lib/now-playing-widget'
 import { isNativeShell } from '../lib/api-base'
+import { isTvShell } from '../lib/tv-shell'
 import { EqualizerModal } from './EqualizerModal'
 import {
   getClockTime,
@@ -447,7 +448,9 @@ export function PlayerBar() {
 
   // Open remote-style stage in landscape. Also polls native device orientation
   // so Control Center “portrait lock” / late unlock still reaches stage.
+  // Apple TV hosts its own embedded stage — never open a second portal.
   useEffect(() => {
+    if (isTvShell()) return
     if (!song || stageSource || suppressLandscapeOpen.current) return
     let cancelled = false
     const tryOpen = async () => {
@@ -475,6 +478,7 @@ export function PlayerBar() {
   }, [song, songId, stageSource, nowPlayingOpen])
 
   useEffect(() => {
+    if (isTvShell()) return
     let prevLandscape = isLandscapeViewport()
     return onOrientationChange((landscape) => {
       if (landscape) {
@@ -495,6 +499,7 @@ export function PlayerBar() {
   }, [])
 
   useEffect(() => {
+    if (isTvShell()) return
     if (!song && stageSource) setStageSource(null)
   }, [song, stageSource])
 
@@ -2966,7 +2971,7 @@ export function PlayerBar() {
           onOpenStage={() => openStage('button')}
         />
       )}
-      {stageSource && song && (
+      {stageSource && song && !isTvShell() && (
         <NowPlayingStage onClose={closeStage} />
       )}
 

@@ -16,6 +16,10 @@ server/dist
 server/node_modules
 build/
 tmp/
+tvos/CirrusTV/public/**
+!tvos/CirrusTV/public/.gitkeep
+tvos/**/xcuserdata/
+tvos/*.xcworkspace/xcuserdata/
 
 # Editor
 .vscode/*

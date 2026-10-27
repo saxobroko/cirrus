@@ -9,10 +9,12 @@
 
 import { create } from 'zustand'
 import {
+  castToPresenceDevice,
   presenceSongToSong,
   sendPresenceCommand,
   songToPresence,
   type PresenceCommandType,
+  type PresenceDevice,
   type PresencePlaybackState,
   type PresenceSong,
 } from '../api/presence'
@@ -39,11 +41,13 @@ const LOCAL_WINS_MS = 2500
 const CLOCK_REANCHOR_S = 1
 
 /**
- * `device`: another Cirrus player (phone, browser) — it owns its queue, so
- * this app only sends transport commands and mirrors what it plays.
+ * `device`: another Cirrus player (phone, browser, Apple TV).
+ * When `ownsQueue` is true we casted to it (push queue updates); otherwise
+ * we only mirror / send transport commands.
  */
 export type ActiveRenderer = Pick<Renderer, 'id' | 'name' | 'model' | 'deviceId'> & {
   kind?: 'renderer' | 'device'
+  ownsQueue?: boolean
 }
 
 type RemoteClock = {
@@ -92,6 +96,11 @@ const localAt = { track: 0, playing: 0, volume: 0, repeat: 0, shuffle: 0 }
 
 function controllingDevice(): boolean {
   return useOutputStore.getState().renderer?.kind === 'device'
+}
+
+function deviceOwnsQueue(): boolean {
+  const r = useOutputStore.getState().renderer
+  return r?.kind === 'device' && Boolean(r.ownsQueue)
 }
 
 function toast(msg: string) {
@@ -183,6 +192,10 @@ async function syncQueue() {
   const r = useOutputStore.getState().renderer
   const s = usePlayerStore.getState()
   if (!r || s.queueIndex < 0 || !s.queue.length) return
+  if (r.kind === 'device') {
+    await syncDeviceCast()
+    return
+  }
   const { start, songs, index } = queuePayload()
   sentOffset = start
   localAt.track = Date.now()
@@ -192,6 +205,25 @@ async function syncQueue() {
     playing: s.isPlaying,
     repeat: s.repeat,
     expectSongId: remoteSongId ?? undefined,
+  })
+  remoteSongId = songs[index]?.id ?? remoteSongId
+}
+
+async function syncDeviceCast() {
+  const r = useOutputStore.getState().renderer
+  const s = usePlayerStore.getState()
+  if (!r || r.kind !== 'device' || !r.ownsQueue) return
+  if (s.queueIndex < 0 || !s.queue.length) return
+  const { start, songs, index } = queuePayload()
+  sentOffset = start
+  localAt.track = Date.now()
+  await castToPresenceDevice(r.deviceId, {
+    songs,
+    index,
+    startTime: rendererTime(),
+    playing: s.isPlaying,
+    repeat: s.repeat,
+    shuffle: s.shuffle,
   })
   remoteSongId = songs[index]?.id ?? remoteSongId
 }
@@ -243,7 +275,27 @@ function onPlayerChange(
   const sameSong = s.queue[s.queueIndex]?.id === prev.queue[prev.queueIndex]?.id
 
   if (controllingDevice()) {
-    if (s.shuffle !== prev.shuffle) {
+    if (deviceOwnsQueue()) {
+      if (s.shuffle !== prev.shuffle) {
+        localAt.shuffle = now
+        command('shuffle', s.shuffle)
+      }
+      if (s.queue !== prev.queue || s.queueIndex !== prev.queueIndex) {
+        localAt.track = now
+        if (!sameSong) {
+          useOutputStore.setState({
+            remote: {
+              currentTime: 0,
+              receivedAt: now,
+              isPlaying: s.isPlaying,
+              duration: s.queue[s.queueIndex]?.duration ?? 0,
+            },
+          })
+          publishClock(0)
+        }
+        scheduleQueueSync()
+      }
+    } else if (s.shuffle !== prev.shuffle) {
       localAt.shuffle = now
       command('shuffle', s.shuffle)
     } else if (s.queue === prev.queue && s.queueIndex !== prev.queueIndex) {
@@ -545,27 +597,80 @@ export async function castTo(renderer: Renderer) {
 }
 
 /**
- * Stop the receiver and continue on this device at the same spot. For another
- * device, just stop controlling it — it keeps playing.
+ * Stop the receiver / Apple TV and continue on this device at the same spot.
  */
 export async function returnToPhone(opts: { keepPlaying?: boolean } = {}) {
   const r = useOutputStore.getState().renderer
   if (!r) return
-  if (r.kind === 'device') {
-    deactivate()
-    applyRemote(() => usePlayerStore.setState({ isPlaying: false }))
-    return
-  }
   const t = rendererTime()
   const s = usePlayerStore.getState()
   const song = s.queue[s.queueIndex]
   if (song) setRestoreTime(song.id, t)
+  if (r.kind === 'device') {
+    void sendPresenceCommand(r.deviceId, 'pause').catch(() => {})
+    deactivate()
+    applyRemote(() =>
+      usePlayerStore.setState({
+        isPlaying: Boolean(opts.keepPlaying),
+        currentTime: t,
+      }),
+    )
+    publishClock(t)
+    return
+  }
   deactivate()
   applyRemote(() =>
     usePlayerStore.setState({ isPlaying: Boolean(opts.keepPlaying), currentTime: t }),
   )
   publishClock(t)
   await stopRendererSession(r.id).catch(() => {})
+}
+
+/** Hand the current queue to another Cirrus player (Apple TV). */
+export async function castToDevice(device: PresenceDevice) {
+  const s = usePlayerStore.getState()
+  if (s.queueIndex < 0 || !s.queue.length) {
+    toast('Play something first, then pick a receiver')
+    return
+  }
+  const current = useOutputStore.getState().renderer
+  if (current?.deviceId === device.deviceId && current.ownsQueue) return
+  if (current) await returnToPhone({ keepPlaying: false })
+
+  useOutputStore.setState({ connecting: device.deviceId })
+  const startTime = getClockTime() || s.currentTime
+  try {
+    const { start, songs, index } = queuePayload()
+    await castToPresenceDevice(device.deviceId, {
+      songs,
+      index,
+      startTime,
+      playing: true,
+      repeat: s.repeat,
+      shuffle: s.shuffle,
+    })
+    sentOffset = start
+    localAt.track = Date.now()
+    remoteSongId = songs[index]?.id ?? null
+    const target: ActiveRenderer = {
+      id: device.deviceId,
+      name: device.name,
+      model: device.platform,
+      deviceId: device.deviceId,
+      kind: 'device',
+      ownsQueue: true,
+    }
+    activate(target, {
+      currentTime: startTime,
+      receivedAt: Date.now(),
+      isPlaying: true,
+      duration: s.queue[s.queueIndex]?.duration || 0,
+    })
+    applyRemote(() => usePlayerStore.setState({ isPlaying: true }))
+  } catch (err) {
+    useOutputStore.setState({ connecting: null })
+    toast(err instanceof Error ? err.message : `Couldn't reach ${device.name}`)
+  }
 }
 
 /** Mirror a player that is already going (receiver or another device) without touching its queue */

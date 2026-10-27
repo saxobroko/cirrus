@@ -236,7 +236,14 @@ function formatOffset(s: number): string {
   return s > 0 ? `+${s.toFixed(1)}s` : `${s.toFixed(1)}s`
 }
 
-export function NowPlayingStage({ onClose }: { onClose: () => void }) {
+export function NowPlayingStage({
+  onClose,
+  embedded = false,
+}: {
+  onClose: () => void
+  /** Apple TV: no close chrome, stay mounted as the only surface */
+  embedded?: boolean
+}) {
   const server = useConfigStore((s) => s.server)
   const ensureLyrics = useEnrichmentStore((s) => s.ensureLyrics)
   const enrichmentEnabled = useEnrichmentStore((s) => s.enabled)
@@ -610,9 +617,9 @@ export function NowPlayingStage({ onClose }: { onClose: () => void }) {
       ref={rootRef}
       className={`remote-stage remote-np--overlay ${idle ? 'is-idle' : ''} ${
         song ? '' : 'remote-stage--empty'
-      }`}
-      role="dialog"
-      aria-modal="true"
+      } ${embedded ? 'remote-stage--embedded' : ''}`}
+      role={embedded ? 'main' : 'dialog'}
+      aria-modal={embedded ? undefined : true}
       aria-label="Stage"
     >
       <div className="remote-desk-bg" aria-hidden>
@@ -627,23 +634,25 @@ export function NowPlayingStage({ onClose }: { onClose: () => void }) {
         )}
       </div>
 
-      <button
-        type="button"
-        className="remote-stage-close"
-        data-idle-keep
-        data-idle-dismiss
-        title="Close"
-        aria-label="Close"
-        onPointerDown={(e) => {
-          // Dismiss on pointerdown — idle-chrome can swallow the follow-up click
-          if (e.button != null && e.button !== 0) return
-          e.preventDefault()
-          e.stopPropagation()
-          onClose()
-        }}
-      >
-        <IconChevronLeft size={20} />
-      </button>
+      {!embedded && (
+        <button
+          type="button"
+          className="remote-stage-close"
+          data-idle-keep
+          data-idle-dismiss
+          title="Close"
+          aria-label="Close"
+          onPointerDown={(e) => {
+            // Dismiss on pointerdown — idle-chrome can swallow the follow-up click
+            if (e.button != null && e.button !== 0) return
+            e.preventDefault()
+            e.stopPropagation()
+            onClose()
+          }}
+        >
+          <IconChevronLeft size={20} />
+        </button>
+      )}
 
       <main className="remote-stage-player">
         <div className="remote-desk-cover">
@@ -664,7 +673,7 @@ export function NowPlayingStage({ onClose }: { onClose: () => void }) {
         </div>
 
         <div className="remote-desk-meta">
-          {others.length > 0 ? (
+          {!embedded && others.length > 0 ? (
             <label className="remote-desk-kicker remote-stage-kicker-select">
               Playing on{' '}
               <select

@@ -14721,3 +14721,127 @@ html.cover-bg .output-row {
   line-height: 1.35;
 }
 
+
+/* ── Apple TV (10-foot) ─────────────────────────────── */
+html.cirrus-tv,
+html[data-platform='tvos'] {
+  font-size: 22px;
+}
+
+.app-shell--tv {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+.app-shell--tv .player-bar,
+.app-shell--tv .mobile-nav,
+.app-shell--tv .install-prompt,
+.app-shell--tv .now-playing-panel {
+  display: none !important;
+}
+
+.remote-stage--embedded {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+}
+
+.remote-stage--embedded .remote-stage-close {
+  display: none;
+}
+
+html.cirrus-tv .remote-stage,
+html[data-platform='tvos'] .remote-stage {
+  padding: 3rem 4rem;
+}
+
+html.cirrus-tv .remote-desk-kicker,
+html[data-platform='tvos'] .remote-desk-kicker {
+  font-size: 0.85rem;
+  letter-spacing: 0.14em;
+}
+
+html.cirrus-tv .remote-stage .remote-desk-meta h1,
+html[data-platform='tvos'] .remote-stage .remote-desk-meta h1 {
+  font-size: clamp(2.4rem, 5vw, 3.6rem);
+  line-height: 1.1;
+}
+
+html.cirrus-tv .remote-desk-artist,
+html[data-platform='tvos'] .remote-desk-artist {
+  font-size: 1.35rem;
+}
+
+html.cirrus-tv .remote-desk-album,
+html[data-platform='tvos'] .remote-desk-album {
+  font-size: 1.05rem;
+}
+
+html.cirrus-tv .remote-stage-lyrics .np-lyric,
+html[data-platform='tvos'] .remote-stage-lyrics .np-lyric {
+  font-size: 1.55rem;
+  padding: 0.45em 0;
+}
+
+html.cirrus-tv .remote-stage-lyrics .np-lyric.is-active,
+html[data-platform='tvos'] .remote-stage-lyrics .np-lyric.is-active {
+  font-size: 1.85rem;
+}
+
+html.cirrus-tv .now-playing-controls button,
+html.cirrus-tv .remote-stage-lyrics-tools button,
+html.cirrus-tv .remote-desk-dock button,
+html[data-platform='tvos'] .now-playing-controls button,
+html[data-platform='tvos'] .remote-stage-lyrics-tools button,
+html[data-platform='tvos'] .remote-desk-dock button {
+  min-width: 56px;
+  min-height: 56px;
+}
+
+html.cirrus-tv :focus-visible,
+html[data-platform='tvos'] :focus-visible {
+  outline: 3px solid rgba(255, 255, 255, 0.85);
+  outline-offset: 4px;
+  border-radius: 12px;
+}
+
+html.cirrus-tv .login-card,
+html[data-platform='tvos'] .login-card {
+  max-width: 32rem;
+  padding: 2.5rem;
+}
+
+html.cirrus-tv .login-card input,
+html.cirrus-tv .login-card button,
+html[data-platform='tvos'] .login-card input,
+html[data-platform='tvos'] .login-card button {
+  min-height: 3rem;
+  font-size: 1.15rem;
+}
+
+/* Prefer landscape art | lyrics split on TV */
+@media (min-width: 900px) {
+  html.cirrus-tv .remote-stage,
+  html[data-platform='tvos'] .remote-stage {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+    grid-template-rows: 1fr;
+    gap: 2.5rem;
+    align-items: stretch;
+  }
+
+  html.cirrus-tv .remote-stage-player,
+  html[data-platform='tvos'] .remote-stage-player {
+    grid-column: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 1.25rem;
+  }
+
+  html.cirrus-tv .remote-stage-lyrics,
+  html[data-platform='tvos'] .remote-stage-lyrics {
+    grid-column: 2;
+    min-height: 0;
+  }
+}

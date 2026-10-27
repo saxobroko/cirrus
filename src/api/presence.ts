@@ -13,7 +13,13 @@ import { getToken } from './account'
 import { apiUrl, getHostAccessHeaders } from '../lib/api-base'
 import { cirrusFetch } from '../lib/cirrus-fetch'
 
-export type PresencePlatform = 'ios' | 'android' | 'web' | 'renderer' | 'unknown'
+export type PresencePlatform =
+  | 'ios'
+  | 'android'
+  | 'web'
+  | 'tvos'
+  | 'renderer'
+  | 'unknown'
 
 export type PresenceSong = Pick<
   Song,
@@ -79,11 +85,23 @@ export type PresenceCommandType =
   | 'repeat'
   /** value: `${songId}:${rating}` — already saved to Navidrome by the sender */
   | 'rate'
+  /** Queue hand-off to another Cirrus player (Apple TV) */
+  | 'cast'
+
+export type PresenceCastPayload = {
+  songs: PresenceSong[]
+  index: number
+  startTime: number
+  playing: boolean
+  repeat: 'off' | 'all' | 'one'
+  shuffle: boolean
+}
 
 export type PresenceCommand = {
   id: string
   type: PresenceCommandType
   value?: number | boolean | string
+  cast?: PresenceCastPayload
   createdAt: number
 }
 
@@ -229,6 +247,17 @@ export async function sendPresenceCommand(
   await presenceApi(`/api/presence/${encodeURIComponent(deviceId)}/command`, {
     method: 'POST',
     body: JSON.stringify({ type, value }),
+  })
+}
+
+/** Hand the current queue to another Cirrus player (Apple TV). */
+export async function castToPresenceDevice(
+  deviceId: string,
+  payload: PresenceCastPayload,
+): Promise<void> {
+  await presenceApi(`/api/presence/${encodeURIComponent(deviceId)}/cast`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
   })
 }
 

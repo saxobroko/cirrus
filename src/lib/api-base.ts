@@ -14,6 +14,7 @@ import { Capacitor } from '@capacitor/core'
 import type { CloudflareConfig } from '../api/types'
 import { buildCloudflareHeaders, isCloudflareEnabled } from './cloudflare'
 import { activeHostLanBase } from './lan-route'
+import { isTvShell } from './tv-shell'
 
 const STORAGE_KEY = 'cirrus-api-base'
 const CF_STORAGE_KEY = 'cirrus-host-cf'
@@ -24,6 +25,7 @@ export type CirrusHostCf = Pick<
 >
 
 export function isNativeShell(): boolean {
+  if (isTvShell()) return true
   try {
     if (Capacitor.isNativePlatform()) return true
   } catch {

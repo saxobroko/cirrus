@@ -1,0 +1,255 @@
+import Foundation
+import Combine
+
+@MainActor
+final class PlayerModel: ObservableObject {
+    @Published var queue: [PresenceSongDTO] = []
+    @Published var index: Int = 0
+    @Published var isPlaying = false
+    @Published var currentTime: Double = 0
+    @Published var duration: Double = 0
+    @Published var volume: Double = 0.85
+    @Published var muted = false
+    @Published var shuffle = false
+    @Published var repeatMode: String = "all"
+    @Published var statusText: String = "Waiting for a cast from your phone…"
+    @Published var coverURL: URL?
+
+    private let api: CirrusAPI
+    private var server: MusicServerConfig?
+    private let deviceId: String
+    private let deviceName: String
+    private var pollTask: Task<Void, Never>?
+    private var publishTask: Task<Void, Never>?
+    private let player = TvStreamPlayer.shared
+
+    var currentSong: PresenceSongDTO? {
+        guard index >= 0, index < queue.count else { return nil }
+        return queue[index]
+    }
+
+    init(api: CirrusAPI, server: MusicServerConfig?, deviceId: String, deviceName: String) {
+        self.api = api
+        self.server = server
+        self.deviceId = deviceId
+        self.deviceName = deviceName
+
+        player.onStatus = { [weak self] data in
+            Task { @MainActor in
+                self?.handlePlayerStatus(data)
+            }
+        }
+    }
+
+    func start() {
+        pollTask?.cancel()
+        publishTask?.cancel()
+        pollTask = Task { await pollLoop() }
+        publishTask = Task { await publishLoop() }
+        Task {
+            try? await api.registerPresence(deviceId: deviceId, name: deviceName)
+            await publishNow(force: true)
+        }
+    }
+
+    func stop() {
+        pollTask?.cancel()
+        publishTask?.cancel()
+        player.stop()
+    }
+
+    func togglePlay() {
+        if isPlaying { pause() } else { resume() }
+    }
+
+    func pause() {
+        isPlaying = false
+        player.pause()
+        Task { await publishNow(force: true) }
+    }
+
+    func resume() {
+        isPlaying = true
+        player.resume()
+        Task { await publishNow(force: true) }
+    }
+
+    func next() {
+        guard !queue.isEmpty else { return }
+        if index + 1 < queue.count {
+            index += 1
+        } else if repeatMode != "off" {
+            index = 0
+        } else {
+            pause()
+            return
+        }
+        currentTime = 0
+        loadCurrent(autoplay: true)
+    }
+
+    func prev() {
+        if currentTime > 3 {
+            seek(0)
+            return
+        }
+        guard !queue.isEmpty else { return }
+        if index > 0 {
+            index -= 1
+        } else if repeatMode != "off" {
+            index = queue.count - 1
+        }
+        currentTime = 0
+        loadCurrent(autoplay: true)
+    }
+
+    func seek(_ t: Double) {
+        currentTime = max(0, t)
+        player.seek(to: currentTime)
+        Task { await publishNow(force: true) }
+    }
+
+    // MARK: - Cast / commands
+
+    private func applyCast(_ cast: PresenceCastDTO) {
+        guard !cast.songs.isEmpty else { return }
+        queue = cast.songs
+        index = min(max(0, cast.index), queue.count - 1)
+        shuffle = cast.shuffle ?? false
+        if let r = cast.repeatMode, ["off", "all", "one"].contains(r) {
+            repeatMode = r
+        }
+        let start = max(0, cast.startTime ?? 0)
+        currentTime = start
+        duration = queue[index].duration ?? 0
+        statusText = "Playing on \(deviceName)"
+        loadCurrent(autoplay: cast.playing ?? true, position: start > 0.5 ? start : nil)
+    }
+
+    private func handleCommand(_ cmd: PresenceCommandDTO) {
+        switch cmd.type {
+        case "cast":
+            if let cast = cmd.cast { applyCast(cast) }
+        case "play":
+            resume()
+        case "pause":
+            pause()
+        case "toggle":
+            togglePlay()
+        case "next":
+            next()
+        case "prev":
+            prev()
+        case "seek":
+            if let t = cmd.value?.number { seek(t) }
+        case "volume":
+            if let v = cmd.value?.number {
+                volume = min(1, max(0, v))
+                player.setVolume(Float(muted ? 0 : volume))
+            }
+        case "mute":
+            muted = cmd.value?.bool ?? false
+            player.setVolume(Float(muted ? 0 : volume))
+        case "shuffle":
+            shuffle = cmd.value?.bool ?? false
+        case "repeat":
+            if let s = cmd.value?.string, ["off", "all", "one"].contains(s) {
+                repeatMode = s
+            }
+        default:
+            break
+        }
+        Task { await publishNow(force: true) }
+    }
+
+    private func loadCurrent(autoplay: Bool, position: Double? = nil) {
+        guard let song = currentSong, let server else {
+            statusText = server == nil
+                ? "No music server linked to this account"
+                : "Waiting for a cast from your phone…"
+            return
+        }
+        guard let url = api.streamURL(server: server, songId: song.id) else { return }
+        duration = song.duration ?? 0
+        coverURL = api.coverURL(server: server, coverArt: song.coverArt ?? song.albumId)
+        player.play(
+            url: url,
+            headers: [:],
+            songId: song.id,
+            title: song.title,
+            artist: song.artist,
+            album: song.album,
+            artworkUrl: coverURL?.absoluteString,
+            position: position ?? (currentTime > 0.5 ? currentTime : nil),
+            autoplay: autoplay
+        )
+        isPlaying = autoplay
+        statusText = "Playing on \(deviceName)"
+        Task { await publishNow(force: true) }
+    }
+
+    private func handlePlayerStatus(_ data: [String: Any]) {
+        if let pos = data["position"] as? Double { currentTime = pos }
+        if let dur = data["duration"] as? Double, dur > 0 { duration = dur }
+        if let playing = data["playing"] as? Bool { isPlaying = playing }
+        let state = data["state"] as? String
+        if state == "ended" {
+            if repeatMode == "one" {
+                seek(0)
+                resume()
+            } else {
+                next()
+            }
+        } else if state == "next" {
+            next()
+        } else if state == "previous" {
+            prev()
+        }
+    }
+
+    private func pollLoop() async {
+        while !Task.isCancelled {
+            do {
+                let cmds = try await api.pollCommands(deviceId: deviceId)
+                for cmd in cmds {
+                    handleCommand(cmd)
+                }
+            } catch {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        }
+    }
+
+    private func publishLoop() async {
+        while !Task.isCancelled {
+            await publishNow(force: false)
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+    }
+
+    private var lastFingerprint = ""
+
+    private func publishNow(force: Bool) async {
+        let song = currentSong
+        let preview = Array(queue.dropFirst(index + 1).prefix(5))
+        let body = PresenceStateBody(
+            song: song,
+            isPlaying: isPlaying,
+            currentTime: currentTime,
+            duration: duration > 0 ? duration : (song?.duration ?? 0),
+            volume: volume,
+            muted: muted,
+            shuffle: shuffle,
+            repeat: repeatMode,
+            queuePreview: preview
+        )
+        let fp = "\(song?.id ?? "")|\(isPlaying)|\(Int(currentTime))|\(volume)|\(muted)|\(shuffle)|\(repeatMode)"
+        if !force && fp == lastFingerprint { return }
+        lastFingerprint = fp
+        do {
+            try await api.publishState(body, deviceId: deviceId)
+        } catch {
+            // stay quiet — poll loop will keep us alive
+        }
+    }
+}

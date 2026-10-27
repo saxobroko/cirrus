@@ -19,7 +19,13 @@
  * Command endpoints exist for remote control but are unused by lyricstage.
  */
 
-export type PresencePlatform = 'ios' | 'android' | 'web' | 'renderer' | 'unknown'
+export type PresencePlatform =
+  | 'ios'
+  | 'android'
+  | 'web'
+  | 'tvos'
+  | 'renderer'
+  | 'unknown'
 
 /** Minimum song fields lyric clients should rely on for LRCLIB / Subsonic lookup. */
 export type PresenceSong = {
@@ -89,11 +95,25 @@ export type PresenceCommandType =
   | 'shuffle'
   | 'repeat'
   | 'rate'
+  /** Queue hand-off to another Cirrus player (Apple TV, etc.) */
+  | 'cast'
+
+/** Payload for `cast` — phone hands its queue to a presence player. */
+export type PresenceCastPayload = {
+  songs: PresenceSong[]
+  index: number
+  startTime: number
+  playing: boolean
+  repeat: 'off' | 'all' | 'one'
+  shuffle: boolean
+}
 
 export type PresenceCommand = {
   id: string
   type: PresenceCommandType
   value?: number | boolean | string
+  /** Present when `type === 'cast'` */
+  cast?: PresenceCastPayload
   createdAt: number
 }
 
@@ -319,6 +339,7 @@ export function enqueueCommand(
   deviceId: string,
   type: PresenceCommandType,
   value?: number | boolean | string,
+  cast?: PresenceCastPayload,
 ): PresenceCommand | null {
   const d = devices.get(key(userId, deviceId))
   if (!d) return null
@@ -326,6 +347,7 @@ export function enqueueCommand(
     id: makeCommandId(),
     type,
     value,
+    cast,
     createdAt: Date.now(),
   }
   d.lastSeen = Date.now()
@@ -351,6 +373,15 @@ export function enqueueCommand(
     d.commandQueue.splice(0, d.commandQueue.length - MAX_COMMAND_QUEUE)
   }
   return cmd
+}
+
+/** Hand a queue to another Cirrus player (Apple TV). */
+export function enqueueCast(
+  userId: string,
+  deviceId: string,
+  cast: PresenceCastPayload,
+): PresenceCommand | null {
+  return enqueueCommand(userId, deviceId, 'cast', undefined, cast)
 }
 
 /**
