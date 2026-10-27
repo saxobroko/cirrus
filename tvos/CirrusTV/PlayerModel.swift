@@ -15,6 +15,10 @@ final class PlayerModel: ObservableObject {
     @Published var statusText: String = "Waiting for a cast from your phone…"
     @Published var presenceStatus: String = "Connecting…"
     @Published var coverURL: URL?
+    @Published var lyricLines: [LyricLineDTO] = []
+    @Published var lyricsSynced = false
+    @Published var lyricsStatus: String = ""
+    @Published var activeLyricIndex: Int = 0
 
     private let api: CirrusAPI
     private var server: MusicServerConfig?
@@ -22,6 +26,8 @@ final class PlayerModel: ObservableObject {
     private let deviceName: String
     private var pollTask: Task<Void, Never>?
     private var publishTask: Task<Void, Never>?
+    private var lyricsTask: Task<Void, Never>?
+    private var lyricsSongId: String?
     private let player = TvStreamPlayer.shared
 
     var currentSong: PresenceSongDTO? {
@@ -64,6 +70,7 @@ final class PlayerModel: ObservableObject {
     func stop() {
         pollTask?.cancel()
         publishTask?.cancel()
+        lyricsTask?.cancel()
         player.stop()
     }
 
@@ -182,6 +189,7 @@ final class PlayerModel: ObservableObject {
             statusText = server == nil
                 ? "No music server linked to this account"
                 : "Waiting for a cast from your phone…"
+            clearLyrics()
             return
         }
         guard let url = api.streamURL(server: server, songId: song.id) else { return }
@@ -200,11 +208,73 @@ final class PlayerModel: ObservableObject {
         )
         isPlaying = autoplay
         statusText = "Playing on \(deviceName)"
+        loadLyrics(for: song, server: server)
         Task { await publishNow(force: true) }
     }
 
+    private func clearLyrics() {
+        lyricsTask?.cancel()
+        lyricsSongId = nil
+        lyricLines = []
+        lyricsSynced = false
+        activeLyricIndex = 0
+        lyricsStatus = ""
+    }
+
+    private func loadLyrics(for song: PresenceSongDTO, server: MusicServerConfig) {
+        if lyricsSongId == song.id, !lyricLines.isEmpty { return }
+        lyricsTask?.cancel()
+        lyricsSongId = song.id
+        lyricLines = []
+        lyricsSynced = false
+        activeLyricIndex = 0
+        lyricsStatus = "Looking up lyrics…"
+        let songId = song.id
+        lyricsTask = Task {
+            let result = await api.fetchLyrics(server: server, song: song)
+            guard !Task.isCancelled, lyricsSongId == songId else { return }
+            lyricLines = result.lines
+            lyricsSynced = result.synced
+            activeLyricIndex = 0
+            if result.lines.isEmpty {
+                lyricsStatus = "No lyrics for this track"
+            } else {
+                lyricsStatus = ""
+                updateActiveLyric(at: currentTime)
+                let body = PresenceLyricsBody(
+                    songId: songId,
+                    synced: result.synced,
+                    lines: Array(result.lines.prefix(800))
+                )
+                try? await api.publishLyrics(body, deviceId: deviceId)
+            }
+        }
+    }
+
+    private func updateActiveLyric(at time: Double) {
+        guard lyricsSynced, !lyricLines.isEmpty else {
+            activeLyricIndex = 0
+            return
+        }
+        var idx = 0
+        for (i, line) in lyricLines.enumerated() {
+            guard let start = line.start else { continue }
+            if start <= time + 0.08 {
+                idx = i
+            } else {
+                break
+            }
+        }
+        if idx != activeLyricIndex {
+            activeLyricIndex = idx
+        }
+    }
+
     private func handlePlayerStatus(_ data: [String: Any]) {
-        if let pos = data["position"] as? Double { currentTime = pos }
+        if let pos = data["position"] as? Double {
+            currentTime = pos
+            updateActiveLyric(at: pos)
+        }
         if let dur = data["duration"] as? Double, dur > 0 { duration = dur }
         if let playing = data["playing"] as? Bool { isPlaying = playing }
         let state = data["state"] as? String

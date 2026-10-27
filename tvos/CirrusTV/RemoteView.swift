@@ -131,10 +131,32 @@ struct RemoteView: View {
                 .font(.caption.weight(.semibold))
                 .tracking(2)
                 .foregroundStyle(.white.opacity(0.45))
-            Text("Synced lyrics follow once cast — open the stage on your phone for full lyric tools in this release.")
-                .font(.title3)
-                .foregroundStyle(.white.opacity(0.7))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+            if player.lyricLines.isEmpty {
+                Text(player.lyricsStatus.isEmpty
+                       ? (player.currentSong == nil ? "Cast a song to see lyrics" : "No lyrics for this track")
+                       : player.lyricsStatus)
+                    .font(.title3)
+                    .foregroundStyle(.white.opacity(0.55))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 18) {
+                            ForEach(Array(player.lyricLines.enumerated()), id: \.offset) { index, line in
+                                lyricRow(line, active: index == player.activeLyricIndex)
+                                    .id(index)
+                            }
+                        }
+                        .padding(.vertical, 8)
+                    }
+                    .onChange(of: player.activeLyricIndex) { _, idx in
+                        withAnimation(.easeInOut(duration: 0.35)) {
+                            proxy.scrollTo(idx, anchor: .center)
+                        }
+                    }
+                }
+            }
         }
         .padding(28)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -142,6 +164,24 @@ struct RemoteView: View {
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .fill(Color.white.opacity(0.08))
         )
+        .focusSection()
+    }
+
+    private func lyricRow(_ line: LyricLineDTO, active: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(line.text)
+                .font(.system(size: active ? 36 : 28, weight: active ? .bold : .regular))
+                .foregroundStyle(.white.opacity(active ? 1 : 0.38))
+                .multilineTextAlignment(.leading)
+            if let tr = line.translation, !tr.isEmpty {
+                Text(tr)
+                    .font(.system(size: active ? 24 : 20, weight: .regular))
+                    .foregroundStyle(.white.opacity(active ? 0.7 : 0.28))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .scaleEffect(active ? 1.02 : 1, anchor: .leading)
+        .animation(.easeInOut(duration: 0.25), value: active)
     }
 
     private func formatTime(_ t: Double) -> String {

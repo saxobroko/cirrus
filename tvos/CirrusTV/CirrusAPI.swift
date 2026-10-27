@@ -164,6 +164,45 @@ struct PresenceStateBody: Encodable {
     var queuePreview: [PresenceSongDTO]?
 }
 
+struct LyricLineDTO: Codable, Equatable, Identifiable {
+    var id: String { "\(start ?? -1)|\(text)" }
+    var start: Double?
+    var text: String
+    var translation: String?
+
+    enum CodingKeys: String, CodingKey { case start, text, translation }
+
+    init(start: Double? = nil, text: String, translation: String? = nil) {
+        self.start = start
+        self.text = text
+        self.translation = translation
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        text = (try? c.decode(String.self, forKey: .text)) ?? ""
+        translation = try? c.decode(String.self, forKey: .translation)
+        if let d = try? c.decode(Double.self, forKey: .start) {
+            start = d
+        } else if let i = try? c.decode(Int.self, forKey: .start) {
+            start = Double(i)
+        } else {
+            start = nil
+        }
+    }
+}
+
+struct LyricsResultDTO {
+    var lines: [LyricLineDTO]
+    var synced: Bool
+}
+
+struct PresenceLyricsBody: Encodable {
+    var songId: String
+    var synced: Bool
+    var lines: [LyricLineDTO]
+}
+
 final class CirrusAPI {
     var baseURL: URL
     var token: String?
@@ -197,7 +236,6 @@ final class CirrusAPI {
             let platform: String
         }
         // Prefer tvos; fall back to web if the server build predates that platform.
-        // Ignore response body — server device objects aren't flat string maps.
         do {
             try await sendVoid(
                 "POST",
@@ -216,6 +254,11 @@ final class CirrusAPI {
     func publishState(_ state: PresenceStateBody, deviceId: String) async throws {
         let enc = deviceId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? deviceId
         try await sendVoid("PUT", "/api/presence/\(enc)/state", body: state)
+    }
+
+    func publishLyrics(_ body: PresenceLyricsBody, deviceId: String) async throws {
+        let enc = deviceId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? deviceId
+        try await sendVoid("PUT", "/api/presence/\(enc)/lyrics", body: body)
     }
 
     func pollCommands(deviceId: String, waitMs: Int = 25_000) async throws -> [PresenceCommandDTO] {
@@ -240,6 +283,260 @@ final class CirrusAPI {
             "maxBitRate": "320",
         ])
     }
+
+    /// OpenSubsonic structured lyrics, then classic artist/title fallback.
+    func fetchLyrics(server: MusicServerConfig, song: PresenceSongDTO) async -> LyricsResultDTO {
+        if let structured = await fetchStructuredLyrics(server: server, songId: song.id, duration: song.duration) {
+            return structured
+        }
+        if let plain = await fetchPlainLyrics(
+            server: server,
+            artist: song.artist ?? "",
+            title: song.title
+        ) {
+            return plain
+        }
+        return LyricsResultDTO(lines: [], synced: false)
+    }
+
+    // MARK: - Lyrics fetch
+
+    private struct StructuredLine: Decodable {
+        var start: Double?
+        var value: String?
+        enum CodingKeys: String, CodingKey { case start, value }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            value = try? c.decode(String.self, forKey: .value)
+            if let d = try? c.decode(Double.self, forKey: .start) {
+                start = d
+            } else if let i = try? c.decode(Int.self, forKey: .start) {
+                start = Double(i)
+            } else {
+                start = nil
+            }
+        }
+    }
+
+    private struct StructuredEntry: Decodable {
+        var lang: String?
+        var kind: String?
+        var synced: Bool?
+        var line: [StructuredLine]?
+    }
+
+    private func fetchStructuredLyrics(
+        server: MusicServerConfig,
+        songId: String,
+        duration: Double?
+    ) async -> LyricsResultDTO? {
+        struct Envelope: Decodable {
+            var subsonicResponse: Inner?
+            enum CodingKeys: String, CodingKey {
+                case subsonicResponse = "subsonic-response"
+            }
+            struct Inner: Decodable {
+                var status: String?
+                var lyricsList: LyricsList?
+                struct LyricsList: Decodable {
+                    var structuredLyrics: [StructuredEntry]?
+                }
+            }
+        }
+        guard let url = mediaURL(server: server, action: "getLyricsBySongId.view", params: [
+            "id": songId,
+            "enhanced": "true",
+        ]) else { return nil }
+        guard let data = try? await URLSession.shared.data(from: url).0,
+              let env = try? JSONDecoder().decode(Envelope.self, from: data),
+              let entries = env.subsonicResponse?.lyricsList?.structuredLyrics,
+              !entries.isEmpty
+        else { return nil }
+
+        let withLines = entries.filter { !($0.line ?? []).isEmpty }
+        guard !withLines.isEmpty else { return nil }
+        let primaryIndex = withLines.firstIndex(where: {
+            let k = ($0.kind ?? "main").lowercased()
+            return k.isEmpty || k == "main"
+        }) ?? 0
+        let primary = withLines[primaryIndex]
+
+        var lines = Self.mapStructured(primary.line ?? [], duration: duration)
+        lines = Self.mergePairedTranslations(lines)
+        guard !lines.isEmpty else { return nil }
+
+        if let secondary = withLines.enumerated().first(where: { idx, entry in
+            idx != primaryIndex && {
+                let k = (entry.kind ?? "").lowercased()
+                return k == "translation" || k == "pronunciation"
+            }()
+        })?.element {
+            let secondaryLines = Self.mapStructured(secondary.line ?? [], duration: duration)
+            lines = Self.attachTranslation(lines, secondaryLines)
+        }
+
+        let synced = lines.contains { $0.start != nil }
+        return LyricsResultDTO(lines: lines, synced: synced)
+    }
+
+    private func fetchPlainLyrics(
+        server: MusicServerConfig,
+        artist: String,
+        title: String
+    ) async -> LyricsResultDTO? {
+        struct Envelope: Decodable {
+            var subsonicResponse: Inner?
+            enum CodingKeys: String, CodingKey {
+                case subsonicResponse = "subsonic-response"
+            }
+            struct Inner: Decodable {
+                var lyrics: Lyrics?
+                struct Lyrics: Decodable {
+                    var value: String?
+                }
+            }
+        }
+        guard let url = mediaURL(server: server, action: "getLyrics.view", params: [
+            "artist": artist,
+            "title": title,
+        ]) else { return nil }
+        guard let data = try? await URLSession.shared.data(from: url).0,
+              let env = try? JSONDecoder().decode(Envelope.self, from: data),
+              let text = env.subsonicResponse?.lyrics?.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty
+        else { return nil }
+
+        if let parsed = Self.parseLRC(text), !parsed.isEmpty {
+            return LyricsResultDTO(lines: parsed, synced: parsed.contains { $0.start != nil })
+        }
+        let lines = text
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .map { LyricLineDTO(text: $0) }
+        guard !lines.isEmpty else { return nil }
+        return LyricsResultDTO(lines: lines, synced: false)
+    }
+
+    private static func mapStructured(_ lines: [StructuredLine], duration: Double?) -> [LyricLineDTO] {
+        let mapped = lines.compactMap { line -> LyricLineDTO? in
+            let text = (line.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return nil }
+            return LyricLineDTO(start: line.start, text: text)
+        }
+        return normalizeStarts(mapped, duration: duration)
+    }
+
+    /// OpenSubsonic uses ms; some servers send seconds. Match web client heuristics.
+    private static func normalizeStarts(_ lines: [LyricLineDTO], duration: Double?) -> [LyricLineDTO] {
+        let starts = lines.compactMap(\.start).filter { $0.isFinite }
+        guard let max = starts.max() else { return lines }
+        let dur = duration ?? 0
+        let looksLikeSeconds = max <= 600 && (dur <= 0 || max <= dur * 1.35)
+        if looksLikeSeconds && max < 1000 {
+            if dur > 0 && max > dur * 2 {
+                return lines.map { l in
+                    guard let s = l.start else { return l }
+                    return LyricLineDTO(start: s / 1000, text: l.text, translation: l.translation)
+                }
+            }
+            return lines
+        }
+        return lines.map { l in
+            guard let s = l.start else { return l }
+            return LyricLineDTO(start: s / 1000, text: l.text, translation: l.translation)
+        }
+    }
+
+    private static func mergePairedTranslations(_ lines: [LyricLineDTO]) -> [LyricLineDTO] {
+        guard !lines.isEmpty else { return lines }
+        var out: [LyricLineDTO] = []
+        var i = 0
+        while i < lines.count {
+            var cur = lines[i]
+            if cur.translation == nil, cur.text.contains("||") {
+                let parts = cur.text.components(separatedBy: "||")
+                if parts.count >= 2 {
+                    let primary = parts[0].trimmingCharacters(in: .whitespaces)
+                    let secondary = parts[1].trimmingCharacters(in: .whitespaces)
+                    if !primary.isEmpty, !secondary.isEmpty {
+                        cur = LyricLineDTO(start: cur.start, text: primary, translation: secondary)
+                    }
+                }
+            }
+            if cur.translation == nil,
+               i + 1 < lines.count,
+               let a = cur.start,
+               let b = lines[i + 1].start,
+               abs(a - b) <= 0.08,
+               !cur.text.isEmpty,
+               !lines[i + 1].text.isEmpty,
+               cur.text != lines[i + 1].text
+            {
+                out.append(LyricLineDTO(start: cur.start, text: cur.text, translation: lines[i + 1].text))
+                i += 2
+                continue
+            }
+            out.append(cur)
+            i += 1
+        }
+        return out
+    }
+
+    private static func attachTranslation(_ primary: [LyricLineDTO], _ secondary: [LyricLineDTO]) -> [LyricLineDTO] {
+        guard !primary.isEmpty, !secondary.isEmpty else { return primary }
+        if primary.count == secondary.count {
+            return zip(primary, secondary).map { p, s in
+                LyricLineDTO(start: p.start, text: p.text, translation: p.translation ?? s.text)
+            }
+        }
+        return primary.map { p in
+            guard let start = p.start, p.translation == nil else { return p }
+            var best: LyricLineDTO?
+            var bestDelta = Double.infinity
+            for s in secondary {
+                guard let ss = s.start else { continue }
+                let d = abs(ss - start)
+                if d < bestDelta {
+                    bestDelta = d
+                    best = s
+                }
+            }
+            guard let match = best, bestDelta <= 0.35 else { return p }
+            return LyricLineDTO(start: p.start, text: p.text, translation: match.text)
+        }
+    }
+
+    private static func parseLRC(_ text: String) -> [LyricLineDTO]? {
+        let pattern = #"^\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\](.*)$"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        var lines: [LyricLineDTO] = []
+        for raw in text.components(separatedBy: .newlines) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { continue }
+            let range = NSRange(line.startIndex..<line.endIndex, in: line)
+            guard let match = regex.firstMatch(in: line, range: range),
+                  let minR = Range(match.range(at: 1), in: line),
+                  let secR = Range(match.range(at: 2), in: line),
+                  let textR = Range(match.range(at: 4), in: line)
+            else { continue }
+            let minutes = Double(line[minR]) ?? 0
+            let seconds = Double(line[secR]) ?? 0
+            var frac = 0.0
+            if match.range(at: 3).location != NSNotFound,
+               let fracR = Range(match.range(at: 3), in: line) {
+                let digits = String(line[fracR])
+                let padded = digits.count == 1 ? digits + "00" : (digits.count == 2 ? digits + "0" : digits)
+                frac = (Double(padded) ?? 0) / 1000
+            }
+            let body = String(line[textR]).trimmingCharacters(in: .whitespaces)
+            guard !body.isEmpty else { continue }
+            lines.append(LyricLineDTO(start: minutes * 60 + seconds + frac, text: body))
+        }
+        return lines.isEmpty ? nil : lines
+    }
+
+    // MARK: - Media / HTTP
 
     private func mediaURL(server: MusicServerConfig, action: String, params: [String: String]) -> URL? {
         let root = baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
