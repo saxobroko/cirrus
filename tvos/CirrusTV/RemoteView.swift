@@ -128,10 +128,12 @@ struct RemoteView: View {
     }
 
     private var dock: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 22) {
             progress
             transport
+                .frame(height: 76)
             volumeRow
+                .frame(height: 36)
         }
         .frame(maxWidth: .infinity)
     }
@@ -184,16 +186,20 @@ struct RemoteView: View {
 
     private var playButton: some View {
         Button { player.togglePlay() } label: {
-            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                .font(.system(size: 28, weight: .bold))
-                .foregroundStyle(Color(red: 0.04, green: 0.04, blue: 0.05))
-                .offset(x: player.isPlaying ? 0 : 2)
-                .frame(width: 68, height: 68)
-                .background(Circle().fill(Color.white))
-                .scaleEffect(focused == .play ? 1.08 : 1)
-                .shadow(color: .white.opacity(focused == .play ? 0.35 : 0), radius: 16)
+            ZStack {
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 64, height: 64)
+                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 26, weight: .bold))
+                    .foregroundStyle(.black)
+                    .offset(x: player.isPlaying ? 0 : 1.5)
+            }
+            .frame(width: 80, height: 80)
+            .scaleEffect(focused == .play ? 1.1 : 1)
+            .opacity(focused == .play ? 1 : 0.96)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RemotePlainButtonStyle())
         .focused($focused, equals: .play)
         .focusEffectDisabled()
     }
@@ -211,7 +217,7 @@ struct RemoteView: View {
                     .frame(width: 36, height: 36)
                     .scaleEffect(focused == .mute ? 1.12 : 1)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(RemotePlainButtonStyle())
             .focused($focused, equals: .mute)
             .focusEffectDisabled()
 
@@ -277,7 +283,7 @@ struct RemoteView: View {
                 .scaleEffect(focused == field ? 1.12 : 1)
                 .opacity(on ? 1 : 0.9)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RemotePlainButtonStyle())
         .focused($focused, equals: field)
         .focusEffectDisabled()
     }
@@ -321,7 +327,7 @@ struct RemoteView: View {
                             .frame(minWidth: 52, minHeight: 32)
                             .opacity(focused == .offsetReset ? 1 : (player.lyricOffset == 0 ? 0.45 : 0.85))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(RemotePlainButtonStyle())
                     .focused($focused, equals: .offsetReset)
                     .focusEffectDisabled()
                     .disabled(player.lyricOffset == 0)
@@ -346,7 +352,7 @@ struct RemoteView: View {
                             )
                         )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(RemotePlainButtonStyle())
                 .focused($focused, equals: .follow)
                 .focusEffectDisabled()
                 .foregroundStyle(.white.opacity(player.followLyrics ? 1 : 0.7))
@@ -361,7 +367,7 @@ struct RemoteView: View {
                 .frame(width: 36, height: 32)
                 .opacity(focused == field ? 1 : 0.75)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RemotePlainButtonStyle())
         .focused($focused, equals: field)
         .focusEffectDisabled()
     }
@@ -429,5 +435,13 @@ struct RemoteView: View {
     private func formatOffset(_ o: Double) -> String {
         let sign = o > 0 ? "+" : ""
         return String(format: "%@%.1fs", sign, o)
+    }
+}
+
+/// Strip tvOS default platters so chrome matches the web remote.
+private struct RemotePlainButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.7 : 1)
     }
 }
