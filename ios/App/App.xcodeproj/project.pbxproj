@@ -30,10 +30,17 @@
 		DA1E779266F9193E569D8E6D /* CarPlayPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECF751F8D51E7B7F50591A9B /* CarPlayPlugin.swift */; };
 		08D61026630AFBDE2D283E01 /* CarPlayArtwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11902D5A7AC3117BDA363C2 /* CarPlayArtwork.swift */; };
 		A1D0C0DE00000000000000A1 /* AudioRoutePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0DE00000000000000A2 /* AudioRoutePlugin.swift */; };
+		A1D0C0DE00000000000000F1 /* AudioSessionCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0DE00000000000000F2 /* AudioSessionCoordinator.swift */; };
+		A1D0C0DE0000000000000101 /* NativeStreamPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0DE0000000000000102 /* NativeStreamPlayer.swift */; };
+		A1D0C0DE0000000000000111 /* CarPlaySessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0DE0000000000000112 /* CarPlaySessionStore.swift */; };
+		A1D0C0DE0000000000000121 /* NativeSubsonicClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0DE0000000000000122 /* NativeSubsonicClient.swift */; };
 		A1D0C0DE00000000000000B1 /* VolumeButtonsPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0DE00000000000000B2 /* VolumeButtonsPlugin.swift */; };
 		A1D0C0DE00000000000000C1 /* OfflineMediaPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0DE00000000000000C2 /* OfflineMediaPlugin.swift */; };
 		A1D0C0DE00000000000000D1 /* OnDeviceAIPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0DE00000000000000D2 /* OnDeviceAIPlugin.swift */; };
+		A1D0C0DE00000000000000E1 /* OrientationPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0DE00000000000000E2 /* OrientationPlugin.swift */; };
 		BEF23703E5B0F39F59559A06 /* CarPlaySceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3D0AEE22277F2AEDF4FFD36 /* CarPlaySceneDelegate.swift */; };
+		A1PRIVACY0000000000000A1 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A1PRIVACY0000000000000A2 /* PrivacyInfo.xcprivacy */; };
+		A1PRIVACY0000000000000W1 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A1PRIVACY0000000000000W2 /* PrivacyInfo.xcprivacy */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -76,6 +83,9 @@
 		50B271D01FEDC1A000F3C39B /* public */ = {isa = PBXFileReference; lastKnownFileType = folder; path = public; sourceTree = "<group>"; };
 		90E200DEFDC069CCABAE992A /* CirrusWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = CirrusWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		958DCC722DB07C7200EA8C5F /* debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = debug.xcconfig; path = ../debug.xcconfig; sourceTree = SOURCE_ROOT; };
+		A1RELEASE0000000000000C1 /* release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = release.xcconfig; path = ../release.xcconfig; sourceTree = SOURCE_ROOT; };
+		A1PRIVACY0000000000000A2 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		A1PRIVACY0000000000000W2 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		A2D98377D2A046F18A5B82C6 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		CD3DECC3426AA9C56E369392 /* CirrusWidget.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = CirrusWidget.entitlements; sourceTree = "<group>"; };
 		D2911E721111A5B7BF6F74F1 /* NowPlayingStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NowPlayingStore.swift; sourceTree = "<group>"; };
@@ -87,9 +97,14 @@
 		ECF751F8D51E7B7F50591A9B /* CarPlayPlugin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CarPlayPlugin.swift; sourceTree = "<group>"; };
 		F11902D5A7AC3117BDA363C2 /* CarPlayArtwork.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CarPlayArtwork.swift; sourceTree = "<group>"; };
 		A1D0C0DE00000000000000A2 /* AudioRoutePlugin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AudioRoutePlugin.swift; sourceTree = "<group>"; };
+		A1D0C0DE00000000000000F2 /* AudioSessionCoordinator.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AudioSessionCoordinator.swift; sourceTree = "<group>"; };
+		A1D0C0DE0000000000000102 /* NativeStreamPlayer.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NativeStreamPlayer.swift; sourceTree = "<group>"; };
+		A1D0C0DE0000000000000112 /* CarPlaySessionStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CarPlaySessionStore.swift; sourceTree = "<group>"; };
+		A1D0C0DE0000000000000122 /* NativeSubsonicClient.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NativeSubsonicClient.swift; sourceTree = "<group>"; };
 		A1D0C0DE00000000000000B2 /* VolumeButtonsPlugin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = VolumeButtonsPlugin.swift; sourceTree = "<group>"; };
 		A1D0C0DE00000000000000C2 /* OfflineMediaPlugin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = OfflineMediaPlugin.swift; sourceTree = "<group>"; };
 		A1D0C0DE00000000000000D2 /* OnDeviceAIPlugin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = OnDeviceAIPlugin.swift; sourceTree = "<group>"; };
+		A1D0C0DE00000000000000E2 /* OrientationPlugin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = OrientationPlugin.swift; sourceTree = "<group>"; };
 		A3D0AEE22277F2AEDF4FFD36 /* CarPlaySceneDelegate.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CarPlaySceneDelegate.swift; sourceTree = "<group>"; };
 		DCCCD7878A36A3CA345E85EA /* App-CarPlay.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "App-CarPlay.entitlements"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -118,6 +133,7 @@
 			isa = PBXGroup;
 			children = (
 				958DCC722DB07C7200EA8C5F /* debug.xcconfig */,
+				A1RELEASE0000000000000C1 /* release.xcconfig */,
 				504EC3061FED79650016851F /* App */,
 				504EC3051FED79650016851F /* Products */,
 				F8B793AA726D142C50B5C8B6 /* Shared */,
@@ -144,6 +160,7 @@
 				504EC30E1FED79650016851F /* Assets.xcassets */,
 				504EC3101FED79650016851F /* LaunchScreen.storyboard */,
 				504EC3131FED79650016851F /* Info.plist */,
+				A1PRIVACY0000000000000A2 /* PrivacyInfo.xcprivacy */,
 				2FAD9762203C412B000D30F8 /* config.xml */,
 				50B271D01FEDC1A000F3C39B /* public */,
 				EE754BE0CCFF49FCAA093A44 /* SceneDelegate.swift */,
@@ -154,9 +171,14 @@
 				ECF751F8D51E7B7F50591A9B /* CarPlayPlugin.swift */,
 				F11902D5A7AC3117BDA363C2 /* CarPlayArtwork.swift */,
 				A1D0C0DE00000000000000A2 /* AudioRoutePlugin.swift */,
+				A1D0C0DE00000000000000F2 /* AudioSessionCoordinator.swift */,
+				A1D0C0DE0000000000000102 /* NativeStreamPlayer.swift */,
+				A1D0C0DE0000000000000112 /* CarPlaySessionStore.swift */,
+				A1D0C0DE0000000000000122 /* NativeSubsonicClient.swift */,
 				A1D0C0DE00000000000000B2 /* VolumeButtonsPlugin.swift */,
 				A1D0C0DE00000000000000C2 /* OfflineMediaPlugin.swift */,
 				A1D0C0DE00000000000000D2 /* OnDeviceAIPlugin.swift */,
+				A1D0C0DE00000000000000E2 /* OrientationPlugin.swift */,
 				A3D0AEE22277F2AEDF4FFD36 /* CarPlaySceneDelegate.swift */,
 				DCCCD7878A36A3CA345E85EA /* App-CarPlay.entitlements */,
 			);
@@ -185,6 +207,7 @@
 				FAA1B192238B0427C3FA2A57 /* CirrusWidgetBundle.swift */,
 				E6A38ADBD525461EEF0348F6 /* NowPlayingWidget.swift */,
 				A2D98377D2A046F18A5B82C6 /* Info.plist */,
+				A1PRIVACY0000000000000W2 /* PrivacyInfo.xcprivacy */,
 				CD3DECC3426AA9C56E369392 /* CirrusWidget.entitlements */,
 			);
 			name = CirrusWidget;
@@ -291,6 +314,7 @@
 				50379B232058CBB4000EE86E /* capacitor.config.json in Resources */,
 				504EC30D1FED79650016851F /* Main.storyboard in Resources */,
 				2FAD9763203C412B000D30F8 /* config.xml in Resources */,
+				A1PRIVACY0000000000000A1 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -298,6 +322,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A1PRIVACY0000000000000W1 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -314,9 +339,14 @@
 				C19ABDA0635D88F1FE77A76F /* CirrusBridgeViewController.swift in Sources */,
 				973352F155263BB994B3932F /* CirrusWebHost.swift in Sources */,
 				A1D0C0DE00000000000000A1 /* AudioRoutePlugin.swift in Sources */,
+				A1D0C0DE00000000000000F1 /* AudioSessionCoordinator.swift in Sources */,
+				A1D0C0DE0000000000000101 /* NativeStreamPlayer.swift in Sources */,
+				A1D0C0DE0000000000000111 /* CarPlaySessionStore.swift in Sources */,
+				A1D0C0DE0000000000000121 /* NativeSubsonicClient.swift in Sources */,
 				A1D0C0DE00000000000000B1 /* VolumeButtonsPlugin.swift in Sources */,
 				A1D0C0DE00000000000000C1 /* OfflineMediaPlugin.swift in Sources */,
 				A1D0C0DE00000000000000D1 /* OnDeviceAIPlugin.swift in Sources */,
+				A1D0C0DE00000000000000E1 /* OrientationPlugin.swift in Sources */,
 				DA1E779266F9193E569D8E6D /* CarPlayPlugin.swift in Sources */,
 				08D61026630AFBDE2D283E01 /* CarPlayArtwork.swift in Sources */,
 				BEF23703E5B0F39F59559A06 /* CarPlaySceneDelegate.swift in Sources */,
@@ -374,7 +404,7 @@
 				CODE_SIGN_ENTITLEMENTS = CirrusWidget/CirrusWidget.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 13;
 				DEVELOPMENT_TEAM = F2AHYWP9BX;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = CirrusWidget/Info.plist;
@@ -384,14 +414,14 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.1.1;
+				MARKETING_VERSION = 1.1.2;
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.saxonbrooker.cirrus.CirrusWidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Debug;
 		};
@@ -402,7 +432,7 @@
 				CODE_SIGN_ENTITLEMENTS = CirrusWidget/CirrusWidget.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 13;
 				DEVELOPMENT_TEAM = F2AHYWP9BX;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = CirrusWidget/Info.plist;
@@ -412,14 +442,14 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.1.1;
+				MARKETING_VERSION = 1.1.2;
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.saxonbrooker.cirrus.CirrusWidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 				VALIDATE_PRODUCT = YES;
 			};
 			name = Release;
@@ -484,6 +514,7 @@
 		};
 		504EC3151FED79650016851F /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A1RELEASE0000000000000C1 /* release.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;
@@ -542,7 +573,7 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "App/App-CarPlay.entitlements";
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 13;
 				DEVELOPMENT_TEAM = F2AHYWP9BX;
 				INFOPLIST_FILE = App/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Cirrus;
@@ -552,14 +583,14 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.1.1;
+				MARKETING_VERSION = 1.1.2;
 				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" \"-DDEBUG\"";
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.saxonbrooker.cirrus;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Debug;
 		};
@@ -571,7 +602,7 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "App/App-CarPlay.entitlements";
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 13;
 				DEVELOPMENT_TEAM = F2AHYWP9BX;
 				INFOPLIST_FILE = App/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Cirrus;
@@ -581,13 +612,13 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.1.1;
+				MARKETING_VERSION = 1.1.2;
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.saxonbrooker.cirrus;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Release;
 		};

@@ -71,13 +71,13 @@ public class NowPlayingWidgetPlugin: CAPPlugin, CAPBridgedPlugin {
                   let scaled = Self.downscale(image, to: Self.artworkPixels),
                   let jpeg = scaled.jpegData(compressionQuality: 0.85),
                   let url = NowPlayingStore.artworkURL else {
-                call.reject("Could not decode artwork")
+                DispatchQueue.main.async { call.reject("Could not decode artwork") }
                 return
             }
             do {
                 try jpeg.write(to: url, options: .atomic)
             } catch {
-                call.reject("Could not write artwork", nil, error)
+                DispatchQueue.main.async { call.reject("Could not write artwork", nil, error) }
                 return
             }
             NowPlayingStore.saveArtwork(
@@ -86,7 +86,7 @@ public class NowPlayingWidgetPlugin: CAPPlugin, CAPBridgedPlugin {
             if NowPlayingStore.load()?.songId == songId {
                 NowPlayingStore.reloadWidgets()
             }
-            call.resolve()
+            DispatchQueue.main.async { call.resolve() }
         }
     }
 

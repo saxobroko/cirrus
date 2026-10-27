@@ -1,8 +1,9 @@
 import CarPlay
 import UIKit
 
-/// CarPlay audio UI: browse tabs built from pages the web player returns,
-/// plus the system Now Playing screen (fed by WebKit's Media Session).
+/// CarPlay audio UI. Browse/play go through CarPlayBridge (web when ready,
+/// native Subsonic + AVPlayer otherwise). Now Playing is driven by
+/// NativeStreamPlayer / Media Session.
 class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
     private struct Tab {
         let node: String
@@ -27,6 +28,21 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
         didConnect interfaceController: CPInterfaceController
     ) {
         self.interfaceController = interfaceController
+        AudioSessionCoordinator.prepareForCarPlay()
+        // Flip native-only mode before any browse/play; also notifies JS so
+        // HTML5 is muted even if AVAudioSession doesn't report .carAudio.
+        CarPlayBridge.shared.setSceneConnected(true)
+        CarPlayDiagnostics.log("scene", "connected")
+        CarPlayDiagnostics.noteAudio()
+        // CarPlay synthesizes a remote `play` on connect — suppress so a paused
+        // phone doesn't suddenly start in the car. Explicit CarPlay taps still
+        // go through NativeSubsonicClient.play (not MPRemoteCommandCenter).
+        NativeStreamPlayer.shared.suppressRemotePlay(until: Date().addingTimeInterval(2.5))
+        // Don't keep AirPlay/AVR as an external route while the car UI is up.
+        NativeStreamPlayer.shared.setAllowsExternalPlayback(false)
+        // Only transfer if the phone was already playing — never surprise-start.
+        NativeSubsonicClient.adoptPhoneNowPlaying()
+        // Best-effort phone scene for session sync later — not required to browse.
         CirrusWebHost.shared.ensureRunning()
 
         let templates = tabs.map { tab -> CPListTemplate in
@@ -56,6 +72,9 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
     ) {
         CPNowPlayingTemplate.shared.remove(self)
         CarPlayBridge.shared.onInvalidate = nil
+        CarPlayBridge.shared.setSceneConnected(false)
+        NativeStreamPlayer.shared.setAllowsExternalPlayback(true)
+        CarPlayDiagnostics.log("scene", "disconnected")
         tabTemplates.removeAll()
         self.interfaceController = nil
     }
@@ -116,12 +135,17 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
     }
 
     private func play(_ target: [String: Any], completion: @escaping () -> Void) {
+        let node = target["node"] as? String ?? "?"
+        let songId = target["songId"] as? String ?? ""
+        CarPlayDiagnostics.log("play-tap", "node=\(node) songId=\(songId) keys=\(target.keys.sorted())")
         CarPlayBridge.shared.request("play", target) { [weak self] result in
             completion()
             switch result {
             case .success:
+                CarPlayDiagnostics.log("play-tap", "bridge ok → now playing")
                 self?.showNowPlaying()
             case .failure(let failure):
+                CarPlayDiagnostics.log("play-tap", "bridge fail: \(failure.message)")
                 self?.showError(failure.message)
             }
         }

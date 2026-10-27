@@ -29,7 +29,12 @@ let version = 0
 const listeners = new Set<() => void>()
 
 let intervalId: number | null = null
-let readPosition: (() => number | null) | null = null
+/** Last reader wins; teardown restores the previous one (overlay over PlayerBar). */
+const readStack: Array<() => number | null> = []
+
+function activeRead(): (() => number | null) | null {
+  return readStack[readStack.length - 1] ?? null
+}
 
 function emit() {
   version++
@@ -68,14 +73,15 @@ export function publishClock(t: number) {
 }
 
 /**
- * Point the clock at the element that owns playback. Only PlayerBar calls
- * this; `read` returns the current position, or null to skip the tick (for
- * example while the user has hold of the seek bar). Returns a teardown.
+ * Point the clock at the element that owns playback. PlayerBar and the
+ * remote stage both call this; readers stack so an overlay can tear down
+ * without killing the player underneath. `read` returns the current
+ * position, or null to skip the tick (e.g. while dragging the seek bar).
  */
 export function startClock(read: () => number | null): () => void {
-  readPosition = read
+  readStack.push(read)
   intervalId ??= window.setInterval(() => {
-    const next = readPosition?.()
+    const next = activeRead()?.()
     if (next == null) return
     if (Math.abs(next - time) < EPSILON) {
       timeAt = Date.now()
@@ -86,8 +92,9 @@ export function startClock(read: () => number | null): () => void {
     emit()
   }, TICK_MS)
   return () => {
-    readPosition = null
-    if (intervalId != null) {
+    const idx = readStack.lastIndexOf(read)
+    if (idx >= 0) readStack.splice(idx, 1)
+    if (readStack.length === 0 && intervalId != null) {
       window.clearInterval(intervalId)
       intervalId = null
     }

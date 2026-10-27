@@ -7,7 +7,7 @@ import {
   setStoredApiBase,
   validateApiBaseUrl,
 } from '../lib/api-base'
-import { cirrusFetch } from '../lib/cirrus-fetch'
+import { cirrusFetch, type CirrusFetchInit } from '../lib/cirrus-fetch'
 import { activeHostLanBase, reportLanFailure } from '../lib/lan-route'
 import { NetworkError } from '../lib/network'
 
@@ -29,7 +29,7 @@ export function setToken(token: string | null) {
   }
 }
 
-export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+export async function api<T>(path: string, init?: CirrusFetchInit): Promise<T> {
   const token = getToken()
   const url = apiUrl(path)
   const headers: Record<string, string> = {
@@ -250,6 +250,30 @@ export async function adminLibraryScan(force = false) {
   })
 }
 
+export type AdminAppSettings = {
+  musicbrainzUrl: string
+  musicdashConfigured: boolean
+  envDefaultMusicbrainzUrl: string | null
+}
+
+export function adminGetSettings() {
+  return api<AdminAppSettings>('/api/admin/settings')
+}
+
+export function adminPutSettings(body: { musicbrainzUrl: string }) {
+  return api<{ musicbrainzUrl: string }>('/api/admin/settings', {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  })
+}
+
+export function adminProbeMusicBrainz(url: string) {
+  return api<{ ok: boolean; ms: number; error?: string }>('/api/admin/settings/musicbrainz-probe', {
+    method: 'POST',
+    body: JSON.stringify({ url }),
+  })
+}
+
 export interface ImportNavidromeReport {
   ok: boolean
   stars: {
@@ -394,6 +418,11 @@ export async function changePassword(currentPassword: string, newPassword: strin
     method: 'POST',
     body: JSON.stringify({ currentPassword, newPassword }),
   })
+}
+
+/** Permanently delete the signed-in Cirrus account on this host. */
+export async function deleteMyAccount() {
+  return api<{ ok: boolean }>('/api/me', { method: 'DELETE' })
 }
 
 export function logout() {

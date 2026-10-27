@@ -82,9 +82,26 @@ import {
   isCasting,
   rendererSeek,
   rendererTime,
+  returnToPhone,
   useOutputStore,
 } from '../lib/renderer-output'
-import { initCastKeepalive } from '../lib/cast-keepalive'
+import { initCastKeepalive, watchAudioRoute } from '../lib/cast-keepalive'
+import {
+  isNativeStreamPlayerAvailable,
+  nativePause,
+  nativePlay,
+  nativeReplace,
+  nativeResume,
+  nativeSeek,
+  nativeSetVolume,
+  nativeStatus,
+  nativeStop,
+  shouldUseNativeAudioEngine,
+  watchNativePlayer,
+} from '../lib/native-stream-player'
+import { nativeMediaHeaders } from '../api/subsonic'
+import { getToken } from '../api/account'
+import { getHostAccessHeaders } from '../lib/api-base'
 import {
   IconPlay,
   IconPause,
@@ -105,6 +122,15 @@ import { BottomSheet } from './BottomSheet'
 import { OutputPicker } from './OutputPicker'
 import { QueuePanel } from './QueuePanel'
 import { NowPlaying } from './NowPlaying'
+import { NowPlayingStage } from './NowPlayingStage'
+import {
+  isDeviceLandscape,
+  isLandscapeViewport,
+  onOrientationChange,
+  setLandscapeAllowed,
+} from '../lib/orientation'
+
+type StageSource = 'button' | 'landscape'
 
 /**
  * Progress row. Split out of PlayerBar and subscribed to the clock directly
@@ -337,6 +363,25 @@ export function PlayerBar() {
   const losslessOnLan = usePrefsStore((s) => s.losslessOnLan)
   /** Audio is coming out of a DLNA receiver — local <audio> stays idle */
   const casting = useOutputStore((s) => Boolean(s.renderer))
+  /**
+   * iOS shell: AVPlayer owns local music (speaker / BT / CarPlay).
+   * Synced every render from shouldUseNativeAudioEngine(); false while casting.
+   */
+  const nativeAudioRef = useRef(shouldUseNativeAudioEngine())
+  nativeAudioRef.current = shouldUseNativeAudioEngine()
+  /** Adopt live AVPlayer before JS pause can stop an already-playing stream */
+  const nativeHydratedRef = useRef(false)
+  /** Last AVPlayer sample — clock must not read muted HTML5 (always ~0) */
+  const nativePosRef = useRef<{ t: number; at: number; dur: number; playing: boolean } | null>(
+    null,
+  )
+  /** AirPlay / AVR route — avoid mid-song URL replaces (audible gaps on the receiver). */
+  const airplayRef = useRef(false)
+  /**
+   * True only when JS intentionally paused (UI / store). Spurious native pause
+   * events (route flip, WebKit Media Session on background) must not stick.
+   */
+  const userPausedNativeRef = useRef(false)
   const keepAwake = usePrefsStore((s) => s.keepAwake)
   const eqEnabled = usePrefsStore((s) => s.eqEnabled)
   const dynamicTheme = usePrefsStore((s) => s.dynamicTheme)
@@ -377,6 +422,90 @@ export function PlayerBar() {
 
   const song = queue[queueIndex] ?? null
   const songId = song?.id ?? null
+
+  /** Stage overlay: button expand vs auto landscape */
+  const [stageSource, setStageSource] = useState<StageSource | null>(null)
+  /** Only blocks *immediate* reopen after dismissing stage while still landscape */
+  const suppressLandscapeOpen = useRef(false)
+
+  const openStage = useCallback((source: StageSource) => {
+    suppressLandscapeOpen.current = false
+    setStageSource(source)
+  }, [])
+
+  useEffect(() => {
+    // Keep landscape unlocked — locking portrait on boot (before queue hydrate)
+    // left the phone sideways with full browse chrome instead of the stage.
+    void setLandscapeAllowed(true)
+    const t1 = window.setTimeout(() => void setLandscapeAllowed(true), 250)
+    const t2 = window.setTimeout(() => void setLandscapeAllowed(true), 1000)
+    return () => {
+      window.clearTimeout(t1)
+      window.clearTimeout(t2)
+    }
+  }, [])
+
+  // Open remote-style stage in landscape. Also polls native device orientation
+  // so Control Center “portrait lock” / late unlock still reaches stage.
+  useEffect(() => {
+    if (!song || stageSource || suppressLandscapeOpen.current) return
+    let cancelled = false
+    const tryOpen = async () => {
+      if (cancelled || suppressLandscapeOpen.current) return
+      if (isLandscapeViewport()) {
+        setStageSource('landscape')
+        return
+      }
+      // Phone on its side but UI still portrait — nudge unlock, then stage once CSS catches up
+      if (await isDeviceLandscape()) {
+        void setLandscapeAllowed(true)
+        window.setTimeout(() => {
+          if (!cancelled && !suppressLandscapeOpen.current && isLandscapeViewport()) {
+            setStageSource('landscape')
+          }
+        }, 400)
+      }
+    }
+    void tryOpen()
+    const id = window.setInterval(() => void tryOpen(), 1000)
+    return () => {
+      cancelled = true
+      window.clearInterval(id)
+    }
+  }, [song, songId, stageSource, nowPlayingOpen])
+
+  useEffect(() => {
+    let prevLandscape = isLandscapeViewport()
+    return onOrientationChange((landscape) => {
+      if (landscape) {
+        // Portrait → landscape is an intentional rotate into stage
+        if (!prevLandscape) suppressLandscapeOpen.current = false
+        prevLandscape = true
+        if (suppressLandscapeOpen.current) return
+        const st = usePlayerStore.getState()
+        if (!st.queue[st.queueIndex]) return
+        setStageSource((cur) => cur ?? 'landscape')
+        return
+      }
+      prevLandscape = false
+      suppressLandscapeOpen.current = false
+      // Back to portrait: dismiss only if we entered via rotate
+      setStageSource((cur) => (cur === 'landscape' ? null : cur))
+    })
+  }, [])
+
+  useEffect(() => {
+    if (!song && stageSource) setStageSource(null)
+  }, [song, stageSource])
+
+  const closeStage = useCallback(() => {
+    // Only suppress while still landscape so dismiss doesn't instantly bounce back
+    if (isLandscapeViewport()) suppressLandscapeOpen.current = true
+    const fromButton = stageSource === 'button'
+    setStageSource(null)
+    if (fromButton) usePlayerStore.getState().setNowPlayingOpen(true)
+  }, [stageSource])
+
   /** Re-run load once the offline catalogue is ready so downloads win over streams */
   const downloadsInitialized = useDownloadsStore((s) => s.initialized)
   const currentDownloaded = useDownloadsStore((s) =>
@@ -479,32 +608,109 @@ export function PlayerBar() {
   const streamOptsRef = useRef(streamOpts)
   streamOptsRef.current = streamOpts
 
+  const nativeHandoffHeaders = useCallback(() => {
+    const cfg = useConfigStore.getState().server
+    if (!cfg) return {}
+    return {
+      ...getHostAccessHeaders(),
+      ...nativeMediaHeaders(cfg),
+      ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
+    }
+  }, [])
+
+  /** Mid-song URL upgrade on AVPlayer (live→cached / stream→download). */
+  const tryNativeHandoff = useCallback(
+    async (url: string, reason: string) => {
+      if (!nativeAudioRef.current || casting || draggingRef.current) return false
+      // AirPlay/AVR: replacing the item mid-track glitches the receiver.
+      if (airplayRef.current && reason !== 'recover') return false
+      if (!url || handoffArmedUrlRef.current === url) return false
+      if (streamUrlRef.current === url) return false
+      const songId = loadedSongIdRef.current
+      if (!songId) return false
+      const sample = nativePosRef.current
+      const t = sample
+        ? sample.playing
+          ? sample.t + (Date.now() - sample.at) / 1000
+          : sample.t
+        : getClockTime() || savedPosRef.current || 0
+      handoffArmedUrlRef.current = url
+      const cfg = useConfigStore.getState().server
+      const artId = songRef.current?.coverArt || songRef.current?.albumId
+      logPlayback('native-handoff', {
+        songId,
+        reason,
+        at: Math.round(t),
+        to: url.startsWith('file') || url.includes('_capacitor_file_') ? 'file' : 'http',
+      })
+      try {
+        await nativeReplace({
+          url,
+          headers: nativeHandoffHeaders(),
+          position: t,
+          artworkUrl:
+            cfg && artId ? coverArtUrl(cfg, artId, 300) ?? undefined : undefined,
+        })
+        streamUrlRef.current = url
+        if (reason === 'stream-to-download') startedLiveRef.current = null
+        if (reason === 'live-to-cache') startedLiveRef.current = null
+        lastHandoffAtRef.current = Date.now()
+        return true
+      } catch {
+        if (handoffArmedUrlRef.current === url) handoffArmedUrlRef.current = null
+        logPlayback('native-handoff-failed', { songId, reason })
+        return false
+      }
+    },
+    [casting, nativeHandoffHeaders],
+  )
+
   /**
    * Arm live→cached handoff when the server is likely done. Called from
-   * `timeupdate` (fires while audio plays with the phone locked) — setInterval
-   * is throttled to near-zero in the background on iOS, which is why handoff
-   * never ran overnight and skipping came back.
+   * `timeupdate` (HTML5) or native time ticks / interval (AVPlayer).
    */
-  const maybeArmLiveHandoff = useCallback((audio: HTMLAudioElement) => {
-    const liveId = startedLiveRef.current
-    if (!liveId || liveId !== loadedSongIdRef.current) return
-    // Downloaded (or handed-off to download) — never arm a network cache URL
-    if (localTrackSrc(liveId) || mustPlayLocal(liveId)) {
-      startedLiveRef.current = null
-      return
-    }
-    if (audio.paused || draggingRef.current) return
-    const remaining = mediaDuration(audio) - mediaTime(audio)
-    if (remaining <= 15) return
-    const opts = streamOptsRef.current(liveId)
-    if (!transcodeLikelyCached(liveId, opts)) return
-    const cfg = useConfigStore.getState().server
-    if (!cfg) return
-    const cachedUrl = streamUrl(cfg, liveId, opts)
-    if (!cachedUrl || handoffArmedUrlRef.current === cachedUrl) return
-    if (streamUrlRef.current === cachedUrl) return
-    void trySeamlessHandoffRef.current(cachedUrl, 'live-to-cache')
-  }, [])
+  const maybeArmLiveHandoff = useCallback(
+    (audio?: HTMLAudioElement | null) => {
+      const liveId = startedLiveRef.current
+      if (!liveId || liveId !== loadedSongIdRef.current) return
+      // Downloaded (or handed-off to download) — never arm a network cache URL
+      if (localTrackSrc(liveId) || mustPlayLocal(liveId)) {
+        startedLiveRef.current = null
+        return
+      }
+      if (draggingRef.current) return
+
+      let remaining = 0
+      let playing = false
+      if (nativeAudioRef.current) {
+        const sample = nativePosRef.current
+        if (!sample?.playing) return
+        playing = true
+        const t = sample.t + (Date.now() - sample.at) / 1000
+        const d = sample.dur || songRef.current?.duration || 0
+        remaining = d > 0 ? d - t : 999
+      } else {
+        if (!audio || audio.paused) return
+        playing = true
+        remaining = mediaDuration(audio) - mediaTime(audio)
+      }
+      if (!playing || remaining <= 15) return
+
+      const opts = streamOptsRef.current(liveId)
+      if (!transcodeLikelyCached(liveId, opts)) return
+      const cfg = useConfigStore.getState().server
+      if (!cfg) return
+      const cachedUrl = streamUrl(cfg, liveId, opts)
+      if (!cachedUrl || handoffArmedUrlRef.current === cachedUrl) return
+      if (streamUrlRef.current === cachedUrl) return
+      if (nativeAudioRef.current) {
+        void tryNativeHandoff(cachedUrl, 'live-to-cache')
+      } else {
+        void trySeamlessHandoffRef.current(cachedUrl, 'live-to-cache')
+      }
+    },
+    [tryNativeHandoff],
+  )
 
   /** Next song id loaded onto the standby slot for gapless advance */
   const gaplessNextIdRef = useRef<string | null>(null)
@@ -560,9 +766,13 @@ export function PlayerBar() {
   useEffect(() => {
     if (!server) return
     const iv = window.setInterval(() => {
+      if (!usePlayerStore.getState().isPlaying) return
+      if (nativeAudioRef.current) {
+        maybeArmLiveHandoff(null)
+        return
+      }
       const audio = audioRef.current
       if (!audio || audio.paused) return
-      if (!usePlayerStore.getState().isPlaying) return
       maybeArmLiveHandoff(audio)
       maybeWarmUpcoming(audio)
       maybeArmGaplessNext(audio)
@@ -613,7 +823,10 @@ export function PlayerBar() {
     async (url: string, reason: string) => {
       const primary = audioRef.current
       const standby = standbyAudio()
-      if (!primary || !standby || casting || draggingRef.current) return false
+      // Native AVPlayer path has no dual-slot HTML5 handoff (phase 1).
+      if (!primary || !standby || casting || nativeAudioRef.current || draggingRef.current) {
+        return false
+      }
       if (!url || handoffArmedUrlRef.current === url) return false
       if (streamUrlRef.current === url) return false
       const songId = loadedSongIdRef.current
@@ -952,9 +1165,8 @@ export function PlayerBar() {
 
   const recoverStream = useCallback(
     (reason: string) => {
-      const audio = audioRef.current
       const cfg = useConfigStore.getState().server
-      if (!audio || !cfg || !songId) return
+      if (!cfg || !songId) return
       if (loadedSongIdRef.current !== songId) return
       if (recoverCountRef.current >= 2) {
         logPlayback('recover-gave-up', { songId, title: songRef.current?.title, reason })
@@ -962,6 +1174,54 @@ export function PlayerBar() {
         return
       }
       recoverCountRef.current += 1
+
+      if (nativeAudioRef.current) {
+        const sample = nativePosRef.current
+        const t = sample
+          ? sample.t
+          : savedPosRef.current || usePlayerStore.getState().currentTime || 0
+        lastRecoverPosRef.current = t
+        const local = localTrackSrc(songId)
+        const opts = streamOpts(songId)
+        const url = local ?? streamUrl(cfg, songId, opts)
+        if (!url) {
+          logPlayback('recover-noop', {
+            songId,
+            title: songRef.current?.title,
+            pos: Math.round(t * 10) / 10,
+            reason,
+            attempt: recoverCountRef.current,
+          })
+          if (mustPlayLocal(songId) && isOffline()) {
+            skipUnavailableTrack(usePlayerStore.getState(), 'local-failed')
+          }
+          return
+        }
+        streamUrlRef.current = url
+        const artId = songRef.current?.coverArt || songRef.current?.albumId
+        logPlayback('recover', {
+          songId,
+          title: songRef.current?.title,
+          pos: Math.round(t * 10) / 10,
+          reason,
+          attempt: recoverCountRef.current,
+          mode: local ? 'native-local' : 'native-stream',
+        })
+        void nativeReplace({
+          url,
+          headers: {
+            ...getHostAccessHeaders(),
+            ...nativeMediaHeaders(cfg),
+            ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
+          },
+          position: t,
+          artworkUrl: artId ? coverArtUrl(cfg, artId, 300) ?? undefined : undefined,
+        })
+        return
+      }
+
+      const audio = audioRef.current
+      if (!audio) return
       const t = audio.currentTime
         ? mediaTime(audio)
         : savedPosRef.current || usePlayerStore.getState().currentTime || 0
@@ -1046,6 +1306,27 @@ export function PlayerBar() {
         pushPosition(t, d, 1)
         return t
       }
+      // Native AVPlayer: HTML5 is muted/empty — sampling it publishes 0.
+      if (nativeAudioRef.current) {
+        const sample = nativePosRef.current
+        if (!sample) return null
+        const t = sample.playing
+          ? sample.t + (Date.now() - sample.at) / 1000
+          : sample.t
+        const d = sample.dur || songRef.current?.duration || 0
+        if (t > 0.5) savedPosRef.current = t
+        if (d > 0 && d !== knownDurationRef.current) {
+          knownDurationRef.current = d
+          setUiDuration(d)
+        }
+        const st = usePlayerStore.getState()
+        if (Math.abs(t - st.currentTime) >= 0.75) setCurrentTime(t)
+        if (!st.scrobbled && sample.playing && shouldScrobble(t, d)) {
+          st.submitScrobble(useConfigStore.getState().server)
+        }
+        pushPosition(t, d, 1)
+        return t
+      }
       const audio = audioRef.current
       if (!audio) return null
       const t = mediaTime(audio)
@@ -1092,6 +1373,11 @@ export function PlayerBar() {
     if (!audio) return
 
     if (!cfg || !songId || casting) {
+      // Casting takes over audio — tear down. A missing cfg flicker must NOT
+      // unload a healthy stream (that restarts the track from 0).
+      if (!casting && loadedSongIdRef.current === songId && streamUrlRef.current) {
+        return
+      }
       loadedSongIdRef.current = null
       streamUrlRef.current = null
       baseOffsetRef.current = 0
@@ -1101,7 +1387,12 @@ export function PlayerBar() {
       audio.removeAttribute('src')
       audio.load()
       savedPosRef.current = 0
-      if (casting) return
+      if (casting) {
+        void nativeStop()
+        nativePosRef.current = null
+        nativeHydratedRef.current = false
+        return
+      }
       publishClock(0)
       knownDurationRef.current = 0
       setUiDuration(0)
@@ -1147,6 +1438,15 @@ export function PlayerBar() {
       return
     }
     if (!local && offline) {
+      // Keep a live HTTP stream going across brief "offline" flaps — unloading
+      // here was restarting mid-song from t=0 when reachability flickered.
+      if (
+        loadedSongIdRef.current === songId &&
+        streamUrlRef.current &&
+        /^https?:/i.test(streamUrlRef.current)
+      ) {
+        return
+      }
       loadedSongIdRef.current = null
       streamUrlRef.current = null
       const st = usePlayerStore.getState()
@@ -1162,7 +1462,11 @@ export function PlayerBar() {
     syncActiveAudio()
     const generation = ++playGenerationRef.current
     const prevSongId = loadedSongIdRef.current
-    const prevAt = savedPosRef.current
+    const prevAt = Math.max(
+      savedPosRef.current || 0,
+      usePlayerStore.getState().currentTime || 0,
+      getClockTime() || 0,
+    )
     loadedSongIdRef.current = songId
     lastSeekTokenRef.current = usePlayerStore.getState().seekToken
     recoverCountRef.current = 0
@@ -1171,9 +1475,17 @@ export function PlayerBar() {
     savedPosRef.current = 0
     pendingLocalSeekRef.current = null
 
-    // Reload restore: put the needle back where the last session left off
+    // Reload restore: put the needle back where the last session left off.
+    // Same-song remounts (offline flap, heldBackRetry, WebView recycle) used to
+    // ignore prevAt when pendingRestore was empty → audible restart from 0.
     const resumeAt = consumeRestoredTime(songId)
-    const startAt = resumeAt && resumeAt > 3 ? resumeAt : 0
+    const sameSongReload = Boolean(prevSongId && prevSongId === songId)
+    const startAt =
+      resumeAt && resumeAt > 3
+        ? resumeAt
+        : sameSongReload && prevAt > 3
+          ? prevAt
+          : 0
     const offset =
       !local && startAt && seeksViaOffset(songRef.current) ? Math.floor(startAt) : 0
 
@@ -1206,6 +1518,7 @@ export function PlayerBar() {
       startAt: Math.round(startAt),
       prevSongId,
       prevAt: prevSongId ? Math.round(prevAt) : undefined,
+      sameSongReload: sameSongReload || undefined,
     })
     streamUrlRef.current = src
     baseOffsetRef.current = offset
@@ -1214,6 +1527,73 @@ export function PlayerBar() {
     endingRef.current = false
     warmedNextRef.current = null
     gaplessNextIdRef.current = null
+
+    // iOS shell: skip audible HTML5 load — AVPlayer takes the stream URL.
+    if (nativeAudioRef.current) {
+      pauseIntentionally(audio)
+      audio.volume = 0
+      audioEngine.shutdown()
+      // HTML5 has no src here — seed duration from metadata so the bar isn't 0:00.
+      const metaDur = songRef.current?.duration ?? 0
+      if (metaDur > 0) {
+        knownDurationRef.current = metaDur
+        setUiDuration(metaDur)
+        setDuration(metaDur)
+      }
+      const headers = nativeMediaHeaders(cfg)
+      const artId = songRef.current?.coverArt || songRef.current?.albumId
+      const resumePos = offset || startAt || 0
+      const wantPlay = usePlayerStore.getState().isPlaying
+      void nativeStatus().then((st) => {
+        // Remount while AVPlayer already owns this track — adopt, don't restart.
+        // Only mirror playing→store when native is actually playing (never
+        // force-start from a paused restore).
+        if (st.songId === songId && (st.playing || st.position > 1)) {
+          nativeHydratedRef.current = true
+          if (st.playing) usePlayerStore.getState().setPlaying(true)
+          const pos = st.position > 0 ? st.position : resumePos
+          const dur = st.duration > 0 ? st.duration : metaDur
+          if (pos > 0 || st.playing) {
+            nativePosRef.current = {
+              t: pos,
+              at: Date.now(),
+              dur,
+              playing: st.playing,
+            }
+            if (pos > 0) {
+              publishClock(pos)
+              setCurrentTime(pos)
+            }
+          }
+          if (dur > 0) {
+            knownDurationRef.current = dur
+            setUiDuration(dur)
+            setDuration(dur)
+          }
+          return
+        }
+        // Launch / track change: preload at position, only autoplay if the
+        // store already wants playback (user tapped play, not session restore).
+        void nativePlay({
+          url: src,
+          headers: {
+            ...getHostAccessHeaders(),
+            ...headers,
+            ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
+          },
+          songId,
+          title: songRef.current?.title,
+          artist: songRef.current?.artist,
+          album: songRef.current?.album,
+          artworkUrl: artId ? coverArtUrl(cfg, artId, 300) ?? undefined : undefined,
+          position: resumePos,
+          autoplay: wantPlay,
+        }).then(() => {
+          nativeHydratedRef.current = true
+        })
+      })
+      return
+    }
 
     // NOTE: no prefetchStream here — the <audio> element is about to request
     // this exact URL itself. A parallel range fetch doubled server load
@@ -1296,15 +1676,27 @@ export function PlayerBar() {
   // on a network URL — seamless handoff to the local file (skip if already deep in).
   useEffect(() => {
     if (!songId || casting || !downloadsInitialized || !currentDownloaded) return
-    const audio = audioRef.current
     const src = streamUrlRef.current
-    if (!audio || !src || !/^https?:/i.test(src)) return
+    if (!src || !/^https?:/i.test(src)) return
     const local = localTrackSrc(songId)
     if (!local) return
+    if (nativeAudioRef.current) {
+      const sample = nativePosRef.current
+      const t = sample
+        ? sample.playing
+          ? sample.t + (Date.now() - sample.at) / 1000
+          : sample.t
+        : getClockTime()
+      if (t > 20) return
+      void tryNativeHandoff(local, 'stream-to-download')
+      return
+    }
+    const audio = audioRef.current
+    if (!audio) return
     const t = mediaTime(audio)
     if (t > 20) return
     void trySeamlessHandoffRef.current(local, 'stream-to-download')
-  }, [songId, casting, downloadsInitialized, currentDownloaded])
+  }, [songId, casting, downloadsInitialized, currentDownloaded, tryNativeHandoff])
 
   // Abort any armed handoff when the track or a user seek changes
   useEffect(() => {
@@ -1353,6 +1745,12 @@ export function PlayerBar() {
     if (loadedSongIdRef.current !== songId) return
     lastSeekTokenRef.current = seekToken
 
+    if (nativeAudioRef.current) {
+      void nativeSeek(0)
+      publishClock(0)
+      setCurrentTime(0)
+      return
+    }
     seekMediaRef.current(audio, 0)
     publishClock(0)
     setCurrentTime(0)
@@ -1369,6 +1767,78 @@ export function PlayerBar() {
     const generation = playGenerationRef.current
     const resumed = isPlaying && !wasPlayingRef.current
     wasPlayingRef.current = isPlaying
+    if (nativeAudioRef.current) {
+      // AVPlayer owns audible output; keep HTML5 paused/muted.
+      pauseIntentionally(audio)
+      audio.volume = 0
+      // Until we've adopted a live native player, don't apply persisted pause
+      // (that was stopping CarPlay / background audio when the WebView remounted).
+      if (!nativeHydratedRef.current) {
+        void nativeStatus().then((st) => {
+          if (st.songId === songId && (st.playing || st.position > 1)) {
+            nativeHydratedRef.current = true
+            userPausedNativeRef.current = false
+            // Prefer live AVPlayer over store — never pause background audio on remount.
+            if (st.playing) usePlayerStore.getState().setPlaying(true)
+            else if (usePlayerStore.getState().isPlaying) void nativeResume()
+            if (st.position > 0) {
+              publishClock(st.position)
+              setCurrentTime(st.position)
+            }
+            if (st.duration > 0) {
+              knownDurationRef.current = st.duration
+              setUiDuration(st.duration)
+              setDuration(st.duration)
+            }
+            return
+          }
+          nativeHydratedRef.current = true
+          if (usePlayerStore.getState().isPlaying) {
+            userPausedNativeRef.current = false
+            void nativeResume()
+          }
+          // Store paused + native idle — leave stopped. Do NOT pause a foreign songId.
+        })
+        return
+      }
+      if (isPlaying) {
+        userPausedNativeRef.current = false
+        // Resume if native already has this track; otherwise start (preload may
+        // have loaded it paused on launch).
+        void nativeStatus().then((st) => {
+          if (!usePlayerStore.getState().isPlaying) return
+          if (st.songId === songId) {
+            void nativeResume()
+            return
+          }
+          const cfg = useConfigStore.getState().server
+          const song = usePlayerStore.getState().queue[usePlayerStore.getState().queueIndex]
+          const url = streamUrlRef.current
+          if (!cfg || !song || !url) return
+          const headers = nativeMediaHeaders(cfg)
+          const artId = song.coverArt || song.albumId
+          void nativePlay({
+            url,
+            headers: {
+              ...getHostAccessHeaders(),
+              ...headers,
+              ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
+            },
+            songId: song.id,
+            title: song.title,
+            artist: song.artist,
+            album: song.album,
+            artworkUrl: artId ? coverArtUrl(cfg, artId, 300) ?? undefined : undefined,
+            position: getClockTime() || savedPosRef.current || 0,
+            autoplay: true,
+          })
+        })
+      } else {
+        userPausedNativeRef.current = true
+        void nativePause()
+      }
+      return
+    }
     if (isPlaying) {
       // An explicit play (tap, lock screen, remote) is a fresh start — give
       // the stream a new retry budget instead of inheriting an exhausted one.
@@ -1391,6 +1861,233 @@ export function PlayerBar() {
     initCastKeepalive()
   }, [])
 
+  // iOS shell: AVPlayer owns all local music. Mute HTML5, adopt live player,
+  // and never fall back to WebKit when CarPlay disconnects (same engine).
+  useEffect(() => {
+    if (!isNativeShell() || !isNativeStreamPlayerAvailable()) return
+
+    const muteHtml5 = () => {
+      audioEngine.shutdown()
+      const audio = audioRef.current
+      if (audio) {
+        pauseIntentionally(audio)
+        audio.volume = 0
+      }
+    }
+
+    const adoptOrPushNative = (opts?: { onlyIfPlaying?: boolean }) => {
+      if (!shouldUseNativeAudioEngine()) return
+      muteHtml5()
+      const cfg = useConfigStore.getState().server
+      const song = usePlayerStore.getState().queue[usePlayerStore.getState().queueIndex]
+      const url = streamUrlRef.current
+      const wantPlay = usePlayerStore.getState().isPlaying
+      void nativeStatus().then((st) => {
+        if (st.songId) {
+          nativeHydratedRef.current = true
+          // Mirror live native → store, but never invent a play from a pause.
+          if (st.playing) usePlayerStore.getState().setPlaying(true)
+          nativePosRef.current = {
+            t: st.position || 0,
+            at: Date.now(),
+            dur: st.duration || songRef.current?.duration || 0,
+            playing: st.playing,
+          }
+          if (st.position > 0) {
+            publishClock(st.position)
+            setCurrentTime(st.position)
+          }
+          if (st.duration > 0) {
+            knownDurationRef.current = st.duration
+            setUiDuration(st.duration)
+            setDuration(st.duration)
+          }
+          return
+        }
+        nativeHydratedRef.current = true
+        if (!cfg || !song || !url) return
+        if (opts?.onlyIfPlaying && !wantPlay) return
+        if (!wantPlay) return
+        const position = getClockTime() || savedPosRef.current || 0
+        const headers = nativeMediaHeaders(cfg)
+        const artId = song.coverArt || song.albumId
+        void nativePlay({
+          url,
+          headers: {
+            ...getHostAccessHeaders(),
+            ...headers,
+            ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
+          },
+          songId: song.id,
+          title: song.title,
+          artist: song.artist,
+          album: song.album,
+          artworkUrl: artId ? coverArtUrl(cfg, artId, 300) ?? undefined : undefined,
+          position,
+          autoplay: true,
+        })
+      })
+    }
+
+    /** Leave the bedroom AVR / DLNA receiver when entering the car. */
+    const stopCastForCar = async () => {
+      if (!isCasting()) return
+      const wasPlaying = usePlayerStore.getState().isPlaying
+      await returnToPhone({ keepPlaying: false })
+      // returnToPhone leaves phone paused; restore intent only if we should
+      // continue in the car (user was actively playing through the cast).
+      if (wasPlaying) usePlayerStore.getState().setPlaying(true)
+    }
+
+    if (casting) {
+      void nativeStop()
+      nativePosRef.current = null
+      nativeHydratedRef.current = false
+    } else {
+      // Mount: sync with live native if any, but don't start from a paused session.
+      adoptOrPushNative({ onlyIfPlaying: true })
+    }
+
+    let carRouteActive = false
+    // Route changes no longer switch engines. CarPlay connect must stop cast
+    // and must not surprise-start a paused session.
+    const unwatchRoute = watchAudioRoute(({ airplay, carAudio, carPlayScene }) => {
+      airplayRef.current = Boolean(airplay)
+      const car = Boolean(carAudio || carPlayScene)
+      const enteredCar = car && !carRouteActive
+      carRouteActive = car
+      if (!enteredCar) return
+      void (async () => {
+        await stopCastForCar()
+        if (!shouldUseNativeAudioEngine()) return
+        // Transfer only if something is supposed to be playing after cast stop.
+        adoptOrPushNative({ onlyIfPlaying: true })
+      })()
+    })
+
+    const unwatchNative = watchNativePlayer((e) => {
+      const onOurSong =
+        Boolean(e.songId) &&
+        e.songId ===
+          usePlayerStore.getState().queue[usePlayerStore.getState().queueIndex]?.id
+      if (!nativeAudioRef.current && !onOurSong) return
+      if (e.state === 'ended' || e.state === 'next') {
+        usePlayerStore.getState().next()
+      } else if (e.state === 'previous') {
+        usePlayerStore.getState().prev()
+      } else if (e.state === 'time' && typeof e.position === 'number') {
+        if (nativeAudioRef.current || onOurSong) {
+          nativeHydratedRef.current = true
+          const dur =
+            typeof e.duration === 'number' && e.duration > 0
+              ? e.duration
+              : nativePosRef.current?.dur || 0
+          nativePosRef.current = {
+            t: e.position,
+            at: Date.now(),
+            dur,
+            playing: Boolean(e.playing ?? usePlayerStore.getState().isPlaying),
+          }
+          if (typeof e.duration === 'number' && e.duration > 0) {
+            knownDurationRef.current = e.duration
+            setUiDuration(e.duration)
+            setDuration(e.duration)
+          }
+          if (e.playing && !usePlayerStore.getState().isPlaying) {
+            usePlayerStore.getState().setPlaying(true)
+          }
+          // timeupdate equivalent — arm live→cached while locked/backgrounded
+          if (e.playing) maybeArmLiveHandoff(null)
+        }
+      } else if (e.state === 'playing') {
+        nativeHydratedRef.current = true
+        userPausedNativeRef.current = false
+        if (nativePosRef.current) nativePosRef.current.playing = true
+        usePlayerStore.getState().setPlaying(true)
+      } else if (e.state === 'paused' && nativeHydratedRef.current && nativeAudioRef.current) {
+        // `paused` is only emitted from intentional pause() (UI or lock screen).
+        if (nativePosRef.current) nativePosRef.current.playing = false
+        userPausedNativeRef.current = true
+        if (usePlayerStore.getState().isPlaying) {
+          usePlayerStore.getState().setPlaying(false)
+        }
+      } else if (e.state === 'error' && nativeAudioRef.current) {
+        logPlayback('native-error', {
+          songId: e.songId,
+          message: e.message,
+        })
+        recoverStreamRef.current(e.message || 'native AVPlayer error')
+      }
+    })
+
+    return () => {
+      unwatchRoute()
+      unwatchNative()
+    }
+  }, [casting, maybeArmLiveHandoff, pauseIntentionally, setCurrentTime, setDuration])
+
+  // Keep native player on the current track — never restart a track native
+  // already owns (phone open over a live car stream used to hitch / seek 0).
+  useEffect(() => {
+    if (!isNativeShell() || !nativeAudioRef.current || casting || !songId) return
+    if (!streamUrlRef.current) return
+    const cfg = useConfigStore.getState().server
+    const song = usePlayerStore.getState().queue[usePlayerStore.getState().queueIndex]
+    if (!cfg || !song || song.id !== songId) return
+    const audio = audioRef.current
+    if (audio) {
+      pauseIntentionally(audio)
+      audio.volume = 0
+    }
+    audioEngine.shutdown()
+    const headers = nativeMediaHeaders(cfg)
+    const artId = song.coverArt || song.albumId
+    const url = streamUrlRef.current
+    void nativeStatus().then((st) => {
+      if (st.songId === song.id) {
+        nativeHydratedRef.current = true
+        if (st.playing) usePlayerStore.getState().setPlaying(true)
+        else if (usePlayerStore.getState().isPlaying) {
+          void nativeResume()
+        }
+        nativePosRef.current = {
+          t: st.position || nativePosRef.current?.t || 0,
+          at: Date.now(),
+          dur: st.duration || song.duration || nativePosRef.current?.dur || 0,
+          playing: st.playing || usePlayerStore.getState().isPlaying,
+        }
+        if (st.position > 0) {
+          publishClock(st.position)
+          setCurrentTime(st.position)
+        }
+        if (st.duration > 0) {
+          knownDurationRef.current = st.duration
+          setUiDuration(st.duration)
+          setDuration(st.duration)
+        }
+        return
+      }
+      const wantPlay = usePlayerStore.getState().isPlaying
+      void nativePlay({
+        url,
+        headers: {
+          ...getHostAccessHeaders(),
+          ...headers,
+          ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
+        },
+        songId: song.id,
+        title: song.title,
+        artist: song.artist,
+        album: song.album,
+        artworkUrl: artId ? coverArtUrl(cfg, artId, 300) ?? undefined : undefined,
+        position: audio ? mediaTime(audio) : getClockTime() || 0,
+        autoplay: wantPlay,
+      }).then(() => {
+        nativeHydratedRef.current = true
+      })
+    })
+  }, [songId, casting, setCurrentTime, setDuration])
+
   useEffect(
     () => audioEngine.onGraphChange(() => setWebAudioActive(audioEngine.isGraphActive())),
     [],
@@ -1399,14 +2096,20 @@ export function PlayerBar() {
   // Volume + iOS background-friendly attributes
   useEffect(() => {
     const audio = audioRef.current
-    if (!audio) return
     const base = muted ? 0 : volume
+    const gain = Math.max(0, Math.min(1, base * replayGain))
+    if (nativeAudioRef.current) {
+      if (audio) audio.volume = 0
+      void nativeSetVolume(gain)
+      return
+    }
+    if (!audio) return
     audioEngine.setReplayGain(webAudioActive ? replayGain : 1)
-    audio.volume = webAudioActive ? base : Math.max(0, Math.min(1, base * replayGain))
+    audio.volume = webAudioActive ? base : gain
     audio.setAttribute('playsinline', 'true')
     audio.setAttribute('webkit-playsinline', 'true')
     audio.setAttribute('x-webkit-airplay', 'allow')
-  }, [volume, muted, replayGain, webAudioActive])
+  }, [volume, muted, replayGain, webAudioActive, casting])
 
   // Global keyboard bridge: arrow seek + queue toggle come from App shortcuts
   useEffect(() => {
@@ -1417,7 +2120,29 @@ export function PlayerBar() {
         rendererSeek(Math.max(0, rendererTime() + delta))
         return
       }
-      if (!audio || !delta) return
+      if (!delta) return
+      if (nativeAudioRef.current) {
+        const sample = nativePosRef.current
+        const cur = sample
+          ? sample.playing
+            ? sample.t + (Date.now() - sample.at) / 1000
+            : sample.t
+          : getClockTime()
+        const max = sample?.dur || songRef.current?.duration || Infinity
+        const t = Math.max(0, Math.min(cur + delta, max))
+        nativePosRef.current = {
+          t,
+          at: Date.now(),
+          dur: Number.isFinite(max) ? max : sample?.dur || 0,
+          playing: usePlayerStore.getState().isPlaying,
+        }
+        savedPosRef.current = t
+        publishClock(t)
+        setCurrentTime(t)
+        void nativeSeek(t)
+        return
+      }
+      if (!audio) return
       const max = mediaDuration(audio) || Infinity
       const t = Math.max(0, Math.min(mediaTime(audio) + delta, max))
       seekMediaRef.current(audio, t)
@@ -1540,7 +2265,7 @@ export function PlayerBar() {
 
     const resumeIfNeeded = () => {
       const audio = audioRef.current
-      if (!audio || isCasting()) return
+      if (!audio || isCasting() || nativeAudioRef.current) return
       if (!usePlayerStore.getState().isPlaying) return
       restorePositionIfReset(audio)
       // If load never finished while backgrounded, nudge load+play
@@ -1570,13 +2295,13 @@ export function PlayerBar() {
 
     // Unexpected pause while foregrounded (layout thrash) — don't fight lock screen
     const onAudioPause = () => {
-      if (intentionalPauseRef.current || isCasting()) return
+      if (intentionalPauseRef.current || isCasting() || nativeAudioRef.current) return
       const audio = audioRef.current
       if (!audio) return
       if (!usePlayerStore.getState().isPlaying) return
       if (document.visibilityState === 'hidden') return
       window.setTimeout(() => {
-        if (intentionalPauseRef.current) return
+        if (intentionalPauseRef.current || nativeAudioRef.current) return
         if (!usePlayerStore.getState().isPlaying) return
         if (audio.paused && !audio.ended && loadedSongIdRef.current) {
           restorePositionIfReset(audio)
@@ -1598,7 +2323,8 @@ export function PlayerBar() {
     const watchdog = window.setInterval(() => {
       const hidden = document.visibilityState === 'hidden'
       const a = audioRef.current
-      if (!a || isCasting()) return
+      // Native AVPlayer owns audio — don't try to revive muted HTML5.
+      if (!a || isCasting() || nativeAudioRef.current) return
       if (!usePlayerStore.getState().isPlaying) {
         stallRef.current = { time: -1, since: 0 }
         return
@@ -1673,56 +2399,75 @@ export function PlayerBar() {
 
   // Media Session — bind handlers ONCE; only update metadata/state when song changes
   // Re-binding play/pause on every isPlaying flip makes iOS jump to t=0.
+  // On iOS native, MPRemoteCommandCenter owns transport — WebKit Media Session
+  // pause on background was stopping AVPlayer whenever the app was closed.
   useEffect(() => {
     if (!('mediaSession' in navigator)) return
 
     if (!mediaHandlersBoundRef.current) {
       mediaHandlersBoundRef.current = true
 
-      navigator.mediaSession.setActionHandler('play', () => {
-        const a = audioRef.current
-        setPlaying(true)
-        if (!a || isCasting()) return
-        // Restore position if iOS reset the element to 0
-        const saved = savedPosRef.current
-        if (a.currentTime < 0.75 && saved - mediaTime(a) > 1.5) {
-          seekMediaRef.current(a, saved)
-        }
-        void a.play().catch(() => {})
-      })
-
-      navigator.mediaSession.setActionHandler('pause', () => {
-        setPlaying(false)
-        const a = audioRef.current
-        if (a) {
-          savedPosRef.current = a.currentTime ? mediaTime(a) : savedPosRef.current
-          pauseIntentionally(a)
-        }
-      })
-
-      navigator.mediaSession.setActionHandler('previoustrack', () => {
-        usePlayerStore.getState().prev()
-      })
-      navigator.mediaSession.setActionHandler('nexttrack', () => {
-        usePlayerStore.getState().next()
-      })
-
-      try {
-        navigator.mediaSession.setActionHandler('seekto', (details) => {
-          if (details.seekTime == null) return
-          if (isCasting()) {
-            rendererSeek(Math.max(0, details.seekTime))
-            return
-          }
+      const bindWebTransport = () => {
+        navigator.mediaSession.setActionHandler('play', () => {
+          setPlaying(true)
+          if (isCasting()) return
           const a = audioRef.current
           if (!a) return
-          seekMediaRef.current(a, details.seekTime)
-          savedPosRef.current = details.seekTime
-          setCurrentTime(details.seekTime)
-          publishClock(details.seekTime)
+          const saved = savedPosRef.current
+          if (a.currentTime < 0.75 && saved - mediaTime(a) > 1.5) {
+            seekMediaRef.current(a, saved)
+          }
+          void a.play().catch(() => {})
         })
-      } catch {
-        /* older browsers */
+
+        navigator.mediaSession.setActionHandler('pause', () => {
+          setPlaying(false)
+          if (isCasting()) return
+          const a = audioRef.current
+          if (a) {
+            savedPosRef.current = a.currentTime ? mediaTime(a) : savedPosRef.current
+            pauseIntentionally(a)
+          }
+        })
+
+        try {
+          navigator.mediaSession.setActionHandler('seekto', (details) => {
+            if (details.seekTime == null) return
+            if (isCasting()) {
+              rendererSeek(Math.max(0, details.seekTime))
+              return
+            }
+            const a = audioRef.current
+            if (!a) return
+            seekMediaRef.current(a, details.seekTime)
+            savedPosRef.current = details.seekTime
+            setCurrentTime(details.seekTime)
+            publishClock(details.seekTime)
+          })
+        } catch {
+          /* older browsers */
+        }
+      }
+
+      if (isNativeStreamPlayerAvailable() && isNativeShell()) {
+        // Clear WebKit handlers so backgrounding cannot nativePause().
+        try {
+          navigator.mediaSession.setActionHandler('play', null)
+          navigator.mediaSession.setActionHandler('pause', null)
+          navigator.mediaSession.setActionHandler('seekto', null)
+          navigator.mediaSession.setActionHandler('previoustrack', null)
+          navigator.mediaSession.setActionHandler('nexttrack', null)
+        } catch {
+          /* ignore */
+        }
+      } else {
+        bindWebTransport()
+        navigator.mediaSession.setActionHandler('previoustrack', () => {
+          usePlayerStore.getState().prev()
+        })
+        navigator.mediaSession.setActionHandler('nexttrack', () => {
+          usePlayerStore.getState().next()
+        })
       }
 
       // iOS lock screen shows ±10s instead of prev/next whenever seek handlers exist.
@@ -2051,33 +2796,55 @@ export function PlayerBar() {
         rendererSeek(Math.max(0, Number(t) || 0))
         return
       }
-      const audio = audioRef.current
-      if (!audio) return
-      // Prefer live element duration; fall back to song metadata
-      const mediaDur = Number.isFinite(audio.duration) && audio.duration > 0
-        ? mediaDuration(audio)
-        : 0
       const max =
-        mediaDur ||
         displayDuration ||
         (song?.duration && song.duration > 0 ? song.duration : 0) ||
         t
       const clamped = Math.max(0, Math.min(Number(t) || 0, max > 0 ? max : Number(t) || 0))
+      if (nativeAudioRef.current) {
+        if (opts?.dragging) draggingRef.current = true
+        nativePosRef.current = {
+          t: clamped,
+          at: Date.now(),
+          dur: max || nativePosRef.current?.dur || 0,
+          playing: usePlayerStore.getState().isPlaying,
+        }
+        savedPosRef.current = clamped
+        publishClock(clamped)
+        setCurrentTime(clamped)
+        if (!opts?.dragging) void nativeSeek(clamped)
+        return
+      }
+      const audio = audioRef.current
+      if (!audio) return
+      // Prefer live element duration; fall back to library metadata
+      const mediaDur = Number.isFinite(audio.duration) && audio.duration > 0
+        ? mediaDuration(audio)
+        : 0
+      const elMax =
+        mediaDur ||
+        displayDuration ||
+        (song?.duration && song.duration > 0 ? song.duration : 0) ||
+        t
+      const elClamped = Math.max(
+        0,
+        Math.min(Number(t) || 0, elMax > 0 ? elMax : Number(t) || 0),
+      )
       if (opts?.dragging) draggingRef.current = true
-      const rel = clamped - baseOffsetRef.current
+      const rel = elClamped - baseOffsetRef.current
       const needsRestart =
         seeksViaOffset(songRef.current) &&
         (rel < 0 || !(inRanges(audio.seekable, rel) || inRanges(audio.buffered, rel)))
       if (needsRestart && draggingRef.current) {
         // Restarting the transcode on every drag tick would thrash the server
-        pendingLocalSeekRef.current = clamped
+        pendingLocalSeekRef.current = elClamped
       } else {
         pendingLocalSeekRef.current = null
-        seekMediaRef.current(audio, clamped, true)
+        seekMediaRef.current(audio, elClamped, true)
       }
-      savedPosRef.current = clamped
-      publishClock(clamped)
-      setCurrentTime(clamped)
+      savedPosRef.current = elClamped
+      publishClock(elClamped)
+      setCurrentTime(elClamped)
       // If paused mid-buffer after seek, nudge play when user intends playing
       if (
         usePlayerStore.getState().isPlaying &&
@@ -2099,6 +2866,11 @@ export function PlayerBar() {
     const pending = pendingCastSeekRef.current
     pendingCastSeekRef.current = null
     if (pending != null && isCasting()) rendererSeek(pending)
+    if (nativeAudioRef.current) {
+      const t = nativePosRef.current?.t ?? getClockTime()
+      if (t >= 0) void nativeSeek(t)
+      return
+    }
     const local = pendingLocalSeekRef.current
     pendingLocalSeekRef.current = null
     const audio = audioRef.current
@@ -2190,7 +2962,12 @@ export function PlayerBar() {
             draggingRef.current = true
           }}
           onSeekEnd={endScrub}
+          stageOpen={Boolean(stageSource)}
+          onOpenStage={() => openStage('button')}
         />
+      )}
+      {stageSource && song && (
+        <NowPlayingStage onClose={closeStage} />
       )}
 
       <footer className={`player-bar ${song ? 'has-track' : ''}`}>
@@ -2199,7 +2976,14 @@ export function PlayerBar() {
             <button
               type="button"
               className="player-track-btn"
-              onClick={() => setNowPlayingOpen(true)}
+              onClick={(e) => {
+                // Drop sticky iOS focus/hover before NP covers the bar
+                ;(e.currentTarget as HTMLButtonElement).blur()
+                // Landscape phone is often >720px → desktop NP with every control;
+                // go straight to the remote-style stage instead.
+                if (isLandscapeViewport()) openStage('button')
+                else setNowPlayingOpen(true)
+              }}
               title="Open now playing"
             >
               <CoverArt

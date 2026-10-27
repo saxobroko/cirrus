@@ -18,7 +18,13 @@ If you enable features that contact third-party services you choose (for example
 
 ## Your server
 
-Music files, accounts, and listen history on your Cirrus / Subsonic / Navidrome host are controlled by you (or your administrator). Delete accounts and data there using your server’s admin tools.
+Music files, accounts, and listen history on your Cirrus / Subsonic / Navidrome host are controlled by you (or your administrator).
+
+## Account deletion
+
+When you use a Cirrus account on a host, you can delete that account in the app: **You → Delete account**. That removes your account record on that host (including stored music-server credentials and synced preferences). Offline downloads and caches on the device are cleared when you sign out. If you only use “Navidrome directly” (no Cirrus account), there is no Cirrus account to delete — remove the connection under You, or uninstall the app to clear on-device data.
+
+Admins can also remove other users from the Admin panel on the host.
 
 ## Contact
 

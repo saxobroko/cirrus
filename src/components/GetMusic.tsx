@@ -308,8 +308,10 @@ export function GetMusic() {
         </form>
         {kind === 'song' && !results && !searchError && (
           <p className="field-hint acq-hint">
-            Finds the albums and singles that contain the song. Song search uses MusicBrainz, so it
-            can take a few seconds.
+            Finds the albums and singles that contain the song.
+            {state?.enabled && state.musicbrainzUrl
+              ? ' Using your local MusicBrainz mirror.'
+              : ' Song search uses MusicBrainz, so it can take a few seconds.'}
           </p>
         )}
         {searchError && <div className="alert alert-error acq-alert">{searchError}</div>}

@@ -12,7 +12,13 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import type { Album, Song } from '../api/types'
-import { getAlbum, getSimilarSongs2, getRandomSongs, setRating } from '../api/subsonic'
+import {
+  coverArtUrl,
+  getAlbum,
+  getSimilarSongs2,
+  getRandomSongs,
+  setRating,
+} from '../api/subsonic'
 import { extractCoverPalette } from '../lib/cover-theme'
 import { cachedCoverSrc, ensureCoverCached } from '../lib/cover-cache'
 import { isNativeShell } from '../lib/api-base'
@@ -44,6 +50,7 @@ import {
   type LyricLine,
 } from '../lib/lyrics'
 import { attachWordTimings } from '../lib/lyric-words'
+import { scrollActiveLyricIntoView } from '../lib/lyrics-scroll'
 import {
   applyTranslations,
   preferredLyricsLang,
@@ -95,8 +102,8 @@ import {
   IconVolume,
   IconVolumeMute,
   IconSpeaker,
+  IconExpand,
 } from './Icons'
-
 interface NowPlayingProps {
   song: Song
   isPlaying: boolean
@@ -107,6 +114,9 @@ interface NowPlayingProps {
   /** Pause the parent UI clock while dragging the seek bar */
   onSeekStart?: () => void
   onSeekEnd?: () => void
+  /** Stage overlay is up (from expand or landscape) */
+  stageOpen?: boolean
+  onOpenStage?: () => void
 }
 
 /**
@@ -637,14 +647,8 @@ const FocusLyricsList = memo(function FocusLyricsList({
     lastIndexRef.current = activeIndex
     const parent = scrollRef.current
     const el = activeRef.current
-    const parentRect = parent.getBoundingClientRect()
-    const elRect = el.getBoundingClientRect()
-    const elMid =
-      parent.scrollTop + (elRect.top - parentRect.top) + elRect.height / 2
-    // Keep the active line in the upper-middle third (karaoke feel)
-    const top = Math.max(0, elMid - parent.clientHeight * 0.32)
     programScrollRef.current = true
-    parent.scrollTo({ top, behavior: 'auto' })
+    scrollActiveLyricIntoView(parent, el)
     window.setTimeout(() => {
       programScrollRef.current = false
     }, 80)
@@ -851,6 +855,8 @@ export function NowPlaying({
   onSeek,
   onSeekStart,
   onSeekEnd,
+  stageOpen = false,
+  onOpenStage,
 }: NowPlayingProps) {
   const server = useConfigStore((s) => s.server)
   const next = usePlayerStore((s) => s.next)
@@ -970,6 +976,8 @@ export function NowPlaying({
   const [matchHint, setMatchHint] = useState<string | null>(null)
   const [tab, setTab] = useState<NpTab>('lyrics')
   const [coverExpanded, setCoverExpanded] = useState(false)
+  /** Native-safe cover URL for the blurred stage backdrop (not CoverArt). */
+  const [backdropSrc, setBackdropSrc] = useState<string | null>(null)
   const [closing, setClosing] = useState(false)
   const [followLyrics, setFollowLyrics] = useState(lyricsFollowPref === 'auto')
   const [lyricsFocus, setLyricsFocus] = useState(false)
@@ -1107,9 +1115,11 @@ export function NowPlaying({
   const lyricsFocusRef = useRef(lyricsFocus)
   const closingRef = useRef(closing)
   const coverExpandedRef = useRef(coverExpanded)
+  const stageOpenRef = useRef(stageOpen)
   lyricsFocusRef.current = lyricsFocus
   closingRef.current = closing
   coverExpandedRef.current = coverExpanded
+  stageOpenRef.current = stageOpen
 
   const pagerSlides = useMemo(() => {
     const current = { key: song.id, song, role: 'current' as const }
@@ -1186,7 +1196,8 @@ export function NowPlaying({
     }
 
     const onStart = (e: TouchEvent) => {
-      if (closingRef.current || coverExpandedRef.current) return
+      if (closingRef.current || coverExpandedRef.current || stageOpenRef.current)
+        return
       if (e.touches.length !== 1) return
       const t = e.touches[0]
       if (!t) return
@@ -1528,6 +1539,7 @@ export function NowPlaying({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (stageOpen) return
         if (lyricsFocus) setLyricsFocus(false)
         else if (coverExpanded) setCoverExpanded(false)
         else handleClose()
@@ -1535,7 +1547,7 @@ export function NowPlaying({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [handleClose, coverExpanded, lyricsFocus])
+  }, [handleClose, coverExpanded, lyricsFocus, stageOpen])
 
   const displayTitle = identity.title || song.title
   const displayArtist = identity.artist || song.artist || 'Unknown artist'
@@ -1662,20 +1674,30 @@ export function NowPlaying({
 
   const coverId = song.coverArt || song.albumId || null
 
-  // Solid mid-tone wash from the cover (Symfonium-style matte stage)
+  // Cover-derived matte wash + accent; same URL drives the blurred backdrop img.
+  // (CoverArt in the backdrop stayed on a placeholder on iOS — flat wash only.)
   useEffect(() => {
-    if (!server || !coverId) return
+    if (!server || !coverId) {
+      setBackdropSrc(null)
+      return
+    }
     let cancelled = false
+    setBackdropSrc(null)
     void (async () => {
-      let url = cachedCoverSrc(coverId, 400)
+      let url = cachedCoverSrc(coverId, 200)
       if (!url && isNativeShell()) {
-        url = await ensureCoverCached(server, coverId, 400)
+        url = await ensureCoverCached(server, coverId, 200)
+      }
+      if (!url && !isNativeShell()) {
+        url = coverArtUrl(server, coverId, 200)
       }
       if (!url || cancelled) return
+      setBackdropSrc(url)
       const palette = await extractCoverPalette(url)
       if (cancelled || !palette) return
       const root = document.querySelector('.now-playing') as HTMLElement | null
       if (!root) return
+      // Mid matte wash (not near-black palette.bg) so the stage has colour
       root.style.setProperty('--np-wash', palette.wash)
       root.style.setProperty('--np-wash-soft', palette.glow)
       root.style.setProperty('--np-accent', palette.accent)
@@ -1763,6 +1785,17 @@ export function NowPlaying({
           onClick={toggleTranslate}
         >
           <IconTranslate size={18} />
+        </button>
+      )}
+      {isMobile && (
+        <button
+          type="button"
+          className="np-glass-btn touch-44"
+          title="Full screen stage"
+          aria-label="Full screen stage"
+          onClick={() => onOpenStage?.()}
+        >
+          <IconExpand size={18} />
         </button>
       )}
       <button
@@ -1974,13 +2007,24 @@ export function NowPlaying({
         sheetSettled ? 'now-playing--settled' : ''
       } ${lyricsFocus ? 'now-playing--lyrics-focus' : ''} ${
         isMobile ? 'now-playing--mobile' : 'now-playing--desktop'
-      } ${pulling ? 'now-playing--pulling' : ''}`}
+      } ${pulling ? 'now-playing--pulling' : ''} ${
+        stageOpen ? 'now-playing--behind-stage' : ''
+      }`}
       role="dialog"
       aria-modal="true"
       aria-label="Now playing"
+      aria-hidden={stageOpen || undefined}
     >
       <div className="np-backdrop" aria-hidden>
-        {/* Solid wash only — blurred cover ghost removed */}
+        {backdropSrc && (
+          <img
+            className="np-backdrop-img"
+            src={backdropSrc}
+            alt=""
+            draggable={false}
+            decoding="async"
+          />
+        )}
         {visualizerMode !== 'none' && (
           <AudioVisualizer
             isPlaying={isPlaying}
@@ -2109,6 +2153,17 @@ export function NowPlaying({
                       ) : null}
                     </div>
                     <div className="np-meta-actions">
+                      {isMobile && (
+                        <button
+                          type="button"
+                          className="np-glass-btn touch-44"
+                          title="Full screen stage"
+                          aria-label="Full screen stage"
+                          onClick={() => onOpenStage?.()}
+                        >
+                          <IconExpand size={18} />
+                        </button>
+                      )}
                       <button
                         type="button"
                         className={`np-glass-btn touch-44 ${liked ? 'liked' : ''}`}

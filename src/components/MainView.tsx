@@ -10,6 +10,7 @@ import { usePlayerStore } from '../stores/player'
 import { AlbumGrid } from './AlbumGrid'
 import { AlbumRail, SongRail } from './HorizontalRail'
 import { ForYouPage, ForYouRail } from './ForYouRail'
+import { DailyMixPage, DailyMixesRail, MixPage, MixRail } from './MixRail'
 import { MoreByArtistRow } from './MoreByArtistRow'
 import { SongTable } from './SongTable'
 import { CoverArt } from './CoverArt'
@@ -21,6 +22,7 @@ import { SmartPlaylistEditor } from './SmartPlaylistEditor'
 import type { NavidromePlaylist } from '../api/navidrome'
 import { describeRules } from '../lib/smart-rules'
 import { LetterIndex, firstLetter } from './LetterIndex'
+import { useProgressiveList } from '../lib/use-progressive-list'
 import { SearchView } from './SearchView'
 import { EmptyState } from './EmptyState'
 import { analyzeLibraryHealth } from '../lib/library-health'
@@ -61,6 +63,7 @@ import { remotePageUrl } from '../lib/presence-sync'
 import { isNativeShell } from '../lib/api-base'
 import {
   changePassword,
+  deleteMyAccount,
   updateProfile,
 } from '../api/account'
 import { clearLyricsSessionCache } from '../lib/lyrics'
@@ -74,6 +77,7 @@ import {
   OfflineSettingsCard,
 } from './Downloads'
 import { SyncLogCard } from './SyncLog'
+import { CarPlayDiagnosticsCard } from './CarPlayDiagnosticsCard'
 import { offlineSupported } from '../lib/offline-media'
 import { LIKED_KEY } from '../stores/downloads'
 import { ImportNavidrome } from './ImportNavidrome'
@@ -322,6 +326,9 @@ export function MainView() {
     view === 'playlist' ||
     view === 'genre' ||
     view === 'forYou' ||
+    view === 'discover' ||
+    view === 'rediscoverSongs' ||
+    view === 'dailyMix' ||
     view === 'libraryTools'
   useSwipeBack(paneRef, () => goBackRef.current(), swipeBackEnabled)
   useLayoutEffect(() => {
@@ -459,7 +466,16 @@ export function MainView() {
       return
     }
     const historyDir = takeNavDirection()
-    const detailViews = new Set(['album', 'artist', 'playlist', 'genre', 'forYou'])
+    const detailViews = new Set([
+      'album',
+      'artist',
+      'playlist',
+      'genre',
+      'forYou',
+      'discover',
+      'rediscoverSongs',
+      'dailyMix',
+    ])
     const listViews = new Set([
       'albums',
       'artists',
@@ -497,6 +513,14 @@ export function MainView() {
     return [...set].sort((a, b) => (a === '#' ? 1 : b === '#' ? -1 : a.localeCompare(b)))
   }, [filteredArtists])
 
+  // 3k+ artist cards with CoverArt was leaving black placeholders / jetsam risk.
+  const {
+    visible: visibleArtists,
+    hasMore: hasMoreArtists,
+    sentinelRef: artistSentinelRef,
+    ensureIndex: ensureArtistIndex,
+  } = useProgressiveList(filteredArtists, 48, 48)
+
   if (!server) return null
 
   const onSearch = (e: React.FormEvent) => {
@@ -507,8 +531,14 @@ export function MainView() {
   }
 
   const jumpToArtistLetter = (L: string) => {
-    const el = document.getElementById(`artist-letter-${L}`)
-    el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    const idx = filteredArtists.findIndex((a) => firstLetter(a.name) === L)
+    ensureArtistIndex(idx)
+    // ensureIndex is async state — give the letter anchor a moment to mount.
+    window.setTimeout(() => {
+      document
+        .getElementById(`artist-letter-${L}`)
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }, 60)
   }
 
   const goBack = () => {
@@ -568,12 +598,18 @@ export function MainView() {
 
   return (
     <div className="main-pane" ref={paneRef}>
-      <header className="main-header" ref={headerRef}>
+      <header
+        className={`main-header${view === 'search' ? ' main-header--search' : ''}`}
+        ref={headerRef}
+      >
         {(view === 'album' ||
           view === 'artist' ||
           view === 'playlist' ||
           view === 'genre' ||
           view === 'forYou' ||
+          view === 'discover' ||
+          view === 'rediscoverSongs' ||
+          view === 'dailyMix' ||
           view === 'libraryTools') && (
           <button
             type="button"
@@ -619,6 +655,16 @@ export function MainView() {
             >
               {(displayName || user?.username || '?').slice(0, 1).toUpperCase()}
             </button>
+          </div>
+        )}
+        {view === 'albums' && (
+          <div className="mobile-page-title">
+            <h1>Albums</h1>
+          </div>
+        )}
+        {view === 'search' && (
+          <div className="mobile-page-title">
+            <h1>Search</h1>
           </div>
         )}
         {view === 'stars' && (
@@ -962,6 +1008,17 @@ export function MainView() {
               if (sec.id === 'forYou') {
                 return <ForYouRail key={sec.id} size={sec.size} limit={limit} />
               }
+              if (sec.id === 'discover') {
+                return <MixRail key={sec.id} kind="discover" size={sec.size} limit={limit} />
+              }
+              if (sec.id === 'dailyMixes') {
+                return <DailyMixesRail key={sec.id} size={sec.size} />
+              }
+              if (sec.id === 'rediscoverSongs') {
+                return (
+                  <MixRail key={sec.id} kind="rediscoverSongs" size={sec.size} limit={limit} />
+                )
+              }
               if (sec.id === 'quickPicks') {
                 return (
                   <SongRail
@@ -1220,10 +1277,10 @@ export function MainView() {
           <LetterIndex letters={artistLetters} onJump={jumpToArtistLetter} />
           {artistsLoading && <div className="loading">Loading…</div>}
           <div className="artist-grid">
-            {filteredArtists.map((a, idx) => {
+            {visibleArtists.map((a, idx) => {
               const L = firstLetter(a.name)
               const prevL =
-                idx > 0 ? firstLetter(filteredArtists[idx - 1].name) : null
+                idx > 0 ? firstLetter(visibleArtists[idx - 1]!.name) : null
               const showLetter = L !== prevL
               return (
                 <button
@@ -1236,9 +1293,10 @@ export function MainView() {
                 >
                   <CoverArt
                     id={a.coverArt || a.id}
-                    size={200}
+                    size={160}
                     className="artist-avatar"
                     alt={a.name}
+                    fallbackLabel={a.name}
                   />
                   <div className="artist-name">{a.name}</div>
                   {a.albumCount != null && (
@@ -1250,6 +1308,9 @@ export function MainView() {
               )
             })}
           </div>
+          {hasMoreArtists && (
+            <div ref={artistSentinelRef} className="album-grid-sentinel" aria-hidden />
+          )}
           {!artistsLoading && filteredArtists.length === 0 && (
             <div className="empty empty--rich">
               <p>No artists match that filter.</p>
@@ -1474,6 +1535,9 @@ export function MainView() {
       {view === 'stats' && <ListenBrainzStats />}
 
       {view === 'forYou' && <ForYouPage />}
+      {view === 'discover' && <MixPage kind="discover" />}
+      {view === 'rediscoverSongs' && <MixPage kind="rediscoverSongs" />}
+      {view === 'dailyMix' && <DailyMixPage />}
 
       {view === 'libraryTools' && !direct && user?.isAdmin && <LibraryTools />}
 
@@ -2833,6 +2897,8 @@ export function MainView() {
 
           <OfflineSettingsCard />
 
+          <CarPlayDiagnosticsCard />
+
           <SyncLogCard />
 
           <div className="prefs-card">
@@ -2890,6 +2956,52 @@ export function MainView() {
               </button>
             </div>
           </div>
+
+          {!direct && (
+            <div className="prefs-card">
+              <div className="prefs-card-head">
+                <IconUser size={16} />
+                <h3>Delete account</h3>
+              </div>
+              <p className="account-purpose-lead">
+                Permanently removes your Cirrus account on this server, including
+                stored music-server credentials and synced preferences. Downloaded
+                files on this device are cleared when you sign out. This cannot be
+                undone.
+              </p>
+              <div className="prefs-actions wrap">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={accountBusy}
+                  onClick={() => {
+                    const ok = window.confirm(
+                      'Delete your Cirrus account on this server permanently? This cannot be undone.',
+                    )
+                    if (!ok) return
+                    void (async () => {
+                      setAccountBusy(true)
+                      setAccountErr(null)
+                      setAccountMsg(null)
+                      try {
+                        await deleteMyAccount()
+                        logout()
+                        resetLocal()
+                        void useAuthStore.getState().bootstrap()
+                      } catch (e) {
+                        setAccountErr(e instanceof Error ? e.message : String(e))
+                      } finally {
+                        setAccountBusy(false)
+                      }
+                    })()
+                  }}
+                >
+                  Delete my account
+                </button>
+              </div>
+              {accountErr && <div className="alert alert-error">{accountErr}</div>}
+            </div>
+          )}
 
           {!direct && <ImportNavidrome />}
 

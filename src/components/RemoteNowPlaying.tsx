@@ -28,6 +28,7 @@ import {
   type LyricLine,
 } from '../lib/lyrics'
 import { attachWordTimings } from '../lib/lyric-words'
+import { scrollActiveLyricIntoView } from '../lib/lyrics-scroll'
 import {
   applyTranslations,
   preferredLyricsLang,
@@ -167,13 +168,8 @@ const FocusLyricsList = memo(function FocusLyricsList({
     lastIndexRef.current = activeIndex
     const parent = scrollRef.current
     const el = activeRef.current
-    const parentRect = parent.getBoundingClientRect()
-    const elRect = el.getBoundingClientRect()
-    const elMid =
-      parent.scrollTop + (elRect.top - parentRect.top) + elRect.height / 2
-    const top = Math.max(0, elMid - parent.clientHeight * 0.32)
     programScrollRef.current = true
-    parent.scrollTo({ top, behavior: 'auto' })
+    scrollActiveLyricIntoView(parent, el)
     window.setTimeout(() => {
       programScrollRef.current = false
     }, 80)
@@ -483,7 +479,20 @@ const LYRICS_HIDDEN_KEY = 'cirrus.remote.lyricsHidden'
 const LYRICS_RETRY_DELAYS_MS = [2_000, 6_000]
 const TRANSLATE_RETRY_DELAYS_MS = [5_000, 20_000]
 
-export function RemoteNowPlaying() {
+export type RemoteNowPlayingProps = {
+  /** Close handler when mounted as an overlay (e.g. from Now Playing). */
+  onClose?: () => void
+  /** Prefer selecting this device when it appears in the list (this phone). */
+  preferDeviceId?: string
+  /** Stack above Now Playing; use with onClose. */
+  embedded?: boolean
+}
+
+export function RemoteNowPlaying({
+  onClose,
+  preferDeviceId,
+  embedded = false,
+}: RemoteNowPlayingProps = {}) {
   const server = useConfigStore((s) => s.server)
   const ensureLyrics = useEnrichmentStore((s) => s.ensureLyrics)
   const enrichmentEnabled = useEnrichmentStore((s) => s.enabled)
@@ -496,8 +505,13 @@ export function RemoteNowPlaying() {
 
   const [devices, setDevices] = useState<PresenceDevice[]>([])
   const [deviceId, setDeviceId] = useState<string | null>(() =>
+    preferDeviceId ||
     new URLSearchParams(window.location.search).get('device'),
   )
+  const preferDeviceIdRef = useRef(preferDeviceId)
+  preferDeviceIdRef.current = preferDeviceId
+  /** User picked a device from the UI — stop auto-preferring. */
+  const userPickedRef = useRef(false)
   const [state, setState] = useState<PresencePlaybackState | null>(null)
   const [loadingDevices, setLoadingDevices] = useState(!direct)
   const [error, setError] = useState<string | null>(
@@ -635,11 +649,18 @@ export function RemoteNowPlaying() {
       setDevices(list)
       setError(null)
       setDeviceId((cur) => {
+        const prefer = preferDeviceIdRef.current
+        const preferred = prefer
+          ? list.find((d) => d.deviceId === prefer)
+          : undefined
+        // Embedded stage: stick to this phone until the user picks elsewhere
+        if (!userPickedRef.current && preferred) return preferred.deviceId
         const playing = list.find((d) => d.state?.isPlaying && d.state.song)
         const current = cur ? list.find((d) => d.deviceId === cur) : undefined
         // Stick with the chosen device unless it went idle while another plays
         if (current && (current.state?.song || !playing)) return current.deviceId
         if (playing) return playing.deviceId
+        if (preferred) return preferred.deviceId
         const withSong = list.find((d) => d.state?.song)
         return withSong?.deviceId ?? list[0]?.deviceId ?? null
       })
@@ -1198,16 +1219,21 @@ export function RemoteNowPlaying() {
   )
 
   const pending = loadingDevices || (Boolean(deviceId) && streamFor !== deviceId)
+  const pickDevice = useCallback((id: string) => {
+    userPickedRef.current = true
+    setDeviceId(id)
+  }, [])
+
   const idleScreen =
     !song &&
     (pending ? (
       <div className="remote-idle" aria-hidden />
     ) : (
-      <RemoteIdle selected={selected} elsewhere={elsewhere} onPick={setDeviceId} />
+      <RemoteIdle selected={selected} elsewhere={elsewhere} onPick={pickDevice} />
     ))
   const { leaving: idleLeaving } = useLinger(song || pending ? null : true, PLAYER_EXIT_MS)
   const idleExit = idleLeaving && song && (
-    <RemoteIdle selected={selected} elsewhere={elsewhere} onPick={setDeviceId} leaving />
+    <RemoteIdle selected={selected} elsewhere={elsewhere} onPick={pickDevice} leaving />
   )
 
   if (wide) {
@@ -1219,7 +1245,7 @@ export function RemoteNowPlaying() {
           lyricsHidden ? 'remote-desk--no-lyrics' : ''
         } ${song ? '' : 'remote-desk--empty'} ${leaving ? 'is-leaving' : ''} ${
           idle ? 'is-idle' : ''
-        }`}
+        } ${embedded ? 'remote-np--overlay' : ''}`}
         role="main"
         aria-label="Remote now playing"
       >
@@ -1249,9 +1275,19 @@ export function RemoteNowPlaying() {
         ) : (
           <aside className="remote-desk-devices" data-idle-keep>
             <div className="remote-desk-devices-top">
-              <a href="/" className="remote-desk-back">
-                <IconChevronLeft size={18} /> Library
-              </a>
+              {onClose ? (
+                <button
+                  type="button"
+                  className="remote-desk-back"
+                  onClick={onClose}
+                >
+                  <IconChevronLeft size={18} /> Close
+                </button>
+              ) : (
+                <a href="/" className="remote-desk-back">
+                  <IconChevronLeft size={18} /> Library
+                </a>
+              )}
               <button
                 type="button"
                 className="remote-desk-collapse"
@@ -1272,7 +1308,10 @@ export function RemoteNowPlaying() {
                     key={d.deviceId}
                     type="button"
                     className={`remote-desk-device ${on ? 'is-on' : ''}`}
-                    onClick={() => setDeviceId(d.deviceId)}
+                    onClick={() => {
+                      userPickedRef.current = true
+                      setDeviceId(d.deviceId)
+                    }}
                   >
                     <span className="remote-desk-device-icon" aria-hidden>
                       <PlatformIcon platform={d.platform} />
@@ -1405,26 +1444,51 @@ export function RemoteNowPlaying() {
         lyricsFocus && song ? 'now-playing--lyrics-focus' : ''
       } ${song ? '' : 'remote-np--empty'} ${leaving ? 'is-leaving' : ''} ${
         idle ? 'is-idle' : ''
-      }`}
+      } ${embedded ? 'remote-np--overlay' : ''}`}
       role="main"
       aria-label="Remote now playing"
     >
       <div className="np-backdrop" aria-hidden>
+        {song && (
+          <CoverArt
+            song={song}
+            id={song.coverArt || song.albumId}
+            size={400}
+            priority
+            className="np-backdrop-img"
+            alt=""
+          />
+        )}
         <div className="np-backdrop-veil" />
       </div>
 
       <div className="now-playing-panel np-stage">
         <header className="np-stage-top remote-np-top" data-idle-keep>
-          <a href="/" className="now-playing-close" title="Back to library">
-            <IconChevronLeft size={20} />
-          </a>
+          {onClose ? (
+            <button
+              type="button"
+              className="now-playing-close"
+              title="Close"
+              aria-label="Close"
+              onClick={onClose}
+            >
+              <IconChevronLeft size={20} />
+            </button>
+          ) : (
+            <a href="/" className="now-playing-close" title="Back to library">
+              <IconChevronLeft size={20} />
+            </a>
+          )}
           <div className="now-playing-heading remote-np-heading">
             <span className="remote-np-kicker">Remote</span>
             {devices.length > 1 ? (
               <select
                 className="remote-np-device-select"
                 value={deviceId ?? ''}
-                onChange={(e) => setDeviceId(e.target.value || null)}
+                onChange={(e) => {
+                  userPickedRef.current = true
+                  setDeviceId(e.target.value || null)
+                }}
                 aria-label="Device"
               >
                 {devices.map((d) => (

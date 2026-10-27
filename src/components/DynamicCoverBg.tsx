@@ -5,9 +5,9 @@ import { usePrefsStore } from '../stores/prefs'
 import { useCoverWash } from '../lib/use-cover-wash'
 
 /**
- * Full-viewport blurred cover backdrop. With Lively UI it sits behind every
- * page (html.cover-bg) and pages/menus adopt Now Playing's wash materials;
- * otherwise it only shows for the dynamic cover theme.
+ * Full-viewport blurred cover backdrop — same language as Now Playing / remote.
+ * With Lively UI it sits behind every page (html.cover-bg); otherwise it only
+ * shows for the dynamic cover theme.
  * Must sit under .app-shell (same stacking level as .aurora) — never inside
  * PlayerBar, or fixed inset:0 paints over Home.
  */
@@ -16,6 +16,7 @@ export function DynamicCoverBg() {
   const dynamicTheme = usePrefsStore((s) => s.dynamicTheme)
   const song = usePlayerStore((s) => s.queue[s.queueIndex] ?? null)
   const coverId = song && (livelyUi || dynamicTheme) ? song.coverArt || song.albumId : null
+  // Mid matte wash (not near-black palette.bg) so safe-area edges stay tinted
   const wash = useCoverWash(coverId)
 
   useEffect(() => {
@@ -33,11 +34,7 @@ export function DynamicCoverBg() {
   if (!song || !coverId) return null
 
   return (
-    <div
-      className="app-dynamic-cover"
-      aria-hidden
-      style={wash ? { backgroundColor: wash } : undefined}
-    >
+    <div className="app-dynamic-cover" aria-hidden>
       <CoverArt
         song={song}
         id={coverId}

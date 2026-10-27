@@ -1,13 +1,16 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
+  // Android package. iOS native bundle id is io.github.saxonbrooker.cirrus (Xcode).
   appId: 'io.github.errnoresponse.cirrus',
   appName: 'Cirrus',
   webDir: 'dist',
   // Allow the WebView to call your self-hosted Cirrus API (any host)
   server: {
-    // Permit http:// LAN addresses during setup / home-lab use
+    // Capacitor sets NSAllowsLocalNetworking-compatible cleartext for LAN HTTP.
+    // Do not re-enable global NSAllowsArbitraryLoads in Info.plist (App Review).
     cleartext: true,
+    // Restrict if you only ever open known hosts; '*' needed for user-entered server URLs.
     allowNavigation: ['*'],
   },
   plugins: {

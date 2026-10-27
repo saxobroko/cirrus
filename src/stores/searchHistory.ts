@@ -16,7 +16,21 @@ function isNearDuplicate(a: string, b: string): boolean {
   const la = normalizeLoose(a)
   const lb = normalizeLoose(b)
   if (!la || !lb) return false
-  return la === lb
+  if (la === lb) return true
+  // Collapse typing prefixes ("thru ur p" ⊂ "thru ur phone")
+  return la.startsWith(lb) || lb.startsWith(la)
+}
+
+/** Prefer the longer / cleaner spelling when collapsing prefixes. */
+function preferTerm(a: string, b: string): string {
+  const ta = a.trim()
+  const tb = b.trim()
+  if (tb.length !== ta.length) return tb.length > ta.length ? tb : ta
+  // Prefer mixed case over all-lower
+  const aLower = ta === ta.toLowerCase()
+  const bLower = tb === tb.toLowerCase()
+  if (aLower !== bLower) return bLower ? ta : tb
+  return tb
 }
 
 export const useSearchHistoryStore = create<SearchHistoryState>()(
@@ -25,11 +39,13 @@ export const useSearchHistoryStore = create<SearchHistoryState>()(
       recent: [],
       push: (q) => {
         const t = q.trim()
-        if (!t || t.length < 1) return
-        // Drop exact + near-duplicates (typos that normalise the same, case/spacing)
-        const rest = get().recent.filter((x) => !isNearDuplicate(x, t))
-        // Prefer cleaner display: keep new casing if previous was all-lower
-        set({ recent: [t, ...rest].slice(0, MAX) })
+        // Ignore single-char / in-progress crumbs from accidental commits
+        if (!t || t.length < 2) return
+        const prev = get().recent
+        const hit = prev.find((x) => isNearDuplicate(x, t))
+        const kept = hit ? preferTerm(hit, t) : t
+        const rest = prev.filter((x) => !isNearDuplicate(x, t))
+        set({ recent: [kept, ...rest].slice(0, MAX) })
       },
       remove: (q) => {
         const key = normalizeKey(q)
@@ -47,9 +63,14 @@ export const useSearchHistoryStore = create<SearchHistoryState>()(
         const raw = Array.isArray(p?.recent) ? p!.recent! : current.recent
         const cleaned: string[] = []
         for (const item of raw) {
-          if (typeof item !== 'string' || !item.trim()) continue
-          if (cleaned.some((c) => isNearDuplicate(c, item))) continue
-          cleaned.push(item.trim())
+          if (typeof item !== 'string' || !item.trim() || item.trim().length < 2) continue
+          const t = item.trim()
+          const idx = cleaned.findIndex((c) => isNearDuplicate(c, t))
+          if (idx >= 0) {
+            cleaned[idx] = preferTerm(cleaned[idx]!, t)
+            continue
+          }
+          cleaned.push(t)
         }
         return { ...current, recent: cleaned.slice(0, MAX) }
       },

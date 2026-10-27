@@ -25,8 +25,11 @@ import {
   search3,
 } from '../api/subsonic'
 import {
+  getDailyMixes,
   getRecommendations,
   noteRating,
+  type DailyMixPayload,
+  type MixId,
   type Recommendations,
 } from '../api/recommendations'
 import { idbGet, idbSet } from '../lib/idb'
@@ -62,7 +65,12 @@ export type ViewId =
   | 'downloads'
   | 'libraryTools'
   | 'forYou'
+  | 'discover'
+  | 'rediscoverSongs'
+  | 'dailyMix'
   | 'getMusic'
+
+export type MixStatus = 'idle' | 'ok' | 'needsRatings' | 'unavailable'
 
 export type AlbumSortId =
   | 'alphabeticalByName'
@@ -92,9 +100,31 @@ interface LibraryState {
   forYouBpm: Record<string, number>
   forYouAnalysis: Recommendations['analysis'] | null
   /** `unavailable` on the built-in library, direct mode, or non-Navidrome servers */
-  forYouStatus: 'idle' | 'ok' | 'needsRatings' | 'unavailable'
+  forYouStatus: MixStatus
   forYouLoading: boolean
   forYouSyncedAt: number | null
+
+  /** Unknown artists / low plays — still taste-matched */
+  discover: Song[]
+  discoverReasons: Record<string, string>
+  discoverBpm: Record<string, number>
+  discoverStatus: MixStatus
+  discoverLoading: boolean
+  discoverSyncedAt: number | null
+
+  /** Old favourites you haven't hit lately (songs; albums stay in rediscoverAlbums) */
+  rediscoverSongs: Song[]
+  rediscoverSongsReasons: Record<string, string>
+  rediscoverSongsBpm: Record<string, number>
+  rediscoverSongsStatus: MixStatus
+  rediscoverSongsLoading: boolean
+  rediscoverSongsSyncedAt: number | null
+
+  /** Spotify-style Daily Mixes from sound clusters */
+  dailyMixes: DailyMixPayload[]
+  dailyMixesStatus: MixStatus
+  dailyMixesLoading: boolean
+  dailyMixesSyncedAt: number | null
 
   albums: Album[]
   albumsLoading: boolean
@@ -153,6 +183,9 @@ interface LibraryState {
   /** Load recently-added only if empty, unless force */
   loadHome: (config: ServerConfig, opts?: { force?: boolean }) => Promise<void>
   loadForYou: (config: ServerConfig, opts?: { force?: boolean }) => Promise<void>
+  loadDiscover: (config: ServerConfig, opts?: { force?: boolean }) => Promise<void>
+  loadRediscoverSongs: (config: ServerConfig, opts?: { force?: boolean }) => Promise<void>
+  loadDailyMixes: (config: ServerConfig, opts?: { force?: boolean }) => Promise<void>
   loadAlbums: (
     config: ServerConfig,
     opts?: { force?: boolean; sort?: AlbumSortId },
@@ -198,6 +231,19 @@ const SNAPSHOT_KEYS = [
   'forYouAnalysis',
   'forYouStatus',
   'forYouSyncedAt',
+  'discover',
+  'discoverReasons',
+  'discoverBpm',
+  'discoverStatus',
+  'discoverSyncedAt',
+  'rediscoverSongs',
+  'rediscoverSongsReasons',
+  'rediscoverSongsBpm',
+  'rediscoverSongsStatus',
+  'rediscoverSongsSyncedAt',
+  'dailyMixes',
+  'dailyMixesStatus',
+  'dailyMixesSyncedAt',
   'becauseSongs',
   'becauseReason',
   'deepCutSongs',
@@ -248,7 +294,61 @@ function restoreSnapshot(config: ServerConfig): Promise<void> {
   if (restoredKey === key) return restoring
   restoredKey = key
   restoring = idbGet<LibrarySnapshot>('kv', key).then((snap) => {
-    if (snap && restoredKey === key) useLibraryStore.setState(snap)
+    if (!snap || restoredKey !== key) return
+    // Empty "ok" mixes from a failed/screenshot session must not block a real fetch
+    const patch: LibrarySnapshot = { ...snap }
+    if (patch.forYouStatus === 'ok' && !(patch.forYou && patch.forYou.length)) {
+      patch.forYouStatus = 'idle'
+      patch.forYouSyncedAt = null
+    }
+    if (patch.discoverStatus === 'ok' && !(patch.discover && patch.discover.length)) {
+      patch.discoverStatus = 'idle'
+      patch.discoverSyncedAt = null
+    }
+    if (
+      patch.rediscoverSongsStatus === 'ok' &&
+      !(patch.rediscoverSongs && patch.rediscoverSongs.length)
+    ) {
+      patch.rediscoverSongsStatus = 'idle'
+      patch.rediscoverSongsSyncedAt = null
+    }
+    if (patch.dailyMixesStatus === 'ok' && !(patch.dailyMixes && patch.dailyMixes.length)) {
+      patch.dailyMixesStatus = 'idle'
+      patch.dailyMixesSyncedAt = null
+    }
+    // Drop trait-only Daily Mix blurbs so a later restore can't clobber a fresh fetch
+    if (
+      patch.dailyMixes?.length &&
+      patch.dailyMixes.every((m) => /^~\d+\s*BPM\b/.test(String(m.subtitle ?? '').trim()))
+    ) {
+      patch.dailyMixes = []
+      patch.dailyMixesStatus = 'idle'
+      patch.dailyMixesSyncedAt = null
+    }
+    // Same for For you / Discover reasons that still end in "~BPM, high-energy…"
+    const reasonMaps = [patch.forYouReasons, patch.discoverReasons, patch.rediscoverSongsReasons]
+    const syncedKeys = [
+      'forYouSyncedAt',
+      'discoverSyncedAt',
+      'rediscoverSongsSyncedAt',
+    ] as const
+    const statusKeys = ['forYouStatus', 'discoverStatus', 'rediscoverSongsStatus'] as const
+    reasonMaps.forEach((reasons, i) => {
+      if (!reasons || !Object.keys(reasons).length) return
+      const stale = Object.values(reasons).some(
+        (r) => /·\s*~\d+\s*BPM\b/.test(r) || /\bdriving beat\b/.test(r),
+      )
+      if (!stale) return
+      patch[syncedKeys[i]] = null
+      if (patch[statusKeys[i]] === 'ok') patch[statusKeys[i]] = 'idle'
+    })
+    useLibraryStore.setState({
+      ...patch,
+      forYouLoading: false,
+      discoverLoading: false,
+      rediscoverSongsLoading: false,
+      dailyMixesLoading: false,
+    })
   })
   return restoring
 }
@@ -271,6 +371,114 @@ export function preloadLibrarySnapshot(config: ServerConfig): Promise<void> {
   return restoreSnapshot(config)
 }
 
+const MIX_STATE: Record<
+  MixId,
+  {
+    songs: keyof LibraryState
+    reasons: keyof LibraryState
+    bpm: keyof LibraryState
+    status: keyof LibraryState
+    loading: keyof LibraryState
+    syncedAt: keyof LibraryState
+    inflight: string
+  }
+> = {
+  forYou: {
+    songs: 'forYou',
+    reasons: 'forYouReasons',
+    bpm: 'forYouBpm',
+    status: 'forYouStatus',
+    loading: 'forYouLoading',
+    syncedAt: 'forYouSyncedAt',
+    inflight: 'forYou',
+  },
+  discover: {
+    songs: 'discover',
+    reasons: 'discoverReasons',
+    bpm: 'discoverBpm',
+    status: 'discoverStatus',
+    loading: 'discoverLoading',
+    syncedAt: 'discoverSyncedAt',
+    inflight: 'discover',
+  },
+  rediscover: {
+    songs: 'rediscoverSongs',
+    reasons: 'rediscoverSongsReasons',
+    bpm: 'rediscoverSongsBpm',
+    status: 'rediscoverSongsStatus',
+    loading: 'rediscoverSongsLoading',
+    syncedAt: 'rediscoverSongsSyncedAt',
+    inflight: 'rediscoverSongs',
+  },
+}
+
+async function loadNamedMix(
+  set: (partial: Partial<LibraryState>) => void,
+  get: () => LibraryState,
+  config: ServerConfig,
+  mix: MixId,
+  opts?: { force?: boolean },
+) {
+  const keys = MIX_STATE[mix]
+  if (isLocalLibrary(config) || isDirectMode()) {
+    set({ [keys.status]: 'unavailable', [keys.songs]: [], [keys.loading]: false } as Partial<LibraryState>)
+    return
+  }
+  await restoreSnapshot(config)
+  const st = get()
+  const status = st[keys.status] as MixStatus
+  const syncedAt = st[keys.syncedAt] as number | null
+  const songs = st[keys.songs] as Song[]
+  const reasons = st[keys.reasons] as Record<string, string>
+  const staleReasons =
+    Object.keys(reasons).length > 0 &&
+    Object.values(reasons).some((r) => /·\s*~\d+\s*BPM\b/.test(r) || /\bdriving beat\b/.test(r))
+  const force = Boolean(opts?.force || staleReasons)
+  const emptyOk = status === 'ok' && songs.length === 0
+  const cached = (status === 'ok' && songs.length > 0) || status === 'needsRatings'
+  if (!force && cached && (isFresh(syncedAt, HOME_FRESH_MS) || isOffline())) {
+    if (st[keys.loading]) set({ [keys.loading]: false } as Partial<LibraryState>)
+    return
+  }
+  // Force a refetch when we only have a hollow "ok" snapshot
+  if (emptyOk && !force && !isOffline()) {
+    /* fall through */
+  }
+  if (inflight.has(keys.inflight)) {
+    // A hung prior attempt — allow force to take over
+    if (!force) return
+    inflight.delete(keys.inflight)
+  }
+  inflight.add(keys.inflight)
+  set({ [keys.loading]: true } as Partial<LibraryState>)
+  try {
+    const r = await getRecommendations({ count: 40, mix, refresh: force })
+    const patch: Partial<LibraryState> = {
+      [keys.songs]: r.songs,
+      [keys.reasons]: r.reasons,
+      [keys.bpm]: r.bpm ?? {},
+      [keys.status]: r.status,
+      [keys.syncedAt]: Date.now(),
+      [keys.loading]: false,
+      forYouAnalysis: r.analysis ?? get().forYouAnalysis,
+    } as Partial<LibraryState>
+    set(patch)
+    saveSnapshot(config)
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : ''
+    set({
+      [keys.loading]: false,
+      // Drop a hollow ok so the next visit retries
+      ...(emptyOk ? ({ [keys.status]: 'idle', [keys.syncedAt]: null } as Partial<LibraryState>) : {}),
+      ...(/need a Navidrome server|Connect a music server/i.test(msg)
+        ? ({ [keys.status]: 'unavailable', [keys.songs]: [] } as Partial<LibraryState>)
+        : {}),
+    } as Partial<LibraryState>)
+  } finally {
+    inflight.delete(keys.inflight)
+  }
+}
+
 export const useLibraryStore = create<LibraryState>((set, get) => ({
   view: 'home',
   viewParam: null,
@@ -288,6 +496,22 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   forYouStatus: 'idle',
   forYouLoading: false,
   forYouSyncedAt: null,
+  discover: [],
+  discoverReasons: {},
+  discoverBpm: {},
+  discoverStatus: 'idle',
+  discoverLoading: false,
+  discoverSyncedAt: null,
+  rediscoverSongs: [],
+  rediscoverSongsReasons: {},
+  rediscoverSongsBpm: {},
+  rediscoverSongsStatus: 'idle',
+  rediscoverSongsLoading: false,
+  rediscoverSongsSyncedAt: null,
+  dailyMixes: [],
+  dailyMixesStatus: 'idle',
+  dailyMixesLoading: false,
+  dailyMixesSyncedAt: null,
   albums: [],
   albumsLoading: false,
   albumsSyncedAt: null,
@@ -327,7 +551,12 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 
   loadHome: async (config, opts) => {
     await restoreSnapshot(config)
-    void get().loadForYou(config, opts)
+    // Stagger heavy mix endpoints so one hung call doesn't starve the rest
+    void (async () => {
+      await get().loadForYou(config, opts)
+      await Promise.all([get().loadDiscover(config, opts), get().loadRediscoverSongs(config, opts)])
+      await get().loadDailyMixes(config, opts)
+    })()
     const { recentAlbums, recentAlbumsSyncedAt } = get()
     const cached = recentAlbums.length > 0
     if (!opts?.force && cached && (isFresh(recentAlbumsSyncedAt, HOME_FRESH_MS) || isOffline())) {
@@ -402,39 +631,62 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
 
   loadForYou: async (config, opts) => {
-    // Direct mode has no Cirrus server to read ratings from Navidrome for us
+    await loadNamedMix(set, get, config, 'forYou', opts)
+  },
+
+  loadDiscover: async (config, opts) => {
+    await loadNamedMix(set, get, config, 'discover', opts)
+  },
+
+  loadRediscoverSongs: async (config, opts) => {
+    await loadNamedMix(set, get, config, 'rediscover', opts)
+  },
+
+  loadDailyMixes: async (config, opts) => {
     if (isLocalLibrary(config) || isDirectMode()) {
-      set({ forYouStatus: 'unavailable', forYou: [] })
+      set({ dailyMixesStatus: 'unavailable', dailyMixes: [], dailyMixesLoading: false })
       return
     }
-    const { forYouSyncedAt, forYouStatus } = get()
-    const cached = forYouStatus === 'ok' || forYouStatus === 'needsRatings'
-    if (!opts?.force && cached && (isFresh(forYouSyncedAt, HOME_FRESH_MS) || isOffline())) return
-    if (inflight.has('forYou')) return
-    inflight.add('forYou')
-    set({ forYouLoading: true })
+    await restoreSnapshot(config)
+    const { dailyMixesSyncedAt, dailyMixesStatus, dailyMixes, dailyMixesLoading } = get()
+    const emptyOk = dailyMixesStatus === 'ok' && dailyMixes.length === 0
+    // Old blurbs were only "~127 BPM · high-energy" — refetch once for artist/genre lines
+    const staleBlurbs =
+      dailyMixes.length > 0 && dailyMixes.every((m) => /^~\d+\s*BPM\b/.test(m.subtitle.trim()))
+    const force = opts?.force || staleBlurbs
+    const cached =
+      (dailyMixesStatus === 'ok' && dailyMixes.length > 0) || dailyMixesStatus === 'needsRatings'
+    if (!force && cached && (isFresh(dailyMixesSyncedAt, HOME_FRESH_MS) || isOffline())) {
+      if (dailyMixesLoading) set({ dailyMixesLoading: false })
+      return
+    }
+    if (inflight.has('dailyMixes')) {
+      if (!force) return
+      inflight.delete('dailyMixes')
+    }
+    inflight.add('dailyMixes')
+    set({ dailyMixesLoading: true })
     try {
-      const r = await getRecommendations({ count: 40 })
+      const r = await getDailyMixes({ count: 30, refresh: force })
       set({
-        forYou: r.songs,
-        forYouReasons: r.reasons,
-        forYouBpm: r.bpm ?? {},
-        forYouAnalysis: r.analysis ?? null,
-        forYouStatus: r.status,
-        forYouSyncedAt: Date.now(),
-        forYouLoading: false,
+        dailyMixes: r.mixes,
+        dailyMixesStatus: r.status,
+        forYouAnalysis: r.analysis ?? get().forYouAnalysis,
+        dailyMixesSyncedAt: Date.now(),
+        dailyMixesLoading: false,
       })
       saveSnapshot(config)
     } catch (e) {
       const msg = e instanceof Error ? e.message : ''
       set({
-        forYouLoading: false,
+        dailyMixesLoading: false,
+        ...(emptyOk ? { dailyMixesStatus: 'idle' as const, dailyMixesSyncedAt: null } : {}),
         ...(/need a Navidrome server|Connect a music server/i.test(msg)
-          ? { forYouStatus: 'unavailable' as const, forYou: [] }
+          ? { dailyMixesStatus: 'unavailable' as const, dailyMixes: [] }
           : {}),
       })
     } finally {
-      inflight.delete('forYou')
+      inflight.delete('dailyMixes')
     }
   },
 
@@ -841,14 +1093,25 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   clearError: () => set({ error: null }),
 }))
 
-// A rated song has had its verdict — it leaves "For you", and the next round learns from it
+// A rated song leaves the unrated mixes; rediscover may keep rated tracks
 onRatingSaved((config, id, rating) => {
-  const { forYou, forYouStatus } = useLibraryStore.getState()
-  if (rating > 0 && forYou.some((s) => s.id === id)) {
-    useLibraryStore.setState({ forYou: forYou.filter((s) => s.id !== id) })
-    saveSnapshot(config)
+  const st = useLibraryStore.getState()
+  if (rating > 0) {
+    const patch: Partial<LibraryState> = {}
+    if (st.forYou.some((s) => s.id === id)) patch.forYou = st.forYou.filter((s) => s.id !== id)
+    if (st.discover.some((s) => s.id === id)) patch.discover = st.discover.filter((s) => s.id !== id)
+    if (st.dailyMixes.length) {
+      patch.dailyMixes = st.dailyMixes.map((m) => ({
+        ...m,
+        songs: m.songs.filter((s) => s.id !== id),
+      }))
+    }
+    if (Object.keys(patch).length) {
+      useLibraryStore.setState(patch)
+      saveSnapshot(config)
+    }
   }
-  if (forYouStatus === 'unavailable' || isLocalLibrary(config) || isDirectMode()) return
+  if (st.forYouStatus === 'unavailable' || isLocalLibrary(config) || isDirectMode()) return
   void noteRating(id, rating).catch(() => {})
 })
 

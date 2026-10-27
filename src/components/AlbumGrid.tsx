@@ -1,12 +1,17 @@
-import type { ReactNode } from 'react'
+import { type ReactNode } from 'react'
 import type { Album } from '../api/types'
 import { CoverArt } from './CoverArt'
 import { useLibraryStore } from '../stores/library'
 import { useConfigStore } from '../stores/config'
 import { playAlbum, queueAlbum, goToArtist } from '../lib/media-actions'
+import { useProgressiveList } from '../lib/use-progressive-list'
 import { IconPlay, IconRefresh, IconPlus, IconUsers } from './Icons'
 import { useLongPress } from '../lib/use-long-press'
 import { openActionSheet } from '../stores/actionSheet'
+
+/** First paint budget — mounting ~300 cover tiles at once jetsams iOS WKWebView. */
+const RENDER_INITIAL = 36
+const RENDER_CHUNK = 36
 
 export function AlbumGrid({
   albums,
@@ -32,6 +37,15 @@ export function AlbumGrid({
   const longPress = useLongPress<Album>((album) => openActionSheet({ kind: 'album', album }))
 
   const showLoading = Boolean(loading && albums.length === 0)
+  const { visible, hasMore, sentinelRef } = useProgressiveList(
+    albums,
+    RENDER_INITIAL,
+    RENDER_CHUNK,
+  )
+
+  // Prefer the 200px request bucket — full 280/300 tiles × dozens of cards
+  // was a major contributor to the Albums WebView jetsam on device.
+  const coverSize = compact ? 160 : 200
 
   return (
     <section className="content-section">
@@ -61,7 +75,7 @@ export function AlbumGrid({
         <div className="empty">No albums found</div>
       )}
       <div className={`album-grid ${compact ? 'album-grid--compact' : ''}`}>
-        {albums.map((album, i) => (
+        {visible.map((album, i) => (
           <div
             key={album.id}
             className="album-card-wrap"
@@ -77,7 +91,7 @@ export function AlbumGrid({
                 <CoverArt
                   album={album}
                   id={album.coverArt || album.id}
-                  size={compact ? 200 : 280}
+                  size={coverSize}
                   alt={album.name}
                 />
                 <div
@@ -131,6 +145,7 @@ export function AlbumGrid({
           </div>
         ))}
       </div>
+      {hasMore && <div ref={sentinelRef} className="album-grid-sentinel" aria-hidden />}
     </section>
   )
 }

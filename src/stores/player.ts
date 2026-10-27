@@ -307,7 +307,7 @@ export const usePlayerStore = create<PlayerState>()(
       setPlaying: (isPlaying) => set({ isPlaying }),
 
       next: () => {
-        const { queue, queueIndex, repeat, autoplay } = get()
+        const { queue, queueIndex, repeat, autoplay, currentTime } = get()
         if (!queue.length) return
         if (repeat === 'one' && !autoplay) {
           set({
@@ -317,6 +317,20 @@ export const usePlayerStore = create<PlayerState>()(
             seekToken: get().seekToken + 1,
           })
           return
+        }
+        const cur = queue[queueIndex]
+        const expected = cur?.duration ?? 0
+        // Mid-track advances (lock screen, remote, skip) leave no natural-end —
+        // log so we can tell a user skip from a silent bug.
+        if (expected > 30 && currentTime > 3 && currentTime < expected * 0.85) {
+          void import('../lib/playback-log').then(({ logPlayback }) => {
+            logPlayback('queue-next', {
+              songId: cur?.id,
+              title: cur?.title,
+              pos: Math.round(currentTime * 10) / 10,
+              expected: Math.round(expected),
+            })
+          })
         }
         const next = queueIndex + 1
         if (next < queue.length) {

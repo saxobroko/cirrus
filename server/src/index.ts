@@ -39,6 +39,7 @@ import { requestLyricsGeneration } from './library/lyrics-queue.js'
 import { diagLog, serverDiag } from './diag-log.js'
 import { registerListenRoutes } from './listen-routes.js'
 import { registerAcquireRoutes } from './acquire.js'
+import { loadAppSettings, updateAppSettings } from './app-settings.js'
 import { registerNavidromeRoutes } from './navidrome-native.js'
 import { registerRecommendRoutes } from './recommend.js'
 import { insertListens, setPlayingNow } from './listens.js'
@@ -527,6 +528,87 @@ async function main() {
     // Fire-and-forget long scan
     void startLibraryScan(Boolean(body.force))
     return { ok: true, scan: getScanProgress() }
+  })
+
+  app.get('/api/admin/settings', async (req, reply) => {
+    const admin = requireAdmin(req)
+    if ('error' in admin) return reply.code(admin.status).send({ error: admin.error })
+    const s = loadAppSettings()
+    return {
+      musicbrainzUrl: s.musicbrainzUrl,
+      musicdashConfigured: Boolean((process.env.CIRRUS_MUSICDASH_URL || '').trim()),
+      envDefaultMusicbrainzUrl: (process.env.CIRRUS_MUSICBRAINZ_URL || '').trim().replace(/\/+$/, '') || null,
+    }
+  })
+
+  app.put('/api/admin/settings', async (req, reply) => {
+    const admin = requireAdmin(req)
+    if ('error' in admin) return reply.code(admin.status).send({ error: admin.error })
+    const parsed = z
+      .object({
+        musicbrainzUrl: z
+          .string()
+          .trim()
+          .max(300)
+          .refine(
+            (v) => !v || /^https?:\/\/[^\s]+$/i.test(v),
+            'Must be empty or an http(s) URL',
+          ),
+      })
+      .safeParse(req.body)
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.issues[0]?.message || 'Invalid settings' })
+    }
+    const s = updateAppSettings({
+      musicbrainzUrl: parsed.data.musicbrainzUrl.replace(/\/+$/, ''),
+    })
+    return { musicbrainzUrl: s.musicbrainzUrl }
+  })
+
+  app.post('/api/admin/settings/musicbrainz-probe', async (req, reply) => {
+    const admin = requireAdmin(req)
+    if ('error' in admin) return reply.code(admin.status).send({ error: admin.error })
+    const parsed = z
+      .object({
+        url: z
+          .string()
+          .trim()
+          .max(300)
+          .refine((v) => /^https?:\/\/[^\s]+$/i.test(v), 'Must be an http(s) URL'),
+      })
+      .safeParse(req.body)
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.issues[0]?.message || 'Invalid URL' })
+    }
+    const base = parsed.data.url.replace(/\/+$/, '')
+    const t0 = Date.now()
+    try {
+      const res = await fetch(
+        `${base}/ws/2/recording?${new URLSearchParams({
+          query: 'recording:"test"',
+          fmt: 'json',
+          limit: '1',
+        })}`,
+        {
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': 'Cirrus/1.0 (admin MusicBrainz probe)',
+          },
+          signal: AbortSignal.timeout(15_000),
+        },
+      )
+      const ms = Date.now() - t0
+      if (!res.ok) {
+        return reply.code(502).send({ ok: false, ms, error: `HTTP ${res.status}` })
+      }
+      return { ok: true, ms }
+    } catch (err) {
+      return reply.code(502).send({
+        ok: false,
+        ms: Date.now() - t0,
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
   })
 
   // ── Presence (remote now-playing) ──────────────────
@@ -1586,6 +1668,22 @@ async function main() {
     return { ok: true }
   })
 
+  /** Self-service account deletion (App Store Guideline 5.1.1) */
+  app.delete('/api/me', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    if (user.role === 'admin' && adminCount() <= 1) {
+      return reply
+        .code(400)
+        .send({
+          error:
+            'Cannot delete the last admin account. Promote another admin first, or wipe the server data directory.',
+        })
+    }
+    deleteUser(user.id)
+    return { ok: true }
+  })
+
   /**
    * Music-server proxy — required for Cloudflare Zero Trust service tokens.
    * Browsers cannot reliably attach CF-Access-* headers to <audio>/<img>, and
@@ -1728,6 +1826,46 @@ async function main() {
   })
 
   registerBeetsRoutes(app, { requireAdmin })
+
+  // Public privacy policy (required for App Store; must not depend on private GitHub).
+  const privacyMdPath = join(__dirname, '../../PRIVACY.md')
+  app.get('/privacy', async (_req, reply) => {
+    if (!existsSync(privacyMdPath)) {
+      return reply.code(404).type('text/plain').send('Privacy policy not found')
+    }
+    const md = readFileSync(privacyMdPath, 'utf8')
+    const esc = md
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+    const withLinks = esc.replace(
+      /\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g,
+      '<a href="$2" rel="noopener noreferrer">$1</a>',
+    )
+    const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Cirrus Privacy Policy</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif;
+      line-height: 1.55; max-width: 40rem; margin: 2rem auto; padding: 0 1.25rem;
+      color: #e8e6e3; background: #121212; white-space: pre-wrap; }
+    @media (prefers-color-scheme: light) {
+      body { color: #1a1a1a; background: #fafafa; }
+    }
+    a { color: #7aa2ff; }
+  </style>
+</head>
+<body>${withLinks}</body>
+</html>`
+    return reply
+      .type('text/html; charset=utf-8')
+      .header('Cache-Control', 'public, max-age=3600')
+      .send(html)
+  })
 
   // Serve SPA in production.
   // Cache policy matters here: hashed /assets are immutable, but index.html

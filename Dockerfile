@@ -42,6 +42,8 @@ RUN npm install --omit=dev
 COPY --from=server-build /app/server/dist ./dist
 # Static SPA next to server (served from ../../dist relative to dist/index.js → /app/dist)
 COPY --from=web-build /app/dist /app/dist
+# Public /privacy page (App Store Connect privacyPolicyUrl)
+COPY PRIVACY.md /app/PRIVACY.md
 
 RUN mkdir -p /app/data /music /inbox
 

@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
+import { musicbrainzBaseUrl } from './app-settings.js'
 import type { UserRecord } from './db.js'
 
 /**
@@ -85,10 +86,12 @@ export function registerAcquireRoutes(app: FastifyInstance, { authUser }: Deps) 
     if (!BASE) return { enabled: false }
     try {
       const s = await dash<DashState>('/api/state')
+      const mb = musicbrainzBaseUrl()
       return {
         enabled: true,
         ts: s.ts ?? Date.now() / 1000,
         wanted: s.wanted ?? null,
+        musicbrainzUrl: mb || null,
         downloads: (s.downloads ?? []).slice(0, 40),
         soularr: {
           phase: s.soularr?.phase ?? 'idle',
@@ -119,6 +122,9 @@ export function registerAcquireRoutes(app: FastifyInstance, { authUser }: Deps) 
     const parsed = searchQuery.safeParse(req.query)
     if (!parsed.success) return reply.code(400).send({ error: 'Invalid search' })
     const q = new URLSearchParams(parsed.data)
+    // Optional LAN MusicBrainz mirror (admin setting / CIRRUS_MUSICBRAINZ_URL)
+    const mb = musicbrainzBaseUrl()
+    if (mb && parsed.data.kind === 'song') q.set('mb', mb)
     // Album/Artist go through Lidarr's metadata lookup, which intermittently 503s
     for (let attempt = 0; ; attempt++) {
       try {

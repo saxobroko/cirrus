@@ -1,0 +1,24 @@
+---
+description: After finishing a task, create a git commit — do not leave finalised work uncommitted
+alwaysApply: true
+---
+
+# Commit after finalisation
+
+When a unit of work is **finalised**, create a git commit before ending the turn. Do not leave completed, verified changes uncommitted.
+
+## What counts as finalised
+- The user’s requested task (feature, fix, deploy loop, rule, etc.) is done and verified for this turn’s scope
+- iOS/UI work: device check / screenshot loop finished when that was part of the task
+- No known broken state left that the commit would capture as “done”
+
+## What does not auto-commit
+- Mid-task WIP, exploratory spikes, or “still iterating” turns
+- User said not to commit, or asked only for analysis / review with no code changes
+- Empty tree (nothing to commit)
+- Secrets or credential files (`.env`, keys, tokens) — warn and skip those files
+
+## How to commit
+Follow the repo’s git safety protocol: status + diff + recent log → stage relevant files → commit via HEREDOC → verify with `git status`. Never amend/push/force unless the user explicitly asks. Message: concise why (1–2 sentences), matching recent commit style.
+
+This project rule **authorizes** the commit at finalisation; do not wait for a separate “please commit” when the work is clearly finished.

@@ -15,6 +15,9 @@ import { getHostAccessHeaders, isNativeShell } from './api-base'
 export type CirrusFetchInit = RequestInit & {
   /** Skip attaching host CF Access headers (rare) */
   skipHostAccess?: boolean
+  /** Native CapacitorHttp timeouts (ms). Browser fetch uses AbortSignal.timeout when set. */
+  connectTimeoutMs?: number
+  readTimeoutMs?: number
 }
 
 function headersToRecord(init?: HeadersInit): Record<string, string> {
@@ -71,9 +74,11 @@ export async function cirrusFetch(
   url: string,
   init: CirrusFetchInit = {},
 ): Promise<Response> {
-  const { skipHostAccess, ...rest } = init
+  const { skipHostAccess, connectTimeoutMs, readTimeoutMs, ...rest } = init
   const headers = mergeHostHeaders(rest.headers, skipHostAccess)
   const method = (rest.method || 'GET').toUpperCase()
+  const connectTimeout = connectTimeoutMs ?? 30_000
+  const readTimeout = readTimeoutMs ?? 60_000
 
   // Native: use CapacitorHttp — no CORS preflight, headers always sent
   if (isNativeShell()) {
@@ -83,8 +88,8 @@ export async function cirrusFetch(
         method,
         headers,
         responseType: 'text',
-        connectTimeout: 30_000,
-        readTimeout: 60_000,
+        connectTimeout,
+        readTimeout,
         // Surface CF Access 302 instead of following to login HTML
         disableRedirects: rest.redirect === 'manual' || rest.redirect == null,
       }
@@ -100,10 +105,15 @@ export async function cirrusFetch(
     }
   }
 
+  const signal =
+    rest.signal ??
+    (readTimeoutMs != null ? AbortSignal.timeout(readTimeoutMs) : undefined)
+
   return fetch(url, {
     ...rest,
     method,
     headers,
+    signal,
     // CF Access + Bearer; cookies not useful cross-origin from capacitor://
     credentials: rest.credentials ?? 'omit',
     mode: rest.mode ?? 'cors',

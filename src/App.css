@@ -790,6 +790,22 @@ html.swipe-back-settle .rail-song {
   background: linear-gradient(145deg, #1a1f2c, #12151c);
 }
 
+.cover-art--letter {
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--accent) 28%, #1a1f2c),
+    #12151c
+  );
+}
+
+.cover-art-letter {
+  font-size: clamp(1.4rem, 8vw, 2.4rem);
+  font-weight: 750;
+  letter-spacing: -0.03em;
+  color: rgba(255, 255, 255, 0.82);
+  line-height: 1;
+}
+
 /* ─── Artists ────────────────────────────────────────── */
 
 .artist-grid {
@@ -2703,12 +2719,28 @@ html.dynamic-theme .mobile-nav {
 .app-dynamic-cover {
   position: fixed;
   inset: 0;
+  /* Extend under the home indicator — inset:0 can leave a black strip on iOS
+     when the visual viewport and layout viewport disagree. */
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
+  min-height: 100%;
+  min-height: 100dvh;
   z-index: 0;
   pointer-events: none;
   overflow: hidden;
-  background-color: #6e655e;
+  background-color: var(--app-wash, #6e655e);
   transition: background-color var(--dur-theme) var(--ease-out);
-  contain: strict;
+}
+
+html.cover-bg,
+html.cover-bg body {
+  /* Match the wash so safe-area / overscroll edges aren't pure black */
+  background: var(--app-wash, var(--cover-bg, var(--bg)));
 }
 
 html.cover-bg .aurora {
@@ -2737,11 +2769,12 @@ html.cover-bg .app-shell {
 .app-dynamic-cover-veil {
   position: absolute;
   inset: 0;
+  /* Keep the bottom readable without crushing the wash to pure black */
   background: linear-gradient(
     180deg,
-    rgba(0, 0, 0, 0.12) 0%,
-    rgba(0, 0, 0, 0.22) 55%,
-    rgba(0, 0, 0, 0.38) 100%
+    rgba(0, 0, 0, 0.1) 0%,
+    rgba(0, 0, 0, 0.18) 50%,
+    rgba(0, 0, 0, 0.28) 100%
   );
 }
 
@@ -6041,7 +6074,7 @@ html.reduce-motion .intro-splash--exit {
   );
 }
 
-/* ── Now playing: matte cover-wash stage ── */
+/* ── Now playing: blurred cover + matte wash stage ── */
 .np-backdrop {
   position: absolute;
   inset: 0;
@@ -6051,18 +6084,39 @@ html.reduce-motion .intro-splash--exit {
   background: var(--np-wash, #6e655e);
 }
 
-/* Soft colour bleed only — stage reads as a solid wash, not a blurred poster */
-.np-backdrop-img,
-.np-backdrop .cover-art {
-  /* Hidden: dark album art was painting a soft “card” blob over the wash */
-  display: none !important;
+/*
+  Full-bleed oversized blur (same idea as .app-dynamic-cover) — not a small
+  scaled tile, which read as a soft “card” blob on dark art.
+*/
+.np-backdrop-img {
+  position: absolute;
+  left: 50%;
+  top: 40%;
+  width: max(160vw, 160vh);
+  height: max(160vw, 160vh);
+  max-width: none;
+  margin: 0;
+  transform: translate(-50%, -50%);
+  object-fit: cover;
+  filter: blur(48px) saturate(1.55) brightness(0.85);
+  opacity: 0.85;
+  will-change: transform, filter;
+}
+
+.reduce-motion .np-backdrop-img {
+  filter: blur(32px) saturate(1.35) brightness(0.8);
+  opacity: 0.7;
 }
 
 .np-backdrop-veil {
   position: absolute;
   inset: 0;
-  /* Flat wash — no darkening gradient (read as a weird mid-screen overlay) */
-  background: var(--np-wash, #6e655e);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--np-wash, #6e655e) 28%, transparent) 0%,
+    color-mix(in srgb, var(--np-wash, #6e655e) 55%, rgba(0, 0, 0, 0.25)) 45%,
+    color-mix(in srgb, var(--np-wash, #6e655e) 78%, #000) 100%
+  );
 }
 
 .now-playing {
@@ -6735,22 +6789,17 @@ html.reduce-motion .intro-splash--exit {
 }
 
 .lyrics-line.active {
-  background: linear-gradient(100deg, var(--text) 30%, var(--accent-strong));
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  color: transparent;
+  /* No accent gradient / drop-shadow — those read as purple lines on lyrics */
+  color: var(--text);
+  -webkit-text-fill-color: var(--text);
+  background: none;
   transform: scale(1.02);
   transform-origin: left center;
-  filter: drop-shadow(0 0 18px color-mix(in srgb, var(--accent) 30%, transparent));
+  filter: none;
+  box-shadow: none;
 }
 
-/* Word karaoke: no accent chrome (was showing as a purple outline) */
 .lyrics-line.active:has(.lyric-words) {
-  background: transparent;
-  -webkit-background-clip: unset;
-  background-clip: unset;
-  -webkit-text-fill-color: unset;
   color: var(--text);
   filter: none;
   box-shadow: none;
@@ -8049,6 +8098,15 @@ html.reduce-motion .intro-splash--exit {
   position: relative;
   animation: card-in 0.45s ease both;
   animation-delay: var(--stagger, 0ms);
+  /* Skip layout/paint for off-screen tiles (pairs with progressive mount) */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 220px;
+}
+
+.album-grid-sentinel {
+  height: 1px;
+  width: 100%;
+  pointer-events: none;
 }
 
 /* ─── Explicit badge ─────────────────────────────────── */
@@ -8723,7 +8781,11 @@ html.reduce-motion .intro-splash--exit {
   align-items: center;
   width: 100%;
   border: none;
+  outline: none;
+  box-shadow: none;
   background: transparent;
+  -webkit-appearance: none;
+  appearance: none;
   text-align: center;
   padding: 0.55rem 0.35rem;
   margin: 0;
@@ -8748,46 +8810,37 @@ html.reduce-motion .intro-splash--exit {
   display: block;
 }
 
-/* Word-by-word karaoke */
+/* Word karaoke — solid colors only (no background-clip:text purple fringe) */
 .lyric-words {
   display: inline;
 }
 .lyric-word {
   display: inline;
   white-space: pre-wrap;
-  /* No color transition — current→sung used to flash when fill snapped off */
+  background: none;
+  filter: none;
+  text-shadow: none;
 }
 .lyric-words--focus .lyric-word.is-idle,
 .lyric-words--focus .lyric-word.is-ahead {
   color: rgba(255, 255, 255, 0.3);
+  -webkit-text-fill-color: rgba(255, 255, 255, 0.3);
 }
-.lyric-words--focus .lyric-word.is-sung {
-  /* Match a fully filled current word — no post-word dim “flash” */
+.lyric-words--focus .lyric-word.is-sung,
+.lyric-words--focus .lyric-word.is-current {
   color: #fff;
   background: none;
   -webkit-text-fill-color: #fff;
   filter: none;
+  text-shadow: none;
 }
-.lyric-words--focus.is-passed .lyric-word.is-sung {
+.lyric-words--focus.is-passed .lyric-word.is-sung,
+.lyric-words--focus.is-passed .lyric-word.is-current {
   color: rgba(255, 255, 255, 0.34);
   -webkit-text-fill-color: rgba(255, 255, 255, 0.34);
 }
-.lyric-words--focus .lyric-word.is-current {
-  background: linear-gradient(
-    90deg,
-    #fff 0%,
-    #fff var(--word-p, 0%),
-    rgba(255, 255, 255, 0.3) var(--word-p, 0%),
-    rgba(255, 255, 255, 0.3) 100%
-  );
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  color: transparent;
-  text-shadow: none;
-  filter: none;
-}
-.lyric-words--focus.is-active .lyric-word.is-sung {
+.lyric-words--focus.is-active .lyric-word.is-sung,
+.lyric-words--focus.is-active .lyric-word.is-current {
   color: #fff;
   -webkit-text-fill-color: #fff;
 }
@@ -8797,51 +8850,25 @@ html.reduce-motion .intro-splash--exit {
   color: inherit;
   opacity: 0.4;
 }
-.lyric-words--list .lyric-word.is-sung {
+.lyric-words--list .lyric-word.is-sung,
+.lyric-words--list .lyric-word.is-current {
   opacity: 1;
   color: var(--text);
   -webkit-text-fill-color: var(--text);
   background: none;
   filter: none;
-}
-.lyric-words--list .lyric-word.is-current {
-  background: linear-gradient(
-    90deg,
-    var(--text) 0%,
-    var(--text) var(--word-p, 0%),
-    color-mix(in srgb, var(--text) 40%, transparent) var(--word-p, 0%),
-    color-mix(in srgb, var(--text) 40%, transparent) 100%
-  );
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  color: transparent;
   font-weight: 700;
-  filter: none;
 }
 
 .lyric-words--peek .lyric-word.is-ahead {
   opacity: 0.35;
 }
-.lyric-words--peek .lyric-word.is-sung {
+.lyric-words--peek .lyric-word.is-sung,
+.lyric-words--peek .lyric-word.is-current {
   opacity: 1;
   color: #fff;
   -webkit-text-fill-color: #fff;
   background: none;
-  filter: none;
-}
-.lyric-words--peek .lyric-word.is-current {
-  background: linear-gradient(
-    90deg,
-    #fff 0%,
-    #fff var(--word-p, 0%),
-    rgba(255, 255, 255, 0.35) var(--word-p, 0%),
-    rgba(255, 255, 255, 0.35) 100%
-  );
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  color: transparent;
   filter: none;
 }
 
@@ -8875,7 +8902,7 @@ html.reduce-motion .intro-splash--exit {
   color: rgba(255, 255, 255, 0.22);
   transform: scale(0.9);
   opacity: 0.85;
-  filter: blur(0.2px);
+  filter: none;
 }
 
 .np-lyric.upcoming {
@@ -10082,6 +10109,294 @@ html.reduce-motion .intro-splash--exit {
   word-break: break-all;
 }
 
+/* Overlay opened from Now Playing — above the NP sheet (~80–100) */
+.remote-np.remote-np--overlay,
+.remote-desk.remote-np--overlay,
+.remote-stage.remote-np--overlay {
+  z-index: 110;
+  background: #0b0b0d;
+}
+
+.now-playing--behind-stage {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* iOS stage: portrait stack that mirrors /remote desk (cover + lyrics) */
+.remote-stage {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding:
+    max(0.55rem, env(safe-area-inset-top))
+    0.85rem
+    max(0.55rem, env(safe-area-inset-bottom));
+  color: #fff;
+  overflow: hidden;
+  background: #0b0b0d;
+}
+
+.remote-stage > :not(.remote-desk-bg):not(.remote-np-status):not(.remote-stage-close) {
+  position: relative;
+  z-index: 1;
+  min-height: 0;
+}
+
+.remote-stage-close {
+  /* Must stay absolute — the sibling rule above used to force position:relative
+     and turn this into a flex column, so taps missed the real control. */
+  position: absolute;
+  top: max(0.45rem, env(safe-area-inset-top));
+  left: max(0.65rem, env(safe-area-inset-left));
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.35);
+  color: #fff;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  cursor: pointer;
+  pointer-events: auto;
+  transition: opacity 0.9s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* Idle: chrome (including back) fades — tap anywhere to wake */
+.remote-stage.is-idle .remote-stage-lyrics-tools,
+.remote-stage.is-idle .remote-stage-close {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.remote-stage-player {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.45rem;
+  flex: 0 0 auto;
+  padding: 2.4rem 0.15rem 0; /* room under floating close */
+  transition: gap 0.9s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.remote-stage .remote-desk-cover {
+  /* Explicit width+height — WKWebView can collapse aspect-ratio-only boxes */
+  --stage-cover: min(40vw, 18vh, 168px);
+  width: var(--stage-cover);
+  height: var(--stage-cover);
+  aspect-ratio: auto;
+  align-self: center;
+  border-radius: 14px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
+  transition:
+    width 0.9s cubic-bezier(0.2, 0.8, 0.2, 1),
+    height 0.9s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.remote-stage.is-idle .remote-desk-cover {
+  --stage-cover: min(46vw, 22vh, 200px);
+}
+
+.remote-stage .remote-desk-meta {
+  width: 100%;
+  max-width: 22rem;
+  text-align: center;
+  padding: 0 0.35rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.remote-stage .remote-desk-meta h1 {
+  font-size: clamp(1.25rem, 5.5vw, 1.65rem);
+  margin: 0.2rem 0 0.15rem;
+  justify-content: center;
+  text-align: center;
+}
+
+.remote-stage-kicker-select {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.remote-stage-kicker-select select {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: rgba(255, 255, 255, 0.25);
+  text-underline-offset: 0.2em;
+}
+
+.remote-stage .remote-desk-dock {
+  width: min(100%, 22rem);
+  max-width: none;
+  gap: 0.35rem;
+  padding: 0;
+  align-self: center;
+  align-items: stretch;
+}
+
+.remote-stage .remote-desk-artist,
+.remote-stage .remote-desk-album {
+  text-align: center;
+}
+
+.remote-stage .remote-desk-dock > :not(.now-playing-progress) {
+  overflow: hidden;
+  max-height: 5.5rem;
+  transition:
+    opacity 0.9s cubic-bezier(0.2, 0.8, 0.2, 1),
+    max-height 0.9s cubic-bezier(0.2, 0.8, 0.2, 1),
+    margin 0.9s cubic-bezier(0.2, 0.8, 0.2, 1),
+    padding 0.9s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.remote-stage .remote-desk-dock .np-lyrics-vol {
+  max-height: 2.75rem;
+}
+
+.remote-stage.is-idle .remote-desk-dock > :not(.now-playing-progress) {
+  opacity: 0;
+  max-height: 0;
+  margin: 0;
+  padding: 0;
+  pointer-events: none;
+}
+
+.remote-stage.is-idle,
+.remote-stage.is-idle * {
+  cursor: none;
+}
+
+.remote-stage-lyrics {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  overflow: hidden;
+}
+
+.remote-stage-lyrics-tools {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.55rem 0.75rem 0.15rem;
+  flex-shrink: 0;
+  transition: opacity 0.9s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.remote-stage-lyrics-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.remote-stage-lyrics-body .np-lyrics-rail {
+  flex: 1;
+}
+
+.remote-stage-lyrics-body .np-lyrics-focus-status {
+  margin: auto;
+  padding: 1.5rem;
+  text-align: center;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+@media (max-height: 740px) {
+  .remote-stage .remote-desk-cover {
+    --stage-cover: min(32vw, 14vh, 128px);
+  }
+
+  .remote-stage.is-idle .remote-desk-cover {
+    --stage-cover: min(36vw, 16vh, 148px);
+  }
+
+  .remote-stage-player {
+    gap: 0.3rem;
+    padding-top: 2.1rem;
+  }
+
+  .remote-stage .remote-desk-meta h1 {
+    font-size: 1.2rem;
+  }
+}
+
+/* Landscape stage — desk-like cover | lyrics split */
+@media (orientation: landscape) {
+  .remote-stage {
+    flex-direction: row;
+    align-items: stretch;
+    gap: 1rem;
+    padding:
+      max(0.45rem, env(safe-area-inset-top))
+      max(0.85rem, env(safe-area-inset-right))
+      max(0.45rem, env(safe-area-inset-bottom))
+      max(0.85rem, env(safe-area-inset-left));
+  }
+
+  /* Keep a back control — fullscreen/expand has no other exit in landscape */
+  .remote-stage-close {
+    display: grid;
+    top: max(0.35rem, env(safe-area-inset-top));
+    left: max(0.45rem, env(safe-area-inset-left));
+  }
+
+  .remote-stage-player {
+    flex: 1 1 50%;
+    width: 50%;
+    max-width: none;
+    min-width: 0;
+    align-self: stretch;
+    justify-content: center;
+    align-items: center;
+    padding: 0.5rem 0.75rem;
+    gap: 0.55rem;
+    box-sizing: border-box;
+  }
+
+  .remote-stage .remote-desk-meta,
+  .remote-stage .remote-desk-dock {
+    width: min(100%, 22rem);
+  }
+
+  .remote-stage .remote-desk-cover {
+    --stage-cover: min(28vw, 46vh, 240px);
+  }
+
+  .remote-stage.is-idle .remote-desk-cover {
+    --stage-cover: min(32vw, 52vh, 280px);
+  }
+
+  .remote-stage-lyrics {
+    flex: 1 1 50%;
+    width: 50%;
+    min-width: 0;
+  }
+}
+
 /* Desktop remote: devices | player | lyrics */
 .remote-desk {
   position: fixed;
@@ -11266,6 +11581,8 @@ html.reduce-motion .intro-splash--exit {
     background: none;
     padding-top: 0;
     padding-bottom: 0;
+    /* Let header backdrop-filter sample the cover wash outside the shell */
+    isolation: auto;
   }
 
   .main-view {
@@ -11276,12 +11593,36 @@ html.reduce-motion .intro-splash--exit {
   .main-header,
   html.cirrus-native .main-header,
   html.cirrus-standalone .main-header {
-    padding: max(0.65rem, var(--safe-top)) 1rem 0.6rem;
+    padding: max(0.65rem, var(--safe-top)) 1rem 0.85rem;
     min-height: 0;
-    background: rgba(0, 0, 0, 0.62);
-    backdrop-filter: blur(20px) saturate(1.6);
-    -webkit-backdrop-filter: blur(20px) saturate(1.6);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+    background: transparent;
+    border-bottom: none;
+    box-shadow: none;
+  }
+
+  /* Frost on a layer under the controls so the slab can dissolve without fading text */
+  .main-header::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.14) 0%,
+      rgba(255, 255, 255, 0.06) 42%,
+      rgba(255, 255, 255, 0.02) 72%,
+      transparent 100%
+    );
+    backdrop-filter: blur(60px) saturate(2.2);
+    -webkit-backdrop-filter: blur(60px) saturate(2.2);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 78%, transparent 100%);
+    mask-image: linear-gradient(180deg, #000 0%, #000 78%, transparent 100%);
+  }
+
+  .main-header > * {
+    position: relative;
+    z-index: 1;
   }
 
   .mobile-page-title h1 {
@@ -11305,6 +11646,61 @@ html.reduce-motion .intro-splash--exit {
 
   .main-header:has(.mobile-page-title--home) .search-bar {
     display: none;
+  }
+
+  /* Search: title on top, field full-width below (not field-then-title). */
+  .main-header--search {
+    flex-wrap: wrap;
+    align-items: stretch;
+    row-gap: 0.55rem;
+  }
+
+  .main-header--search .mobile-page-title {
+    flex: 1 1 100%;
+    order: 0;
+  }
+
+  .main-header--search .search-bar {
+    flex: 1 1 100%;
+    max-width: none;
+    order: 1;
+  }
+
+  .search-power-title {
+    display: none;
+  }
+
+  .matte-empty-suggest {
+    width: 100%;
+    margin-top: 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+  }
+
+  .matte-empty-suggest-title {
+    margin: 0;
+    padding: 0 0.1rem;
+    text-align: left;
+    font-size: 0.82rem;
+    font-weight: 650;
+    letter-spacing: 0.01em;
+    color: var(--text-muted);
+  }
+
+  .lb-cover.cover-art,
+  .lb-cover.cover-art--placeholder {
+    width: 44px;
+    height: 44px;
+    border-radius: 4px;
+  }
+
+  .lb-album .lb-cover.cover-art,
+  .lb-album .lb-cover.cover-art--placeholder {
+    width: 100%;
+    height: auto;
+    aspect-ratio: 1;
+    border-radius: 6px;
   }
 
   .mobile-header-actions {
@@ -12752,6 +13148,164 @@ html.reduce-motion .intro-splash--exit {
   color: var(--accent);
 }
 
+/* Daily mix: stamped cover = 4×4 mosaic + tinted veil + big number */
+.daily-mix-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  text-align: left;
+  background: transparent;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+
+.daily-mix-cover {
+  --dm-hue: 348;
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: inherit;
+  background: #121212;
+  isolation: isolate;
+}
+
+.rail-card-art > .daily-mix-cover {
+  border-radius: 12px;
+}
+
+.daily-mix-cover-wrap {
+  overflow: hidden;
+  border-radius: 16px;
+}
+
+.daily-mix-mosaic {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  grid-template-rows: repeat(4, 1fr);
+  gap: 1px;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.daily-mix-mosaic .cover-art {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  aspect-ratio: auto;
+  object-fit: cover;
+  border-radius: 0;
+}
+
+.daily-mix-mosaic-empty {
+  grid-column: 1 / -1;
+  grid-row: 1 / -1;
+  display: grid;
+  place-items: center;
+  color: hsl(var(--dm-hue) 70% 70%);
+}
+
+.daily-mix-cover-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    linear-gradient(
+      155deg,
+      hsla(var(--dm-hue), 78%, 48%, 0.55) 0%,
+      hsla(var(--dm-hue), 70%, 28%, 0.35) 38%,
+      rgba(0, 0, 0, 0.55) 72%,
+      rgba(0, 0, 0, 0.78) 100%
+    );
+}
+
+.daily-mix-cover-stripe {
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+  left: -20%;
+  right: -20%;
+  top: 42%;
+  height: 18%;
+  transform: rotate(-18deg);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    hsla(var(--dm-hue), 90%, 62%, 0.92) 18%,
+    hsla(var(--dm-hue), 95%, 72%, 0.95) 50%,
+    hsla(var(--dm-hue), 90%, 58%, 0.9) 82%,
+    transparent 100%
+  );
+  box-shadow: 0 8px 28px hsla(var(--dm-hue), 80%, 40%, 0.45);
+  mix-blend-mode: screen;
+}
+
+.daily-mix-cover-badge {
+  position: absolute;
+  z-index: 3;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 0.55rem 0.65rem 0.5rem;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.05rem;
+  pointer-events: none;
+  background: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.55) 100%);
+}
+
+.daily-mix-cover-label {
+  font-size: 0.62rem;
+  font-weight: 750;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.92);
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.55);
+}
+
+.daily-mix-cover-num {
+  font-size: 2.35rem;
+  font-weight: 850;
+  line-height: 0.9;
+  letter-spacing: -0.04em;
+  color: #fff;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.55);
+}
+
+.daily-mix-cover--detail .daily-mix-cover-badge {
+  padding: 1rem 1.1rem 0.9rem;
+}
+
+.daily-mix-cover--detail .daily-mix-cover-label {
+  font-size: 0.78rem;
+  letter-spacing: 0.16em;
+}
+
+.daily-mix-cover--detail .daily-mix-cover-num {
+  font-size: 4.2rem;
+}
+
+.daily-mix-card-title {
+  margin-top: 0.45rem;
+}
+
+.daily-mix-card-sub {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  overflow: hidden;
+  line-height: 1.25;
+}
+
 .song-subtitle {
   font-size: 0.72rem;
   color: var(--text-dim);
@@ -13844,11 +14398,17 @@ html.cover-bg .output-row {
     --bg-panel: color-mix(in srgb, var(--app-wash, #3a3734) 62%, #000);
   }
 
-  html.cover-bg .main-header,
-  html.cover-bg.cirrus-native .main-header,
-  html.cover-bg.cirrus-standalone .main-header {
-    background: color-mix(in srgb, var(--app-wash, #3a3734) 72%, transparent);
-    border-bottom-color: transparent;
+  html.cover-bg .main-header::before,
+  html.cover-bg.cirrus-native .main-header::before,
+  html.cover-bg.cirrus-standalone .main-header::before {
+    background: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.16) 0%,
+      rgba(255, 255, 255, 0.07) 40%,
+      rgba(255, 255, 255, 0.02) 70%,
+      transparent 100%
+    );
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
   }
 
   html.cover-bg .player-bar,
@@ -14120,3 +14680,44 @@ html.cover-bg .output-row {
     justify-content: center;
   }
 }
+
+/* CarPlay diagnostics */
+.carplay-diag-grid {
+  display: grid;
+  gap: 0.55rem 1rem;
+  margin-top: 0.35rem;
+}
+.carplay-diag-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+.carplay-diag-grid span {
+  font-size: 0.75rem;
+}
+.carplay-diag-grid strong {
+  font-size: 0.88rem;
+  font-weight: 550;
+  word-break: break-word;
+}
+.carplay-diag-grid .mono,
+.carplay-diag-log .mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.78rem;
+}
+.carplay-diag-log {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  max-height: 12rem;
+  overflow: auto;
+}
+.carplay-diag-log li {
+  font-size: 0.8rem;
+  line-height: 1.35;
+}
+

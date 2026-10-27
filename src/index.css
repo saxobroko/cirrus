@@ -158,11 +158,10 @@ html.cirrus-native #root {
   contain: strict;
 }
 
-/* Fully covered by a fullscreen overlay: stop compositing it entirely */
+/* NP covers the viewport — park the aurora, but keep the cover wash alive
+   underneath so dismiss/open doesn't flash the bare #05070d body. */
 html.overlay-open .aurora,
-html.overlay-open .app-dynamic-cover,
-body:has(.now-playing) .aurora,
-body:has(.now-playing) .app-dynamic-cover {
+body:has(.now-playing) .aurora {
   display: none !important;
   visibility: hidden !important;
   opacity: 0 !important;

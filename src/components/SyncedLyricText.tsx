@@ -1,16 +1,14 @@
-import { memo, useMemo, type CSSProperties } from 'react'
+import { memo, useMemo } from 'react'
 import type { LyricLine } from '../lib/lyrics'
-import {
-  activeWordIndex,
-  wordProgress,
-  type LyricWord,
-} from '../lib/lyric-words'
+import { activeWordIndex, type LyricWord } from '../lib/lyric-words'
 import { useSmoothPlaybackTime } from '../lib/smooth-playback'
 
 type LyricTextMode = 'focus' | 'list' | 'peek'
 
 /**
- * Renders a lyric line with optional word-by-word karaoke highlight.
+ * Renders a lyric line with optional word-by-word highlight.
+ * Solid colors only — progressive `background-clip: text` fill draws a
+ * purple fringe on WebKit against the cover wash (stage + NP lyrics).
  * Only the active line mounts the smooth clock (keeps the panel cheap).
  */
 export const SyncedLyricText = memo(function SyncedLyricText({
@@ -39,12 +37,7 @@ export const SyncedLyricText = memo(function SyncedLyricText({
         }`}
       >
         {words.map((w, i) => (
-          <WordSpan
-            key={i}
-            word={w}
-            state={passed ? 'sung' : 'idle'}
-            progress={passed ? 1 : 0}
-          />
+          <WordSpan key={i} word={w} state={passed ? 'sung' : 'idle'} />
         ))}
       </span>
     )
@@ -63,11 +56,9 @@ const ActiveWords = memo(function ActiveWords({
   mode: LyricTextMode
 }) {
   const time = useSmoothPlaybackTime(true, offset)
-  const { wordIdx, progress } = useMemo(() => {
+  const wordIdx = useMemo(() => {
     const t = Math.max(0, time - 0.08)
-    const idx = activeWordIndex(words, t)
-    if (idx < 0) return { wordIdx: -1, progress: 0 }
-    return { wordIdx: idx, progress: wordProgress(words[idx]!, t) }
+    return activeWordIndex(words, t)
   }, [words, time])
 
   return (
@@ -76,17 +67,7 @@ const ActiveWords = memo(function ActiveWords({
         <WordSpan
           key={i}
           word={w}
-          progress={
-            i < wordIdx ? 1 : i === wordIdx ? Math.min(1, progress) : 0
-          }
-          /* Snap to sung once nearly full so we never flash dim mid-fill */
-          state={
-            i < wordIdx || (i === wordIdx && progress >= 0.96)
-              ? 'sung'
-              : i === wordIdx
-                ? 'current'
-                : 'ahead'
-          }
+          state={i < wordIdx ? 'sung' : i === wordIdx ? 'current' : 'ahead'}
         />
       ))}
     </span>
@@ -96,23 +77,9 @@ const ActiveWords = memo(function ActiveWords({
 const WordSpan = memo(function WordSpan({
   word,
   state,
-  progress,
 }: {
   word: LyricWord
   state: 'sung' | 'current' | 'ahead' | 'idle'
-  progress: number
 }) {
-  const pct = Math.round(progress * 100)
-  return (
-    <span
-      className={`lyric-word is-${state}`}
-      style={
-        state === 'current'
-          ? ({ ['--word-p']: `${pct}%` } as CSSProperties)
-          : undefined
-      }
-    >
-      {word.text}
-    </span>
-  )
+  return <span className={`lyric-word is-${state}`}>{word.text}</span>
 })
