@@ -372,10 +372,19 @@ export function PlayerBar() {
   nativeAudioRef.current = shouldUseNativeAudioEngine()
   /** Adopt live AVPlayer before JS pause can stop an already-playing stream */
   const nativeHydratedRef = useRef(false)
-  /** Last AVPlayer sample — clock must not read muted HTML5 (always ~0) */
-  const nativePosRef = useRef<{ t: number; at: number; dur: number; playing: boolean } | null>(
-    null,
-  )
+  /**
+   * Last AVPlayer sample — clock must not read muted HTML5 (always ~0).
+   * `songId` gates stale samples: after a natural end the native player still
+   * reports the finished track's playhead until the next item loads, and that
+   * used to seek every following song to the previous end (instant skip cascade).
+   */
+  const nativePosRef = useRef<{
+    songId: string
+    t: number
+    at: number
+    dur: number
+    playing: boolean
+  } | null>(null)
   /** AirPlay / AVR route — avoid mid-song URL replaces (audible gaps on the receiver). */
   const airplayRef = useRef(false)
   /**
@@ -633,7 +642,8 @@ export function PlayerBar() {
       if (streamUrlRef.current === url) return false
       const songId = loadedSongIdRef.current
       if (!songId) return false
-      const sample = nativePosRef.current
+      const sample =
+        nativePosRef.current?.songId === songId ? nativePosRef.current : null
       const t = sample
         ? sample.playing
           ? sample.t + (Date.now() - sample.at) / 1000
@@ -688,7 +698,10 @@ export function PlayerBar() {
       let remaining = 0
       let playing = false
       if (nativeAudioRef.current) {
-        const sample = nativePosRef.current
+        const sample =
+          nativePosRef.current?.songId === loadedSongIdRef.current
+            ? nativePosRef.current
+            : null
         if (!sample?.playing) return
         playing = true
         const t = sample.t + (Date.now() - sample.at) / 1000
@@ -1181,7 +1194,8 @@ export function PlayerBar() {
       recoverCountRef.current += 1
 
       if (nativeAudioRef.current) {
-        const sample = nativePosRef.current
+        const sample =
+          nativePosRef.current?.songId === songId ? nativePosRef.current : null
         const t = sample
           ? sample.t
           : savedPosRef.current || usePlayerStore.getState().currentTime || 0
@@ -1312,8 +1326,13 @@ export function PlayerBar() {
         return t
       }
       // Native AVPlayer: HTML5 is muted/empty — sampling it publishes 0.
+      // Ignore samples from a previous songId (post-ended playhead leak).
       if (nativeAudioRef.current) {
-        const sample = nativePosRef.current
+        const loadedId = loadedSongIdRef.current
+        const sample =
+          nativePosRef.current && loadedId && nativePosRef.current.songId === loadedId
+            ? nativePosRef.current
+            : null
         if (!sample) return null
         const t = sample.playing
           ? sample.t + (Date.now() - sample.at) / 1000
@@ -1494,6 +1513,14 @@ export function PlayerBar() {
     const offset =
       !local && startAt && seeksViaOffset(songRef.current) ? Math.floor(startAt) : 0
 
+    // Drop the previous track's native playhead before any async nativePlay.
+    // Stale samples + getClockTime() were seeking the next song to the old end.
+    if (!sameSongReload) {
+      nativePosRef.current = null
+      publishClock(startAt || 0)
+      if (!startAt) setCurrentTime(0)
+    }
+
     const opts = streamOpts(songId)
     const src = local ?? streamUrl(cfg, songId, { ...opts, timeOffset: offset })
     const warm = !local && Boolean(opts.maxBitRate) && transcodeLikelyCached(songId, opts)
@@ -1560,6 +1587,7 @@ export function PlayerBar() {
           const dur = st.duration > 0 ? st.duration : metaDur
           if (pos > 0 || st.playing) {
             nativePosRef.current = {
+              songId,
               t: pos,
               at: Date.now(),
               dur,
@@ -1686,7 +1714,8 @@ export function PlayerBar() {
     const local = localTrackSrc(songId)
     if (!local) return
     if (nativeAudioRef.current) {
-      const sample = nativePosRef.current
+      const sample =
+        nativePosRef.current?.songId === songId ? nativePosRef.current : null
       const t = sample
         ? sample.playing
           ? sample.t + (Date.now() - sample.at) / 1000
@@ -1822,6 +1851,15 @@ export function PlayerBar() {
           if (!cfg || !song || !url) return
           const headers = nativeMediaHeaders(cfg)
           const artId = song.coverArt || song.albumId
+          // Only resume position when native already mismatched mid-track for
+          // THIS song — never inherit the previous track's clock after next().
+          const sameNativeSample =
+            nativePosRef.current?.songId === song.id ? nativePosRef.current : null
+          const position = sameNativeSample
+            ? sameNativeSample.playing
+              ? sameNativeSample.t + (Date.now() - sameNativeSample.at) / 1000
+              : sameNativeSample.t
+            : savedPosRef.current || 0
           void nativePlay({
             url,
             headers: {
@@ -1834,7 +1872,7 @@ export function PlayerBar() {
             artist: song.artist,
             album: song.album,
             artworkUrl: artId ? coverArtUrl(cfg, artId, 300) ?? undefined : undefined,
-            position: getClockTime() || savedPosRef.current || 0,
+            position,
             autoplay: true,
           })
         })
@@ -1888,14 +1926,17 @@ export function PlayerBar() {
       const url = streamUrlRef.current
       const wantPlay = usePlayerStore.getState().isPlaying
       void nativeStatus().then((st) => {
-        if (st.songId) {
+        // Only adopt when native already owns the queue's current song —
+        // a finished prior track's playhead must not seed the next one.
+        if (st.songId && song && st.songId === song.id) {
           nativeHydratedRef.current = true
           // Mirror live native → store, but never invent a play from a pause.
           if (st.playing) usePlayerStore.getState().setPlaying(true)
           nativePosRef.current = {
+            songId: song.id,
             t: st.position || 0,
             at: Date.now(),
-            dur: st.duration || songRef.current?.duration || 0,
+            dur: st.duration || song.duration || 0,
             playing: st.playing,
           }
           if (st.position > 0) {
@@ -1913,7 +1954,11 @@ export function PlayerBar() {
         if (!cfg || !song || !url) return
         if (opts?.onlyIfPlaying && !wantPlay) return
         if (!wantPlay) return
-        const position = getClockTime() || savedPosRef.current || 0
+        const sameNativeSample =
+          nativePosRef.current?.songId === song.id ? nativePosRef.current : null
+        const position = sameNativeSample
+          ? sameNativeSample.t
+          : savedPosRef.current || 0
         const headers = nativeMediaHeaders(cfg)
         const artId = song.coverArt || song.albumId
         void nativePlay({
@@ -1971,27 +2016,41 @@ export function PlayerBar() {
     })
 
     const unwatchNative = watchNativePlayer((e) => {
-      const onOurSong =
-        Boolean(e.songId) &&
-        e.songId ===
-          usePlayerStore.getState().queue[usePlayerStore.getState().queueIndex]?.id
+      const queueSongId =
+        usePlayerStore.getState().queue[usePlayerStore.getState().queueIndex]?.id
+      const onOurSong = Boolean(e.songId) && e.songId === queueSongId
       if (!nativeAudioRef.current && !onOurSong) return
       if (e.state === 'ended' || e.state === 'next') {
+        // Drop the finished playhead before advancing — otherwise the clock
+        // and a racing nativePlay seek the next track to this end position.
+        if (e.state === 'ended') {
+          nativePosRef.current = null
+          savedPosRef.current = 0
+          publishClock(0)
+        }
         usePlayerStore.getState().next()
       } else if (e.state === 'previous') {
         usePlayerStore.getState().prev()
       } else if (e.state === 'time' && typeof e.position === 'number') {
+        // Ignore ticks for a song that is no longer current (post-ended leak).
+        if (!onOurSong && e.songId && e.songId !== loadedSongIdRef.current) return
         if (nativeAudioRef.current || onOurSong) {
           nativeHydratedRef.current = true
+          const tickSongId = e.songId || loadedSongIdRef.current || queueSongId || ''
           const dur =
             typeof e.duration === 'number' && e.duration > 0
               ? e.duration
-              : nativePosRef.current?.dur || 0
-          nativePosRef.current = {
-            t: e.position,
-            at: Date.now(),
-            dur,
-            playing: Boolean(e.playing ?? usePlayerStore.getState().isPlaying),
+              : nativePosRef.current?.songId === tickSongId
+                ? nativePosRef.current.dur
+                : 0
+          if (tickSongId) {
+            nativePosRef.current = {
+              songId: tickSongId,
+              t: e.position,
+              at: Date.now(),
+              dur,
+              playing: Boolean(e.playing ?? usePlayerStore.getState().isPlaying),
+            }
           }
           if (typeof e.duration === 'number' && e.duration > 0) {
             knownDurationRef.current = e.duration
@@ -2007,11 +2066,15 @@ export function PlayerBar() {
       } else if (e.state === 'playing') {
         nativeHydratedRef.current = true
         userPausedNativeRef.current = false
-        if (nativePosRef.current) nativePosRef.current.playing = true
+        if (nativePosRef.current && (!e.songId || nativePosRef.current.songId === e.songId)) {
+          nativePosRef.current.playing = true
+        }
         usePlayerStore.getState().setPlaying(true)
       } else if (e.state === 'paused' && nativeHydratedRef.current && nativeAudioRef.current) {
         // `paused` is only emitted from intentional pause() (UI or lock screen).
-        if (nativePosRef.current) nativePosRef.current.playing = false
+        if (nativePosRef.current && (!e.songId || nativePosRef.current.songId === e.songId)) {
+          nativePosRef.current.playing = false
+        }
         userPausedNativeRef.current = true
         if (usePlayerStore.getState().isPlaying) {
           usePlayerStore.getState().setPlaying(false)
@@ -2056,9 +2119,10 @@ export function PlayerBar() {
           void nativeResume()
         }
         nativePosRef.current = {
-          t: st.position || nativePosRef.current?.t || 0,
+          songId: song.id,
+          t: st.position || 0,
           at: Date.now(),
-          dur: st.duration || song.duration || nativePosRef.current?.dur || 0,
+          dur: st.duration || song.duration || 0,
           playing: st.playing || usePlayerStore.getState().isPlaying,
         }
         if (st.position > 0) {
@@ -2072,7 +2136,19 @@ export function PlayerBar() {
         }
         return
       }
+      // Track-load owns the initial nativePlay with the correct startAt.
+      // A second play here used getClockTime()/HTML5 mediaTime from the
+      // previous song and sought the new track to that end (Swift then
+      // ignored the track-load's position:0 on reuse).
+      if (loadedSongIdRef.current === song.id && streamUrlRef.current === url) {
+        return
+      }
       const wantPlay = usePlayerStore.getState().isPlaying
+      const sameNativeSample =
+        nativePosRef.current?.songId === song.id ? nativePosRef.current : null
+      const position = sameNativeSample
+        ? sameNativeSample.t
+        : savedPosRef.current || 0
       void nativePlay({
         url,
         headers: {
@@ -2085,7 +2161,7 @@ export function PlayerBar() {
         artist: song.artist,
         album: song.album,
         artworkUrl: artId ? coverArtUrl(cfg, artId, 300) ?? undefined : undefined,
-        position: audio ? mediaTime(audio) : getClockTime() || 0,
+        position,
         autoplay: wantPlay,
       }).then(() => {
         nativeHydratedRef.current = true
@@ -2127,7 +2203,9 @@ export function PlayerBar() {
       }
       if (!delta) return
       if (nativeAudioRef.current) {
-        const sample = nativePosRef.current
+        const sid = loadedSongIdRef.current || songRef.current?.id || ''
+        const sample =
+          nativePosRef.current?.songId === sid ? nativePosRef.current : null
         const cur = sample
           ? sample.playing
             ? sample.t + (Date.now() - sample.at) / 1000
@@ -2135,11 +2213,14 @@ export function PlayerBar() {
           : getClockTime()
         const max = sample?.dur || songRef.current?.duration || Infinity
         const t = Math.max(0, Math.min(cur + delta, max))
-        nativePosRef.current = {
-          t,
-          at: Date.now(),
-          dur: Number.isFinite(max) ? max : sample?.dur || 0,
-          playing: usePlayerStore.getState().isPlaying,
+        if (sid) {
+          nativePosRef.current = {
+            songId: sid,
+            t,
+            at: Date.now(),
+            dur: Number.isFinite(max) ? max : sample?.dur || 0,
+            playing: usePlayerStore.getState().isPlaying,
+          }
         }
         savedPosRef.current = t
         publishClock(t)
@@ -2702,6 +2783,11 @@ export function PlayerBar() {
       via: naturalByListen && !naturalByMeta ? 'listened' : naturalByElement ? 'element' : 'meta',
     })
 
+    // Finished playhead must not seed the next track's start position.
+    nativePosRef.current = null
+    savedPosRef.current = 0
+    publishClock(0)
+
     if (usePlayerStore.getState().repeat === 'one' && audio) {
       // Each loop is its own play: count this one, arm the next
       usePlayerStore.getState().submitScrobble(server)
@@ -2808,11 +2894,15 @@ export function PlayerBar() {
       const clamped = Math.max(0, Math.min(Number(t) || 0, max > 0 ? max : Number(t) || 0))
       if (nativeAudioRef.current) {
         if (opts?.dragging) draggingRef.current = true
-        nativePosRef.current = {
-          t: clamped,
-          at: Date.now(),
-          dur: max || nativePosRef.current?.dur || 0,
-          playing: usePlayerStore.getState().isPlaying,
+        const sid = loadedSongIdRef.current || song?.id || ''
+        if (sid) {
+          nativePosRef.current = {
+            songId: sid,
+            t: clamped,
+            at: Date.now(),
+            dur: max || (nativePosRef.current?.songId === sid ? nativePosRef.current.dur : 0),
+            playing: usePlayerStore.getState().isPlaying,
+          }
         }
         savedPosRef.current = clamped
         publishClock(clamped)
