@@ -3368,7 +3368,7 @@ export function NowPlaying({
           <div className="cover-lightbox-meta">
             <div>
               {displayTitle}
-              {explicit && <ExplicitBadge />}
+              {explicit && <ExplicitBadge className="explicit-badge--frost" />}
             </div>
             <div className="muted">{displayArtist}</div>
           </div>

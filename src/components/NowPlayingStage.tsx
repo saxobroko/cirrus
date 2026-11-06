@@ -694,7 +694,7 @@ export function NowPlayingStage({
           )}
           <h1>
             {song && isExplicit(song) && (
-              <ExplicitBadge className="explicit-badge--sm" />
+              <ExplicitBadge className="explicit-badge--sm explicit-badge--frost" />
             )}
             {displayTitle}
           </h1>

@@ -8109,25 +8109,51 @@ html.reduce-motion .intro-splash--exit {
   pointer-events: none;
 }
 
-/* ─── Explicit badge ─────────────────────────────────── */
+/* ─── Explicit badge (frosted “E”, no backdrop-filter in lists) ─── */
 .explicit-badge {
-  display: inline-block;
-  margin-left: 0.4rem;
-  padding: 0.1rem 0.35rem;
-  font-size: 0.62rem;
-  font-weight: 800;
-  letter-spacing: 0.06em;
-  line-height: 1.2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  margin-left: 0.35rem;
+  min-width: 1.15em;
+  height: 1.15em;
+  padding: 0 0.12em;
+  font-size: 0.7rem;
+  font-weight: 700;
+  font-style: normal;
+  letter-spacing: 0;
+  line-height: 1;
   vertical-align: middle;
-  color: #fff;
-  background: #e11d48;
-  border-radius: 3px;
+  color: rgba(255, 255, 255, 0.92);
+  background:
+    linear-gradient(165deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.06) 45%, rgba(255, 255, 255, 0.03)),
+    color-mix(in srgb, var(--glass-strong, rgba(14, 18, 32, 0.78)) 70%, rgba(255, 255, 255, 0.08));
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 0.3em;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 0.5px 1.5px rgba(0, 0, 0, 0.35);
   text-transform: uppercase;
+  /* Solid glass fill — blur on every song row is a WKWebView tax */
+  contain: layout paint;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .explicit-badge--sm {
-  margin-left: 0.3rem;
-  padding: 0.05rem 0.28rem;
-  font-size: 0.55rem;
+  margin-left: 0.28rem;
+  min-width: 1.05em;
+  height: 1.05em;
+  font-size: 0.62rem;
+  border-radius: 0.26em;
+}
+/* Optional real frost for sparse surfaces (NP hero) — keep off list rows */
+.explicit-badge--frost {
+  background: color-mix(in srgb, var(--glass, rgba(16, 20, 34, 0.55)) 65%, rgba(255, 255, 255, 0.14));
+  border-color: rgba(255, 255, 255, 0.22);
+  backdrop-filter: blur(10px) saturate(1.25);
+  -webkit-backdrop-filter: blur(10px) saturate(1.25);
 }
 
 /* ─── Now Playing listening room ─────────────────────── */
@@ -9166,13 +9192,10 @@ html.reduce-motion .intro-splash--exit {
   from { transform: scaleY(0.45); }
   to { transform: scaleY(1); }
 }
-.song-title {
-  display: inline;
-}
 .song-title .explicit-badge,
 .now-playing-title .explicit-badge,
 .player-title-text .explicit-badge {
-  vertical-align: 0.15em;
+  vertical-align: 0.05em;
 }
 
 /* ─── Touch targets ──────────────────────────────────── */

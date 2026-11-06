@@ -26,21 +26,35 @@ type ExplicitInput = Pick<
   Partial<Pick<Song, 'id'>>
 
 /**
- * Results are cached by song id. Song rows re-render often and every miss
- * runs several regexes over the joined tags, which is real work once a list
- * is a few hundred rows long.
+ * Results are cached by song id + status. Song rows re-render often; every
+ * miss used to join tags and run several regexes across the whole list.
  */
 const cache = new Map<string, boolean>()
+const CACHE_MAX = 4000
+
+function cacheKey(song: ExplicitInput): string | null {
+  if (song.id == null) return null
+  return `${song.id}\0${song.explicitStatus ?? ''}`
+}
+
+function cacheSet(key: string, value: boolean) {
+  if (cache.size >= CACHE_MAX) {
+    // Drop oldest insertion — Map preserves order
+    const first = cache.keys().next().value
+    if (first !== undefined) cache.delete(first)
+  }
+  cache.set(key, value)
+}
 
 export function isExplicit(song: ExplicitInput | null | undefined): boolean {
   if (!song) return false
-  const key = song.id
+  const key = cacheKey(song)
   if (key != null) {
     const hit = cache.get(key)
     if (hit !== undefined) return hit
   }
   const result = detectExplicit(song)
-  if (key != null) cache.set(key, result)
+  if (key != null) cacheSet(key, result)
   return result
 }
 
@@ -67,19 +81,18 @@ function detectExplicit(song: ExplicitInput): boolean {
     return false
   }
 
-  const blob = [
-    song.title,
-    song.album,
-    song.artist,
-    song.path,
-    song.genre,
-  ]
-    .filter(Boolean)
-    .join(' ')
-
-  if (!blob) return false
-  if (CLEAN_EDIT.test(blob) && !PACKAGING.test(blob)) return false
-  if (PACKAGING.test(blob)) return true
-  if (STRONG.test(blob)) return true
+  // Title first (cheapest + where most markers live), then path/album/artist/genre.
+  const fields = [song.title, song.path, song.album, song.artist, song.genre]
+  let sawClean = false
+  for (const field of fields) {
+    if (!field) continue
+    if (PACKAGING.test(field)) return true
+    if (CLEAN_EDIT.test(field)) sawClean = true
+  }
+  // Clean edits suppress the strong-language heuristic (same as before)
+  if (sawClean) return false
+  for (const field of fields) {
+    if (field && STRONG.test(field)) return true
+  }
   return false
 }
