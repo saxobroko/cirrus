@@ -480,7 +480,10 @@ function CollectionBody({
     if (target.kind === 'album') target.album.userRating = n
   })
   const dlKey = info.dlKind ? collectionKey(info.dlKind, info.id) : null
-  const dl = useDownloadsStore(useShallow((s) => (dlKey ? collectionStatus(s, dlKey) : null)))
+  const dlSongIds = songs?.map((s) => s.id)
+  const dl = useDownloadsStore(
+    useShallow((s) => (dlKey ? collectionStatus(s, dlKey, dlSongIds) : null)),
+  )
 
   // Artists are fetched lazily (one request per album), the rest up front like Navic
   useEffect(() => {

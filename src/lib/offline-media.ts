@@ -44,6 +44,12 @@ interface OfflineMediaPlugin {
   activeDownloads(): Promise<{ ids: string[] }>
   removeTracks(opts: { files: string[] }): Promise<void>
   removeAllTracks(): Promise<void>
+  /** On-device AAC (M4A) re-encode — iOS has no MP3 encoder */
+  transcodeTrack(opts: {
+    file: string
+    outFile: string
+    bitrateKbps: number
+  }): Promise<{ file: string; size: number }>
   cacheCover(opts: {
     file: string
     url: string
@@ -114,6 +120,20 @@ export function offlineFileSrc(dir: string, file: string): string {
 /** Filesystem-safe, reversible-enough stem for a server id */
 export function safeFileStem(id: string): string {
   return id.replace(/[^A-Za-z0-9_-]/g, (c) => `~${c.charCodeAt(0).toString(16)}`)
+}
+
+/** Reverse of safeFileStem — also strips `.up` upgrade suffixes from the filename */
+export function songIdFromFile(file: string): string | null {
+  let stem = file.replace(/\.[^.]+$/, '')
+  if (stem.endsWith('.up')) stem = stem.slice(0, -3)
+  if (!stem) return null
+  try {
+    return stem.replace(/~([0-9a-f]+)/gi, (_, hex: string) =>
+      String.fromCharCode(parseInt(hex, 16)),
+    )
+  } catch {
+    return null
+  }
 }
 
 export function formatBytes(bytes: number): string {

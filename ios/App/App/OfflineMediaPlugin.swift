@@ -1,3 +1,4 @@
+import AVFoundation
 import Capacitor
 import Foundation
 import Network
@@ -241,6 +242,7 @@ public class OfflineMediaPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "activeDownloads", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "removeTracks", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "removeAllTracks", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "transcodeTrack", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "cacheCover", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "listCovers", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "removePinnedCovers", returnType: CAPPluginReturnPromise),
@@ -351,6 +353,53 @@ public class OfflineMediaPlugin: CAPPlugin, CAPBridgedPlugin {
                 Manager.ensureDirectories()
                 call.resolve()
             }
+        }
+    }
+
+    /// Re-encode a cached track to AAC/M4A on device (iOS has no MP3 encoder).
+    @objc func transcodeTrack(_ call: CAPPluginCall) {
+        guard let file = call.getString("file").flatMap(Manager.safeName),
+              let outFile = call.getString("outFile").flatMap(Manager.safeName) else {
+            call.reject("file and outFile required")
+            return
+        }
+        let bitrateKbps = max(96, min(320, call.getInt("bitrateKbps") ?? 320))
+        let src = Manager.tracksDir.appendingPathComponent(file)
+        let dest = Manager.tracksDir.appendingPathComponent(outFile)
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: src.path) else {
+            call.reject("source missing")
+            return
+        }
+
+        Manager.ensureDirectories()
+        if fm.fileExists(atPath: dest.path) {
+            try? fm.removeItem(at: dest)
+        }
+
+        let asset = AVURLAsset(url: src)
+        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
+            call.reject("export session unavailable")
+            return
+        }
+        session.outputURL = dest
+        session.outputFileType = .m4a
+        // AppleM4A is the supported on-device path; bitrate is approximate (no MP3 encoder).
+        _ = bitrateKbps
+
+        session.exportAsynchronously {
+            if session.status != .completed {
+                try? fm.removeItem(at: dest)
+                call.reject(session.error?.localizedDescription ?? "transcode failed")
+                return
+            }
+            let size = (try? fm.attributesOfItem(atPath: dest.path)[.size] as? NSNumber)?.int64Value ?? 0
+            guard size > 4096 else {
+                try? fm.removeItem(at: dest)
+                call.reject("transcoded file too small")
+                return
+            }
+            call.resolve(["file": outFile, "size": size])
         }
     }
 

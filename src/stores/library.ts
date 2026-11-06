@@ -812,7 +812,11 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         return
       }
       set({ detailAlbum: album, detailLoading: false, error: null })
-      useDownloadsStore.getState().syncCollection(config, 'album', id, album.song ?? [])
+      useDownloadsStore.getState().syncCollection(config, 'album', id, album.song ?? [], {
+        name: album.name,
+        subtitle: album.artist,
+        coverArt: album.coverArt || album.id,
+      })
     } catch (e) {
       if (!stillHere()) return
       if (shown) {
@@ -898,7 +902,11 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         // competing with 1k+ song rows (see SongTable progressive render).
         const entry = playlist.entry ?? []
         const sync = () =>
-          useDownloadsStore.getState().syncCollection(config, 'playlist', id, entry)
+          useDownloadsStore.getState().syncCollection(config, 'playlist', id, entry, {
+            name: playlist.name,
+            subtitle: playlist.comment,
+            coverArt: playlist.coverArt || playlist.id,
+          })
         if (entry.length > 250) window.setTimeout(sync, 750)
         else sync()
       }

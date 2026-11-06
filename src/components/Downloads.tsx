@@ -9,8 +9,11 @@ import {
   collectionKey,
   collectionStatus,
   isPlaybackCacheOnly,
+  manualDownloadBytes,
+  playbackCacheBytes,
   useDownloadProgress,
   useDownloadsStore,
+  type CacheUpgradeMode,
   type CollectionKind,
   type DownloadCollection,
 } from '../stores/downloads'
@@ -73,10 +76,17 @@ export function CollectionDownloadButton({
   const offline = useNetworkStore((s) => s.offline)
   const toast = useToastStore((s) => s.show)
   const key = collectionKey(kind, id)
-  const status = useDownloadsStore(useShallow((s) => collectionStatus(s, key)))
+  const songIds = useMemo(() => songs.map((s) => s.id), [songs])
+  const status = useDownloadsStore(useShallow((s) => collectionStatus(s, key, songIds)))
   const downloadCollection = useDownloadsStore((s) => s.downloadCollection)
   const removeCollection = useDownloadsStore((s) => s.removeCollection)
   const retryFailed = useDownloadsStore((s) => s.retryFailed)
+  const ensureCollectionRecord = useDownloadsStore((s) => s.ensureCollectionRecord)
+
+  useEffect(() => {
+    if (!status || !songs.length) return
+    ensureCollectionRecord({ kind, id, name, subtitle, coverArt }, songIds)
+  }, [status, kind, id, name, subtitle, coverArt, songIds, songs.length, ensureCollectionRecord])
 
   if (!offlineSupported()) return null
 
@@ -198,9 +208,52 @@ export function DownloadsEmpty({ freeBytes }: { freeBytes?: number }) {
   const server = useConfigStore((s) => s.server)
   const frequent = useLibraryStore((s) => s.frequentAlbums)
   const recent = useLibraryStore((s) => s.recentAlbums)
+  const playlists = useLibraryStore((s) => s.playlists)
   const loadAlbum = useLibraryStore((s) => s.loadAlbum)
+  const loadPlaylist = useLibraryStore((s) => s.loadPlaylist)
+  const loadPlaylists = useLibraryStore((s) => s.loadPlaylists)
   const navigate = useLibraryStore((s) => s.navigate)
-  const picks = (frequent.length ? frequent : recent).slice(0, 2)
+
+  useEffect(() => {
+    if (server && !playlists.length) void loadPlaylists(server)
+  }, [server, playlists.length, loadPlaylists])
+
+  const albumPicks = (frequent.length ? frequent : recent).slice(0, 2)
+  const playlistPicks = useMemo(
+    () =>
+      [...playlists]
+        .sort((a, b) => (b.songCount ?? 0) - (a.songCount ?? 0) || a.name.localeCompare(b.name))
+        .slice(0, 2),
+    [playlists],
+  )
+  const picks = useMemo(() => {
+    type Pick =
+      | { kind: 'album'; id: string; name: string; subtitle?: string; coverArt?: string }
+      | { kind: 'playlist'; id: string; name: string; subtitle?: string; coverArt?: string }
+    const out: Pick[] = []
+    for (const a of albumPicks) {
+      out.push({
+        kind: 'album',
+        id: a.id,
+        name: a.name,
+        subtitle: a.artist,
+        coverArt: a.coverArt || a.id,
+      })
+    }
+    for (const p of playlistPicks) {
+      out.push({
+        kind: 'playlist',
+        id: p.id,
+        name: p.name,
+        subtitle:
+          p.songCount != null
+            ? `${p.songCount} song${p.songCount === 1 ? '' : 's'}`
+            : p.comment || 'Playlist',
+        coverArt: p.coverArt || p.id,
+      })
+    }
+    return out.slice(0, 4)
+  }, [albumPicks, playlistPicks])
   const [figure, unit] = freeBytes ? formatBytes(freeBytes).split(' ') : []
 
   return (
@@ -222,17 +275,21 @@ export function DownloadsEmpty({ freeBytes }: { freeBytes?: number }) {
         <div className="matte-empty-suggest">
           <h4 className="subhead matte-empty-suggest-title">Suggested downloads</h4>
           <div className="matte-empty-cards">
-            {picks.map((album) => (
+            {picks.map((pick) => (
               <button
-                key={album.id}
+                key={`${pick.kind}:${pick.id}`}
                 type="button"
                 className="matte-card"
-                onClick={() => server && void loadAlbum(server, album.id)}
+                onClick={() => {
+                  if (!server) return
+                  if (pick.kind === 'album') void loadAlbum(server, pick.id)
+                  else void loadPlaylist(server, pick.id)
+                }}
               >
-                <CoverArt id={album.coverArt || album.id} size={96} className="matte-card-art" alt="" />
+                <CoverArt id={pick.coverArt} size={96} className="matte-card-art" alt="" />
                 <span className="matte-card-text">
-                  <strong>{album.name}</strong>
-                  <span>{album.artist}</span>
+                  <strong>{pick.name}</strong>
+                  <span>{pick.subtitle}</span>
                 </span>
                 <span className="glass-round matte-card-action" aria-hidden>
                   <IconDownload size={16} />
@@ -484,12 +541,21 @@ export function OfflineSettingsCard() {
   const setQuality = useDownloadsStore((s) => s.setQuality)
   const wifiOnly = useDownloadsStore((s) => s.wifiOnly)
   const setWifiOnly = useDownloadsStore((s) => s.setWifiOnly)
+  const cacheMaxGb = useDownloadsStore((s) => s.cacheMaxGb)
+  const setCacheMaxGb = useDownloadsStore((s) => s.setCacheMaxGb)
+  const cacheUpgradeMode = useDownloadsStore((s) => s.cacheUpgradeMode)
+  const setCacheUpgradeMode = useDownloadsStore((s) => s.setCacheUpgradeMode)
+  const cacheUpgradeQuality = useDownloadsStore((s) => s.cacheUpgradeQuality)
+  const setCacheUpgradeQuality = useDownloadsStore((s) => s.setCacheUpgradeQuality)
+  const tracks = useDownloadsStore((s) => s.tracks)
   const removeAll = useDownloadsStore((s) => s.removeAll)
-  const trackCount = useDownloadsStore((s) => Object.keys(s.tracks).length)
+  const trackCount = Object.keys(tracks).length
+  const cacheBytes = playbackCacheBytes(tracks)
+  const downloadBytes = manualDownloadBytes(tracks)
   const navigate = useLibraryStore((s) => s.navigate)
   const toast = useToastStore((s) => s.show)
   const [bump, setBump] = useState(0)
-  const usage = useOfflineUsage(`${trackCount}-${bump}`)
+  const usage = useOfflineUsage(`${trackCount}-${cacheBytes}-${bump}`)
 
   if (!offlineSupported()) return null
 
@@ -505,7 +571,7 @@ export function OfflineSettingsCard() {
           <strong>Downloads</strong>
           <span>
             {trackCount} song{trackCount === 1 ? '' : 's'}
-            {usage ? ` · ${formatBytes(usage.tracksBytes)}` : ''}
+            {downloadBytes ? ` · ${formatBytes(downloadBytes)} kept` : ''}
             {usage?.freeBytes ? ` · ${formatBytes(usage.freeBytes)} free` : ''}
           </span>
         </div>
@@ -537,6 +603,69 @@ export function OfflineSettingsCard() {
         </div>
         <input type="checkbox" checked={wifiOnly} onChange={(e) => setWifiOnly(e.target.checked)} />
       </label>
+
+      <div className="prefs-row">
+        <div className="prefs-label">
+          <strong>Playback cache limit</strong>
+          <span>
+            Recently played songs stay on this iPhone separately from downloads
+            {cacheBytes ? ` · using ${formatBytes(cacheBytes)}` : ''}
+          </span>
+        </div>
+        <select
+          className="prefs-select"
+          value={String(cacheMaxGb)}
+          onChange={(e) => setCacheMaxGb(Number(e.target.value))}
+        >
+          <option value="0.5">0.5 GB</option>
+          <option value="1">1 GB</option>
+          <option value="2">2 GB</option>
+          <option value="4">4 GB</option>
+          <option value="8">8 GB</option>
+          <option value="16">16 GB</option>
+        </select>
+      </div>
+
+      <div className="prefs-row">
+        <div className="prefs-label">
+          <strong>Upgrade cache quality</strong>
+          <span>
+            After a track is cached, raise it to a better copy. On this iPhone converts to AAC
+            (M4A); From server re-downloads at the target quality.
+          </span>
+        </div>
+        <select
+          className="prefs-select"
+          value={cacheUpgradeMode}
+          onChange={(e) => setCacheUpgradeMode(e.target.value as CacheUpgradeMode)}
+        >
+          <option value="off">Off</option>
+          <option value="server">From server</option>
+          <option value="local">On this iPhone (AAC)</option>
+        </select>
+      </div>
+
+      {cacheUpgradeMode !== 'off' && (
+        <div className="prefs-row">
+          <div className="prefs-label">
+            <strong>Cache upgrade target</strong>
+            <span>
+              {cacheUpgradeMode === 'local'
+                ? 'Local upgrades approximate this bitrate as AAC; Original becomes AAC 320.'
+                : 'Server re-fetch quality for cached tracks.'}
+            </span>
+          </div>
+          <select
+            className="prefs-select"
+            value={cacheUpgradeQuality}
+            onChange={(e) => setCacheUpgradeQuality(e.target.value as DownloadQuality)}
+          >
+            <option value="mp3-320">320 kbps</option>
+            <option value="mp3-192">192 kbps</option>
+            <option value="original">Original / full quality</option>
+          </select>
+        </div>
+      )}
 
       <div className="prefs-row">
         <div className="prefs-label">
