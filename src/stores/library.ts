@@ -45,6 +45,7 @@ import { usePrefsStore } from './prefs'
 import { isNetworkError, isOffline } from '../lib/network'
 import { isDirectMode } from '../lib/connection-mode'
 import { downloadedSongs, useDownloadsStore } from './downloads'
+import { matchesSpacelessTokens } from '../lib/search-expand'
 
 export type ViewId =
   | 'home'
@@ -977,19 +978,16 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       })
     } catch (e) {
       if (isNetworkError(e)) {
-        // Offline: search what's on the device instead
-        const q = query.trim().toLowerCase()
-        const has = (...vals: (string | undefined)[]) =>
-          vals.some((v) => v?.toLowerCase().includes(q))
+        // Offline: token AND + spaceless so "skywalker" hits "Sky Walker"
         const st = get()
         set({
           searchResults: {
             song: downloadedSongs()
-              .filter((s) => has(s.title, s.artist, s.album))
+              .filter((s) => matchesSpacelessTokens(s, query))
               .slice(0, 40),
-            album: st.albums.filter((a) => has(a.name, a.artist)).slice(0, 40),
-            artist: st.artists.filter((a) => has(a.name)).slice(0, 40),
-            playlist: st.playlists.filter((p) => has(p.name)).slice(0, 20),
+            album: st.albums.filter((a) => matchesSpacelessTokens(a, query)).slice(0, 40),
+            artist: st.artists.filter((a) => matchesSpacelessTokens(a, query)).slice(0, 40),
+            playlist: st.playlists.filter((p) => matchesSpacelessTokens(p, query)).slice(0, 20),
           },
           searchLoading: false,
           error: null,

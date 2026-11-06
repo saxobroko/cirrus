@@ -26,6 +26,12 @@ import {
   OfflineError,
   reportNetworkFailure,
 } from '../lib/network'
+import {
+  compoundQueryExpansions,
+  filterSearchResults,
+  mergeSearchResults,
+  searchResultEmpty,
+} from '../lib/search-expand'
 
 const CLIENT_NAME = 'Cirrus'
 const API_VERSION = '1.16.1'
@@ -464,7 +470,7 @@ export async function getArtists(config: ServerConfig) {
   return list
 }
 
-export async function search3(config: ServerConfig, query: string, count = 20) {
+async function search3Raw(config: ServerConfig, query: string, count: number) {
   const body = await subsonicFetch<{ searchResult3?: SearchResult }>(
     config,
     'search3.view',
@@ -476,6 +482,22 @@ export async function search3(config: ServerConfig, query: string, count = 20) {
     },
   )
   return body.searchResult3 ?? {}
+}
+
+/**
+ * Subsonic search3. For Navidrome/FTS servers, glued queries like "skywalker"
+ * miss spaced titles ("Sky Walker") — when the primary hit is empty we retry
+ * with compound-token splits and keep rows that still match spacelessly.
+ */
+export async function search3(config: ServerConfig, query: string, count = 20) {
+  const primary = await search3Raw(config, query, count)
+  const expansions = compoundQueryExpansions(query)
+  if (!expansions.length || !searchResultEmpty(primary)) return primary
+
+  const extras = await Promise.all(
+    expansions.map((q) => search3Raw(config, q, count).catch(() => ({} as SearchResult))),
+  )
+  return filterSearchResults(mergeSearchResults(primary, ...extras), query)
 }
 
 export async function getPlaylists(config: ServerConfig) {
