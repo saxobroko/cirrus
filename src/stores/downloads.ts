@@ -13,6 +13,7 @@ import { create } from 'zustand'
 import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware'
 import type { ServerConfig, Song } from '../api/types'
 import {
+  getSong,
   offlineTrackSource,
   nativeMediaHeaders,
   noteTranscodeStarted,
@@ -177,6 +178,7 @@ export function persistDownloadsNow() {
     writeTimer = null
   }
   flushWrites()
+  scheduleTracksMetaWrite()
 }
 
 const idbStorage: StateStorage = {
@@ -357,6 +359,119 @@ function trackMeetsQuality(track: DownloadedTrack, target: DownloadQuality): boo
 
 function stubSong(id: string): Song {
   return { id, title: 'Recovered track' }
+}
+
+export function isStubSong(song: Song | null | undefined): boolean {
+  return Boolean(song && song.title === 'Recovered track' && !song.artist && !song.album)
+}
+
+/** On-disk mirror of download catalogue fields that IDB alone used to hold */
+type DiskTrackMeta = {
+  song: Song
+  quality: DownloadQuality
+  refs: string[]
+  addedAt: number
+  lastAccessAt?: number
+}
+
+type DiskMetaFile = {
+  v: 1
+  tracks: Record<string, DiskTrackMeta>
+}
+
+let metaWriteTimer: ReturnType<typeof setTimeout> | null = null
+let metaRefreshRunning = false
+
+function scheduleTracksMetaWrite() {
+  if (!offlineSupported()) return
+  if (metaWriteTimer) clearTimeout(metaWriteTimer)
+  metaWriteTimer = setTimeout(() => {
+    metaWriteTimer = null
+    void writeTracksMetaNow()
+  }, 600)
+}
+
+async function writeTracksMetaNow() {
+  if (!offlineSupported()) return
+  const tracks = useDownloadsStore.getState().tracks
+  const existing = await loadDiskTracksMeta()
+  const payload: DiskMetaFile = { v: 1, tracks: { ...existing } }
+  const live = new Set(Object.keys(tracks))
+  // Drop entries for files no longer in the catalogue
+  for (const id of Object.keys(payload.tracks)) {
+    if (!live.has(id)) delete payload.tracks[id]
+  }
+  // Never replace real on-disk song info with a stub
+  for (const [id, t] of Object.entries(tracks)) {
+    if (isStubSong(t.song)) continue
+    payload.tracks[id] = {
+      song: t.song,
+      quality: t.quality,
+      refs: t.refs,
+      addedAt: t.addedAt,
+      lastAccessAt: t.lastAccessAt,
+    }
+  }
+  try {
+    await OfflineMedia.saveTracksMeta({ json: JSON.stringify(payload) })
+  } catch (err) {
+    console.warn('[cirrus] saveTracksMeta failed', err)
+  }
+}
+
+async function loadDiskTracksMeta(): Promise<Record<string, DiskTrackMeta>> {
+  if (!offlineSupported()) return {}
+  try {
+    const { json } = await OfflineMedia.loadTracksMeta()
+    if (!json) return {}
+    const parsed = JSON.parse(json) as DiskMetaFile
+    if (parsed?.v !== 1 || !parsed.tracks || typeof parsed.tracks !== 'object') return {}
+    return parsed.tracks
+  } catch {
+    return {}
+  }
+}
+
+/** Re-fetch Subsonic metadata for stub recovered tracks (and refresh the disk mirror). */
+async function refreshStubMetadata(config: ServerConfig | null | undefined) {
+  if (!config || isOffline() || metaRefreshRunning) return
+  const stubs = Object.entries(useDownloadsStore.getState().tracks).filter(([, t]) =>
+    isStubSong(t.song),
+  )
+  if (!stubs.length) {
+    scheduleTracksMetaWrite()
+    return
+  }
+  metaRefreshRunning = true
+  try {
+    const CONCURRENCY = 4
+    let cursor = 0
+    const apply = async (id: string) => {
+      try {
+        const song = await getSong(config, id)
+        if (!song || isStubSong(song)) return
+        useDownloadsStore.setState((s) => {
+          const t = s.tracks[id]
+          if (!t) return s
+          return { tracks: { ...s.tracks, [id]: { ...t, song } } }
+        })
+      } catch {
+        /* keep stub — retry on next reconnect */
+      }
+    }
+    const workers = Array.from({ length: Math.min(CONCURRENCY, stubs.length) }, async () => {
+      while (cursor < stubs.length) {
+        const i = cursor++
+        const id = stubs[i]![0]
+        await apply(id)
+      }
+    })
+    await Promise.all(workers)
+    persistDownloadsNow()
+    await writeTracksMetaNow()
+  } finally {
+    metaRefreshRunning = false
+  }
 }
 
 const ENQUEUE_CHUNK = 100
@@ -1102,9 +1217,10 @@ export const useDownloadsStore = create<DownloadsState>()(
         })
 
         try {
-          const [{ files }, { ids: activeIds }] = await Promise.all([
+          const [{ files }, { ids: activeIds }, diskMeta] = await Promise.all([
             OfflineMedia.listTracks(),
             OfflineMedia.activeDownloads(),
+            loadDiskTracksMeta(),
           ])
           const onDisk = new Map(files.map((f) => [f.file, f.size]))
           const active = new Set(activeIds)
@@ -1113,8 +1229,20 @@ export const useDownloadsStore = create<DownloadsState>()(
           const known = new Set<string>()
 
           for (const [id, t] of Object.entries(tracks)) {
-            if (onDisk.has(t.file)) known.add(t.file)
-            else delete tracks[id]
+            if (onDisk.has(t.file)) {
+              known.add(t.file)
+              // Fill stub holes from the on-disk mirror when IDB came back empty-ish
+              if (isStubSong(t.song) && diskMeta[id]?.song && !isStubSong(diskMeta[id].song)) {
+                tracks[id] = {
+                  ...t,
+                  song: diskMeta[id].song,
+                  quality: diskMeta[id].quality || t.quality,
+                  refs: diskMeta[id].refs?.length ? diskMeta[id].refs : t.refs,
+                  addedAt: diskMeta[id].addedAt || t.addedAt,
+                  lastAccessAt: diskMeta[id].lastAccessAt ?? t.lastAccessAt,
+                }
+              }
+            } else delete tracks[id]
           }
           for (const [id, j] of Object.entries(jobs)) {
             const size = onDisk.get(j.file)
@@ -1153,13 +1281,15 @@ export const useDownloadsStore = create<DownloadsState>()(
               known.add(file)
               continue
             }
+            const saved = diskMeta[id]
             tracks[id] = {
-              song: stubSong(id),
+              song: saved?.song && !isStubSong(saved.song) ? saved.song : stubSong(id),
               file,
               size,
-              quality: 'mp3-320',
-              addedAt: Date.now(),
-              refs: [SINGLE_REF],
+              quality: saved?.quality || 'mp3-320',
+              addedAt: saved?.addedAt || Date.now(),
+              lastAccessAt: saved?.lastAccessAt,
+              refs: saved?.refs?.length ? saved.refs : [SINGLE_REF],
             }
             known.add(file)
           }
@@ -1167,13 +1297,18 @@ export const useDownloadsStore = create<DownloadsState>()(
           set({ tracks, jobs })
           rebuildCollectionsFromRefs()
           persistDownloadsNow()
+          scheduleTracksMetaWrite()
         } catch (err) {
           console.warn('[cirrus] downloads reconcile failed', err)
         }
 
         set({ initialized: true })
         resumePending()
-        onReconnect(resumePending)
+        void refreshStubMetadata(useConfigStore.getState().server)
+        onReconnect(() => {
+          resumePending()
+          void refreshStubMetadata(useConfigStore.getState().server)
+        })
         watchLiked()
       }
 

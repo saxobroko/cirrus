@@ -44,6 +44,9 @@ interface OfflineMediaPlugin {
   activeDownloads(): Promise<{ ids: string[] }>
   removeTracks(opts: { files: string[] }): Promise<void>
   removeAllTracks(): Promise<void>
+  /** Persist song catalogue next to audio so IDB wipes don't become "Recovered track" */
+  saveTracksMeta(opts: { json: string }): Promise<void>
+  loadTracksMeta(): Promise<{ json: string | null }>
   /** On-device AAC (M4A) re-encode — iOS has no MP3 encoder */
   transcodeTrack(opts: {
     file: string

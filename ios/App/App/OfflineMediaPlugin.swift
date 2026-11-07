@@ -44,6 +44,8 @@ final class OfflineDownloadManager: NSObject, URLSessionDownloadDelegate {
         return base.appendingPathComponent("CirrusOffline", isDirectory: true)
     }()
     static let tracksDir = rootDir.appendingPathComponent("tracks", isDirectory: true)
+    /// Song metadata mirror — survives WKWebView IndexedDB wipes that lose the JS catalogue
+    static let tracksMetaFile = rootDir.appendingPathComponent("tracks-meta.json", isDirectory: false)
     static let pinnedCoversDir = rootDir.appendingPathComponent("covers", isDirectory: true)
     static let coversDir: URL = {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -243,6 +245,8 @@ public class OfflineMediaPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "removeTracks", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "removeAllTracks", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "transcodeTrack", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "saveTracksMeta", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "loadTracksMeta", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "cacheCover", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "listCovers", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "removePinnedCovers", returnType: CAPPluginReturnPromise),
@@ -288,8 +292,39 @@ public class OfflineMediaPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func listTracks(_ call: CAPPluginCall) {
         io.async {
-            let files = Self.listFiles(in: Manager.tracksDir).map { ["file": $0.name, "size": $0.size] }
+            // Audio only — ignore stray sidecars / temp files in the tracks folder
+            let audioExts: Set<String> = ["mp3", "m4a", "aac", "flac", "ogg", "opus", "wav", "aiff", "aif", "alac"]
+            let files = Self.listFiles(in: Manager.tracksDir)
+                .filter { audioExts.contains(($0.name as NSString).pathExtension.lowercased()) }
+                .map { ["file": $0.name, "size": $0.size] }
             call.resolve(["files": files])
+        }
+    }
+
+    @objc func saveTracksMeta(_ call: CAPPluginCall) {
+        guard let json = call.getString("json") else {
+            call.reject("json required")
+            return
+        }
+        io.async {
+            Manager.ensureDirectories()
+            do {
+                try Data(json.utf8).write(to: Manager.tracksMetaFile, options: .atomic)
+                call.resolve()
+            } catch {
+                call.reject(error.localizedDescription)
+            }
+        }
+    }
+
+    @objc func loadTracksMeta(_ call: CAPPluginCall) {
+        io.async {
+            guard let data = try? Data(contentsOf: Manager.tracksMetaFile),
+                  let json = String(data: data, encoding: .utf8) else {
+                call.resolve(["json": NSNull()])
+                return
+            }
+            call.resolve(["json": json])
         }
     }
 
@@ -350,6 +385,7 @@ public class OfflineMediaPlugin: CAPPlugin, CAPBridgedPlugin {
                 let fm = FileManager.default
                 try? fm.removeItem(at: Manager.tracksDir)
                 try? fm.removeItem(at: Manager.pinnedCoversDir)
+                try? fm.removeItem(at: Manager.tracksMetaFile)
                 Manager.ensureDirectories()
                 call.resolve()
             }
