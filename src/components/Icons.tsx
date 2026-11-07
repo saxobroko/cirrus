@@ -464,6 +464,20 @@ export function IconTrash(p: IconProps) {
   )
 }
 
+/** Push-pin — playlist pinning */
+export function IconPin(p: IconProps & { filled?: boolean }) {
+  const { filled, ...rest } = p
+  return (
+    <svg {...base(rest)}>
+      <path d="M12 17v5" />
+      <path
+        d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"
+        fill={filled ? 'currentColor' : 'none'}
+      />
+    </svg>
+  )
+}
+
 export function IconEqualizer(p: IconProps) {
   return (
     <svg {...base(p)}>

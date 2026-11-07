@@ -16,6 +16,8 @@ import { useConfigStore } from '../stores/config'
 import { useLikedStore } from '../stores/liked'
 import { usePlayerStore } from '../stores/player'
 import { useLibraryStore } from '../stores/library'
+import { usePlaylistPinsStore } from '../stores/playlistPins'
+import { usePlaylistPlaysStore } from '../stores/playlistPlays'
 import { useToastStore } from '../stores/toast'
 import {
   collectionKey,
@@ -42,6 +44,7 @@ import {
   IconDisc,
   IconDownload,
   IconHeart,
+  IconPin,
   IconPlus,
   IconPlusCircle,
   IconQueue,
@@ -474,6 +477,9 @@ function CollectionBody({
   const server = useConfigStore((s) => s.server)
   const offline = useNetworkStore((s) => s.offline)
   const info = collectionInfo(target)
+  const playlistPinned = usePlaylistPinsStore((s) =>
+    target.kind === 'playlist' ? s.ids.includes(info.id) : false,
+  )
   const [songs, setSongs] = useState<Song[] | null>(null)
   const [starred, setStarred] = useState(info.starred)
   const [rating, rate] = useRating(info.id, info.rating, (n) => {
@@ -636,6 +642,17 @@ function CollectionBody({
         {downloadItem()}
         {target.kind === 'playlist' && (
           <Item
+            icon={<IconPin size={18} filled={playlistPinned} />}
+            label={playlistPinned ? 'Unpin' : 'Pin to top'}
+            onClick={() => {
+              usePlaylistPinsStore.getState().toggle(info.id)
+              toast(playlistPinned ? 'Unpinned' : 'Pinned to top')
+              onClose()
+            }}
+          />
+        )}
+        {target.kind === 'playlist' && (
+          <Item
             icon={<IconTrash size={18} />}
             label="Delete"
             danger
@@ -645,6 +662,8 @@ function CollectionBody({
               if (!window.confirm(`Delete playlist “${info.name}” on the music server?`)) return
               deletePlaylist(server, info.id)
                 .then(() => {
+                  usePlaylistPlaysStore.getState().forget(info.id)
+                  usePlaylistPinsStore.getState().forget(info.id)
                   toast('Playlist deleted')
                   void useLibraryStore.getState().loadPlaylists(server, { force: true })
                 })

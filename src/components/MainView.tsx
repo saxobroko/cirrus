@@ -38,6 +38,7 @@ import { useLikedStore } from '../stores/liked'
 import { useAuthStore } from '../stores/auth'
 import { useHistoryStore } from '../stores/history'
 import { usePlaylistPlaysStore } from '../stores/playlistPlays'
+import { usePlaylistPinsStore } from '../stores/playlistPins'
 import { useSearchHistoryStore } from '../stores/searchHistory'
 import { useSleepStore, type SleepMinutes } from '../stores/sleep'
 import { useToastStore } from '../stores/toast'
@@ -106,6 +107,7 @@ import {
   IconMoon,
   IconRefresh,
   IconTrash,
+  IconPin,
   IconQueue,
   IconList,
   IconDisc,
@@ -263,11 +265,11 @@ export function MainView() {
     return saved === 'name' || saved === 'played' ? saved : 'updated'
   })
   const playlistPlays = usePlaylistPlaysStore((s) => s.plays)
+  const pinnedPlaylistIds = usePlaylistPinsStore((s) => s.ids)
+  const togglePlaylistPin = usePlaylistPinsStore((s) => s.toggle)
   const sortedPlaylists = useMemo(() => {
+    const pinRank = new Map(pinnedPlaylistIds.map((id, i) => [id, i]))
     const list = [...playlists]
-    if (playlistSort === 'name') {
-      return list.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
-    }
     const at = (p: Playlist) => {
       const meta = playlistMeta[p.id]
       return Math.max(
@@ -275,16 +277,27 @@ export function MainView() {
         Date.parse(meta?.evaluatedAt || '') || 0,
       )
     }
-    if (playlistSort === 'played') {
-      return list.sort(
-        (a, b) =>
+    const bySort = (a: Playlist, b: Playlist) => {
+      if (playlistSort === 'name') {
+        return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+      }
+      if (playlistSort === 'played') {
+        return (
           (playlistPlays[b.id]?.count ?? 0) - (playlistPlays[a.id]?.count ?? 0) ||
           (playlistPlays[b.id]?.lastAt ?? 0) - (playlistPlays[a.id]?.lastAt ?? 0) ||
-          at(b) - at(a),
-      )
+          at(b) - at(a)
+        )
+      }
+      return at(b) - at(a)
     }
-    return list.sort((a, b) => at(b) - at(a))
-  }, [playlists, playlistMeta, playlistSort, playlistPlays])
+    return list.sort((a, b) => {
+      const ap = pinRank.has(a.id)
+      const bp = pinRank.has(b.id)
+      if (ap !== bp) return ap ? -1 : 1
+      if (ap && bp) return (pinRank.get(a.id) ?? 0) - (pinRank.get(b.id) ?? 0)
+      return bySort(a, b)
+    })
+  }, [playlists, playlistMeta, playlistSort, playlistPlays, pinnedPlaylistIds])
   const detailMeta = detailPlaylist ? playlistMeta[detailPlaylist.id] : undefined
   const detailWash = useCoverWash(
     view === 'album'
@@ -1376,11 +1389,12 @@ export function MainView() {
             {sortedPlaylists.map((p) => {
               const meta = playlistMeta[p.id]
               const smart = Boolean(meta?.smart)
+              const pinned = pinnedPlaylistIds.includes(p.id)
               const updated = formatRelativeTime(
                 smart ? meta?.evaluatedAt || p.changed : p.changed || meta?.updatedAt,
               )
               return (
-              <div key={p.id} className="playlist-row-wrap">
+              <div key={p.id} className={`playlist-row-wrap${pinned ? ' is-pinned' : ''}`}>
                 <button
                   type="button"
                   className="playlist-row"
@@ -1390,6 +1404,11 @@ export function MainView() {
                   <CoverArt id={p.coverArt || p.id} size={120} className="playlist-cover" />
                   <div className="playlist-row-text">
                     <div className="playlist-name">
+                      {pinned && (
+                        <span className="playlist-pin-badge" title="Pinned">
+                          <IconPin size={12} filled />
+                        </span>
+                      )}
                       {smart && (
                         <span className="playlist-smart-badge" title="Smart playlist">
                           <IconSparkles size={12} />
@@ -1418,8 +1437,23 @@ export function MainView() {
                 </button>
                 <button
                   type="button"
-                  className="icon-btn playlist-delete"
+                  className={`icon-btn playlist-pin touch-44${pinned ? ' on' : ''}`}
+                  title={pinned ? 'Unpin playlist' : 'Pin playlist'}
+                  aria-label={pinned ? 'Unpin playlist' : 'Pin playlist'}
+                  aria-pressed={pinned}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    togglePlaylistPin(p.id)
+                    toast(pinned ? 'Unpinned' : 'Pinned to top')
+                  }}
+                >
+                  <IconPin size={16} filled={pinned} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn playlist-delete touch-44"
                   title="Delete playlist"
+                  aria-label="Delete playlist"
                   onClick={async (e) => {
                     e.stopPropagation()
                     if (
@@ -1432,6 +1466,7 @@ export function MainView() {
                     try {
                       await deletePlaylist(server, p.id)
                       usePlaylistPlaysStore.getState().forget(p.id)
+                      usePlaylistPinsStore.getState().forget(p.id)
                       toast('Playlist deleted')
                       void loadPlaylists(server, { force: true })
                     } catch (err) {

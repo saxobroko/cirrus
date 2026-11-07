@@ -4689,13 +4689,33 @@ html.reduce-motion .intro-splash--exit {
   min-width: 0;
 }
 
+.playlist-pin,
 .playlist-delete {
   flex-shrink: 0;
   color: var(--text-muted);
 }
 
+.playlist-pin.on {
+  color: var(--accent-strong);
+}
+
+.playlist-pin:hover {
+  color: var(--accent-strong);
+}
+
 .playlist-delete:hover {
   color: #f87171;
+}
+
+.playlist-pin-badge {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  flex-shrink: 0;
 }
 
 .playlist-new-actions {
