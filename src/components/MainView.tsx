@@ -598,17 +598,6 @@ export function MainView() {
     </form>
   )
 
-  const libraryTab =
-    view === 'albums' ||
-    view === 'artists' ||
-    view === 'playlists' ||
-    view === 'genres' ||
-    view === 'genre' ||
-    view === 'album' ||
-    view === 'artist' ||
-    view === 'playlist' ||
-    view === 'downloads'
-
   return (
     <div className="main-pane" ref={paneRef}>
       <header
@@ -675,14 +664,63 @@ export function MainView() {
             <h1>Albums</h1>
           </div>
         )}
+        {view === 'artists' && (
+          <div className="mobile-page-title">
+            <h1>Artists</h1>
+          </div>
+        )}
+        {view === 'playlists' && (
+          <div className="mobile-page-title">
+            <h1>Playlists</h1>
+          </div>
+        )}
+        {view === 'playlists' && (
+          <div className="mobile-header-actions mobile-only">
+            {smartPlaylistsAvailable && (
+              <button
+                type="button"
+                className="glass-round"
+                onClick={() => setSmartEditor({ existing: null })}
+                aria-label="Smart playlist"
+              >
+                <IconSparkles size={18} />
+              </button>
+            )}
+            <button
+              type="button"
+              className="glass-round glass-round--accent"
+              onClick={() => setShowCreatePlaylist(true)}
+              aria-label="New playlist"
+            >
+              <IconPlus size={18} />
+            </button>
+          </div>
+        )}
         {view === 'search' && (
           <div className="mobile-page-title">
             <h1>Search</h1>
           </div>
         )}
+        {view === 'search' && (
+          <div className="mobile-header-actions mobile-only">
+            <button
+              type="button"
+              className="glass-round glass-round--accent"
+              onClick={() => navigate('settings')}
+              aria-label="Your account"
+            >
+              {(displayName || user?.username || '?').slice(0, 1).toUpperCase()}
+            </button>
+          </div>
+        )}
         {view === 'stars' && (
           <div className="mobile-page-title">
             <h1>Liked</h1>
+          </div>
+        )}
+        {view === 'history' && (
+          <div className="mobile-page-title">
+            <h1>History</h1>
           </div>
         )}
         {view === 'settings' && (
@@ -761,34 +799,6 @@ export function MainView() {
 
       <main className={`main-view page-anim page-anim--${pageAnim}`}>
       <OfflineBanner />
-
-      {/* Mobile library segmented control */}
-      {libraryTab &&
-        view !== 'album' &&
-        view !== 'artist' &&
-        view !== 'playlist' &&
-        view !== 'genre' && (
-        <div className="library-chips mobile-only">
-          {(
-            [
-              ['albums', 'Albums'],
-              ['artists', 'Artists'],
-              ['playlists', 'Playlists'],
-              ['genres', 'Genres'],
-              ...(offlineSupported() ? ([['downloads', 'Downloads']] as const) : []),
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              className={`library-chip ${view === id ? 'on' : ''}`}
-              onClick={() => navigate(id)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      )}
 
       {error && (
         <div className="alert alert-error" style={{ margin: '0 1.5rem 1rem' }}>
@@ -1333,8 +1343,8 @@ export function MainView() {
       )}
 
       {view === 'playlists' && (
-        <section className="content-section">
-          <div className="section-title-row">
+        <section className="content-section playlists-root">
+          <div className="section-title-row playlists-root-chrome">
             <h2 className="section-title">Playlists</h2>
             <div className="playlist-new-actions">
               {smartPlaylistsAvailable && (
@@ -1355,7 +1365,7 @@ export function MainView() {
               </button>
             </div>
           </div>
-          <p className="hint section-hint">
+          <p className="hint section-hint playlists-root-chrome">
             Add tracks from any song list (⋯ menu → Add to playlist).
             {smartPlaylistsAvailable
               ? ' Smart playlists fill themselves from rules you set — loved tracks, play counts, genres, years and more.'

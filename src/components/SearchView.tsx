@@ -26,6 +26,7 @@ import { EmptyState } from './EmptyState'
 import { LoadingState } from './LoadingState'
 import { MediaActionBar } from './MediaActionBar'
 import { useConnectionStore } from '../lib/connection-mode'
+import { offlineSupported } from '../lib/offline-media'
 import {
   IconDisc,
   IconDownload,
@@ -33,8 +34,7 @@ import {
   IconPlay,
   IconPlus,
   IconSearch,
-  IconSparkles,
-  IconUser,
+  IconUsers,
   IconList,
   IconX,
 } from './Icons'
@@ -257,28 +257,30 @@ export function SearchView({
             </div>
           )}
           <div className="search-shortcuts">
-            <h3 className="subhead">Browse instead</h3>
-            <div className="home-quick-actions">
-              <button type="button" className="home-qa" onClick={() => navigate('albums')}>
-                <IconDisc size={20} />
+            <h3 className="subhead">Browse</h3>
+            <div className={`home-tiles ${offlineSupported() ? 'home-tiles--5' : ''}`}>
+              <button type="button" className="home-tile" onClick={() => navigate('albums')}>
+                <IconDisc size={22} />
                 <span>Albums</span>
               </button>
-              <button type="button" className="home-qa" onClick={() => navigate('artists')}>
-                <IconUser size={20} />
+              <button type="button" className="home-tile" onClick={() => navigate('artists')}>
+                <IconUsers size={22} />
                 <span>Artists</span>
               </button>
-              <button type="button" className="home-qa" onClick={() => navigate('genres')}>
-                <IconSparkles size={20} />
-                <span>Genres</span>
+              <button type="button" className="home-tile" onClick={() => navigate('playlists')}>
+                <IconList size={22} />
+                <span>Playlists</span>
               </button>
-              <button type="button" className="home-qa" onClick={() => navigate('stars')}>
-                <IconHeart size={20} filled />
+              <button type="button" className="home-tile" onClick={() => navigate('stars')}>
+                <IconHeart size={22} filled />
                 <span>Liked</span>
               </button>
-              <button type="button" className="home-qa" onClick={() => navigate('history')}>
-                <IconList size={20} />
-                <span>History</span>
-              </button>
+              {offlineSupported() && (
+                <button type="button" className="home-tile" onClick={() => navigate('downloads')}>
+                  <IconDownload size={22} />
+                  <span>Downloads</span>
+                </button>
+              )}
             </div>
           </div>
           {historySongs.length > 0 && (
