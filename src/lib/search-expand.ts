@@ -76,6 +76,14 @@ export function matchesSpacelessTokens(
 
 export type SearchEntityKind = 'artist' | 'album' | 'song' | 'playlist'
 
+const normMatch = (s: string | null | undefined) =>
+  (s || '').toLowerCase().replace(/\s+/g, ' ').trim()
+
+/** True when any whitespace/punct-separated word starts with `q`. */
+function wordPrefixMatch(main: string, q: string): boolean {
+  return main.split(/[\s\-_/.,:;+]+/).some((w) => w.startsWith(q))
+}
+
 function fieldHasToken(field: string, token: string): boolean {
   const f = normMatch(field)
   const t = normMatch(token)
@@ -85,9 +93,10 @@ function fieldHasToken(field: string, token: string): boolean {
 
 /**
  * Keep only real hits for a result type — strips Navidrome FTS false positives
- * like "Patchwork" for query "park".
+ * like "Patchwork" for query "park", or "Le Jour J" for "Lem".
  *
- * Single token → must appear in the entity's own name/title.
+ * Single token → must appear in the entity's own name/title (short tokens
+ * require a word/title prefix so "lem" does not match random "le …" FTS noise).
  * Multi-token ("meteora linkin park") → all tokens across name+artist, and
  * the primary name/title must carry at least one token.
  */
@@ -100,9 +109,20 @@ export function entityMatchesQuery(
   if (!tokens.length) return false
   const primary = kind === 'song' ? item.title : item.name
   if (!primary) return false
+  const primaryNorm = normMatch(primary)
 
   if (tokens.length === 1) {
-    return fieldHasToken(primary, tokens[0]!)
+    const t = tokens[0]!
+    // Short prefixes: require title or a word to start with the query.
+    // Stops FTS "Lem" ≈ "Le" noise like "Le Jour J" while keeping "Lemons".
+    if (t.length <= 3) {
+      return (
+        primaryNorm.startsWith(t) ||
+        wordPrefixMatch(primaryNorm, t) ||
+        spaceless(primaryNorm).startsWith(spaceless(t))
+      )
+    }
+    return fieldHasToken(primary, t)
   }
 
   const contextParts =
@@ -162,13 +182,10 @@ export const DEFAULT_SEARCH_SECTIONS: SearchSection[] = [
   'playlist',
 ]
 
-const normMatch = (s: string | null | undefined) =>
-  (s || '').toLowerCase().replace(/\s+/g, ' ').trim()
-
 /**
  * How closely a primary name matches the query (lower = better).
  * Optional secondary (artist) covers "meteora linkin park" / "numb linkin park".
- * Mirrors server searchRows ranking so section order follows user intent.
+ * Prefix beats mid-word: "Lem" → "Lemons" before something that merely contains "lem".
  */
 export function matchRank(
   primary: string | null | undefined,
@@ -181,17 +198,22 @@ export function matchRank(
   if (main === q) return 0
   const rest = normMatch(secondary)
   if (rest && (`${rest} ${main}` === q || `${main} ${rest}` === q)) return 1
-  if (main.startsWith(q) || q.startsWith(main)) return 2
+  // Title/name begins with the query ("Lemons" for "lem")
+  if (main.startsWith(q)) return 2
+  // Typed past a full name ("lemons remix" while title is "Lemons") — not
+  // q.startsWith(main) alone, which wrongly boosted "Le" for query "Lem".
+  if (q.startsWith(`${main} `)) return 2
+  // A word begins with the query ("The Lemons")
+  if (wordPrefixMatch(main, q)) return 3
   const tokens = q.split(' ').filter(Boolean)
-  if (tokens.every((t) => main.includes(t))) return 3
+  if (tokens.every((t) => main.includes(t))) return 4
   if (rest) {
     const blob = `${main} ${rest}`
     if (tokens.every((t) => blob.includes(t))) {
-      // Title/name carries at least one token → stronger than artist-only spill
-      return tokens.some((t) => main.includes(t)) ? 4 : 6
+      return tokens.some((t) => main.includes(t)) ? 5 : 7
     }
   }
-  if (main.includes(q)) return 5
+  if (main.includes(q)) return 6
   return 99
 }
 

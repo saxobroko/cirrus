@@ -49,6 +49,7 @@ import {
   entityMatchesQuery,
   matchRank,
   matchesSpacelessTokens,
+  mergeSearchResults,
   sortSearchHitsByMatch,
 } from '../lib/search-expand'
 
@@ -974,9 +975,26 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       if (!get().playlists.length) {
         void get().loadPlaylists(config)
       }
-      const r = await search3(config, query, 40)
-      const playlistHits = (get().playlists.length
-        ? get().playlists
+      // Short prefixes need a wider net — Navidrome FTS can bury "Lemons"
+      // under other lem* hits inside a 40-cap, or surface fuzzy "Le …" noise.
+      const qLen = query.trim().length
+      const count = qLen <= 3 ? 100 : 40
+      const remote = await search3(config, query, count)
+      const st = get()
+      const localSongs = [
+        ...useHistoryStore.getState().recentSongs,
+        ...useLikedStore.getState().songs,
+        ...downloadedSongs(),
+      ].filter((s) => entityMatchesQuery('song', s, query))
+      const localAlbums = st.albums.filter((a) => entityMatchesQuery('album', a, query))
+      const localArtists = st.artists.filter((a) => entityMatchesQuery('artist', a, query))
+      const r = mergeSearchResults(remote, {
+        song: localSongs,
+        album: localAlbums,
+        artist: localArtists,
+      })
+      const playlistHits = (st.playlists.length
+        ? st.playlists
         : await getPlaylists(config).catch(() => [] as Playlist[])
       )
         .filter((p) => entityMatchesQuery('playlist', p, query))
