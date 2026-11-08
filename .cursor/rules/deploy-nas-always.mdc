@@ -1,0 +1,33 @@
+---
+description: Always deploy finalized Cirrus changes to the TrueNAS host
+alwaysApply: true
+---
+
+# Deploy to NAS (always)
+
+When a unit of work that affects the **server API**, **web UI served from `dist/`**, or **shared account features** is **finalised**, deploy to the NAS before ending the turn. Do not wait to be asked.
+
+## Command
+```bash
+bash docker/deploy-nas.sh
+```
+
+Host: `192.168.2.203:9180` (public `https://cirrus.saxobroko.com`). Script SSHs as `smb`, builds the Docker image on-box, and restarts the TrueNAS `cirrus` app.
+
+## When it counts
+- New/changed Fastify routes, queue/prefs/listens/library, Docker/server config
+- Web/client features that must hit the production API (sync, remote, cast, auth)
+- After local verify + commit-after-finalisation (deploy after the commit when both apply)
+
+## When to skip
+- Pure analysis / review with no code changes
+- iOS-only native shell tweaks that don’t change `dist/` or `server/` (Capacitor sync to phone is enough)
+- User explicitly said not to deploy, or deploy already succeeded this turn for the same changes
+- Deploy script fails after a real attempt — report the error; don’t pretend it’s live
+
+## Verify
+```bash
+curl -s http://192.168.2.203:9180/api/health
+# new routes should not 404 (auth endpoints → 401 is fine)
+```
+Confirm `webBuild` / `startedAt` moved, then mention LAN + public URLs briefly.
