@@ -39,6 +39,8 @@ const DOWNLOAD_LABEL: Record<string, string> = {
 }
 
 const ACTIVE_STATUSES = new Set(['queued', 'resolving', 'running'])
+/** Failed or incomplete — safe to kick off another Soulseek search */
+const RETRYABLE_STATUSES = new Set(['error', 'not found', 'partial'])
 
 function statusTone(status: string): string {
   if (status === 'done' || status === 'already have it' || status === 'nothing missing') return 'ok'
@@ -55,8 +57,17 @@ function ago(seconds: number): string {
   return `${Math.round(s / 86_400)}d ago`
 }
 
-function RequestRow({ r }: { r: AcquireRequest }) {
+function RequestRow({
+  r,
+  retrying,
+  onSearchAgain,
+}: {
+  r: AcquireRequest
+  retrying?: boolean
+  onSearchAgain?: (r: AcquireRequest) => void
+}) {
   const tone = statusTone(r.status)
+  const canRetry = RETRYABLE_STATUSES.has(r.status) && onSearchAgain
   const extra = [
     r.total ? `${r.got ?? 0}/${r.total} albums` : '',
     r.attempts && r.attempts > 1 && ACTIVE_STATUSES.has(r.status) ? `attempt ${r.attempts}/3` : '',
@@ -73,10 +84,27 @@ function RequestRow({ r }: { r: AcquireRequest }) {
           {[ago(r.updated ?? r.created), ...extra].join(' · ')}
         </span>
       </div>
-      <span className={`acq-status acq-status--${tone}`}>
-        {tone === 'busy' && <span className="acq-pulse" aria-hidden />}
-        {STATUS_LABEL[r.status] ?? r.status}
-      </span>
+      <div className="acq-row-side">
+        <span className={`acq-status acq-status--${tone}`}>
+          {tone === 'busy' && <span className="acq-pulse" aria-hidden />}
+          {STATUS_LABEL[r.status] ?? r.status}
+        </span>
+        {canRetry && (
+          <button
+            type="button"
+            className="btn btn-sm btn-secondary touch-44 acq-get"
+            disabled={retrying}
+            onClick={() => onSearchAgain(r)}
+          >
+            {retrying ? (
+              <span className="download-spinner" aria-hidden />
+            ) : (
+              <IconRefresh size={14} />
+            )}
+            <span>{retrying ? 'Searching…' : 'Search again'}</span>
+          </button>
+        )}
+      </div>
     </li>
   )
 }
@@ -126,6 +154,7 @@ export function GetMusic() {
   const [searching, setSearching] = useState(false)
   const [searchError, setSearchError] = useState<string | null>(null)
   const [sent, setSent] = useState<Record<string, 'sending' | 'sent' | 'failed'>>({})
+  const [retrying, setRetrying] = useState<Record<string, boolean>>({})
   const searchSeq = useRef(0)
 
   const refresh = useCallback(async () => {
@@ -214,6 +243,24 @@ export function GetMusic() {
     } catch (e) {
       setSent((s) => ({ ...s, [item.id]: 'failed' }))
       toast(e instanceof Error ? e.message : 'Request failed')
+    }
+  }
+
+  const searchAgain = async (r: AcquireRequest) => {
+    if (retrying[r.rid]) return
+    setRetrying((s) => ({ ...s, [r.rid]: true }))
+    try {
+      await requestAcquire({ kind: r.kind, id: r.id, title: r.label, sub: r.sub ?? '' })
+      toast(`Searching again for ${r.label}`)
+      void refresh()
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Search again failed')
+    } finally {
+      setRetrying((s) => {
+        const next = { ...s }
+        delete next[r.rid]
+        return next
+      })
     }
   }
 
@@ -323,7 +370,9 @@ export function GetMusic() {
             {results.map((x) => {
               const queued = requestedIds.get(x.id)
               const s = sent[x.id]
-              const done = s === 'sent' || Boolean(queued)
+              const canRetryQueued = queued ? RETRYABLE_STATUSES.has(queued.status) : false
+              const done = s === 'sent' || (Boolean(queued) && !canRetryQueued)
+              const busy = s === 'sending' || (queued ? retrying[queued.rid] : false)
               return (
                 <li key={`${x.kind}-${x.id}`} className="acq-row">
                   <div className="acq-row-text">
@@ -333,27 +382,38 @@ export function GetMusic() {
                   </div>
                   <button
                     type="button"
-                    className={`btn btn-sm touch-44 acq-get ${done ? 'btn-secondary' : 'btn-primary'}`}
-                    disabled={s === 'sending' || done}
-                    onClick={() => void request(x)}
+                    className={`btn btn-sm touch-44 acq-get ${done || canRetryQueued ? 'btn-secondary' : 'btn-primary'}`}
+                    disabled={busy || done}
+                    onClick={() => {
+                      if (canRetryQueued && queued) void searchAgain(queued)
+                      else void request(x)
+                    }}
                   >
-                    {s === 'sending' ? (
+                    {busy ? (
                       <span className="download-spinner" aria-hidden />
                     ) : done ? (
                       <IconCheck size={14} />
+                    ) : canRetryQueued ? (
+                      <IconRefresh size={14} />
                     ) : (
                       <IconDownload size={14} />
                     )}
                     <span>
-                      {done
-                        ? queued
-                          ? (STATUS_LABEL[queued.status] ?? queued.status)
-                          : 'Requested'
-                        : s === 'failed'
-                          ? 'Retry'
-                          : x.kind === 'artist'
-                            ? 'Discography'
-                            : 'Get it'}
+                      {busy
+                        ? canRetryQueued
+                          ? 'Searching…'
+                          : 'Requesting…'
+                        : done
+                          ? queued
+                            ? (STATUS_LABEL[queued.status] ?? queued.status)
+                            : 'Requested'
+                          : canRetryQueued
+                            ? 'Search again'
+                            : s === 'failed'
+                              ? 'Retry'
+                              : x.kind === 'artist'
+                                ? 'Discography'
+                                : 'Get it'}
                     </span>
                   </button>
                 </li>
@@ -392,7 +452,12 @@ export function GetMusic() {
           {requests.length ? (
             <ul className="acq-list">
               {requests.map((r) => (
-                <RequestRow key={r.rid} r={r} />
+                <RequestRow
+                  key={r.rid}
+                  r={r}
+                  retrying={retrying[r.rid]}
+                  onSearchAgain={(req) => void searchAgain(req)}
+                />
               ))}
             </ul>
           ) : (
