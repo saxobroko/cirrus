@@ -487,17 +487,20 @@ async function search3Raw(config: ServerConfig, query: string, count: number) {
 /**
  * Subsonic search3. For Navidrome/FTS servers, glued queries like "skywalker"
  * miss spaced titles ("Sky Walker") — when the primary hit is empty we retry
- * with compound-token splits and keep rows that still match spacelessly.
+ * with compound-token splits. Always strip fuzzy false positives so "park"
+ * does not keep "Patchwork" / "Pacific Daydream".
  */
 export async function search3(config: ServerConfig, query: string, count = 20) {
   const primary = await search3Raw(config, query, count)
   const expansions = compoundQueryExpansions(query)
-  if (!expansions.length || !searchResultEmpty(primary)) return primary
-
-  const extras = await Promise.all(
-    expansions.map((q) => search3Raw(config, q, count).catch(() => ({} as SearchResult))),
-  )
-  return filterSearchResults(mergeSearchResults(primary, ...extras), query)
+  let merged = primary
+  if (expansions.length && searchResultEmpty(primary)) {
+    const extras = await Promise.all(
+      expansions.map((q) => search3Raw(config, q, count).catch(() => ({} as SearchResult))),
+    )
+    merged = mergeSearchResults(primary, ...extras)
+  }
+  return filterSearchResults(merged, query)
 }
 
 export async function getPlaylists(config: ServerConfig) {

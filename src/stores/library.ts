@@ -46,6 +46,7 @@ import { isNetworkError, isOffline } from '../lib/network'
 import { isDirectMode } from '../lib/connection-mode'
 import { downloadedSongs, useDownloadsStore } from './downloads'
 import {
+  entityMatchesQuery,
   matchRank,
   matchesSpacelessTokens,
   sortSearchHitsByMatch,
@@ -974,12 +975,15 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         void get().loadPlaylists(config)
       }
       const r = await search3(config, query, 40)
-      const q = query.trim().toLowerCase()
       const playlistHits = (get().playlists.length
         ? get().playlists
         : await getPlaylists(config).catch(() => [] as Playlist[])
-      ).filter((p) => p.name?.toLowerCase().includes(q)).slice(0, 20)
-      const playlists = r.playlist?.length ? r.playlist : playlistHits
+      )
+        .filter((p) => entityMatchesQuery('playlist', p, query))
+        .slice(0, 20)
+      const playlists = (r.playlist?.length ? r.playlist : playlistHits).filter((p) =>
+        entityMatchesQuery('playlist', p, query),
+      )
       set({
         searchResults: {
           album: sortSearchHitsByMatch(

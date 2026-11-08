@@ -74,6 +74,50 @@ export function matchesSpacelessTokens(
   return tokens.every((t) => fields.some((f) => f.includes(t)))
 }
 
+export type SearchEntityKind = 'artist' | 'album' | 'song' | 'playlist'
+
+function fieldHasToken(field: string, token: string): boolean {
+  const f = normMatch(field)
+  const t = normMatch(token)
+  if (!f || !t) return false
+  return f.includes(t) || spaceless(f).includes(spaceless(t))
+}
+
+/**
+ * Keep only real hits for a result type — strips Navidrome FTS false positives
+ * like "Patchwork" for query "park".
+ *
+ * Single token → must appear in the entity's own name/title.
+ * Multi-token ("meteora linkin park") → all tokens across name+artist, and
+ * the primary name/title must carry at least one token.
+ */
+export function entityMatchesQuery(
+  kind: SearchEntityKind,
+  item: { name?: string; title?: string; artist?: string; album?: string },
+  query: string,
+): boolean {
+  const tokens = normMatch(query).split(' ').filter(Boolean)
+  if (!tokens.length) return false
+  const primary = kind === 'song' ? item.title : item.name
+  if (!primary) return false
+
+  if (tokens.length === 1) {
+    return fieldHasToken(primary, tokens[0]!)
+  }
+
+  const contextParts =
+    kind === 'album'
+      ? [primary, item.artist]
+      : kind === 'song'
+        ? [primary, item.artist, item.album]
+        : [primary]
+  const allInContext = tokens.every((t) =>
+    contextParts.some((part) => part != null && fieldHasToken(part, t)),
+  )
+  const primaryHolds = tokens.some((t) => fieldHasToken(primary, t))
+  return allInContext && primaryHolds
+}
+
 function byId<T extends { id: string }>(items: T[] | undefined): Map<string, T> {
   const m = new Map<string, T>()
   for (const x of items ?? []) m.set(x.id, x)
@@ -98,9 +142,9 @@ export function mergeSearchResults(...parts: SearchResult[]): SearchResult {
 
 export function filterSearchResults(result: SearchResult, query: string): SearchResult {
   return {
-    artist: (result.artist ?? []).filter((a) => matchesSpacelessTokens(a, query)),
-    album: (result.album ?? []).filter((a) => matchesSpacelessTokens(a, query)),
-    song: (result.song ?? []).filter((s) => matchesSpacelessTokens(s, query)),
+    artist: (result.artist ?? []).filter((a) => entityMatchesQuery('artist', a, query)),
+    album: (result.album ?? []).filter((a) => entityMatchesQuery('album', a, query)),
+    song: (result.song ?? []).filter((s) => entityMatchesQuery('song', s, query)),
   }
 }
 
