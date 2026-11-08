@@ -861,11 +861,23 @@ html.swipe-back-settle .rail-song {
   border-radius: var(--radius-sm);
   text-align: left;
   width: 100%;
-  transition: background 0.15s;
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    transform var(--dur-tap) var(--ease-settle);
+  -webkit-tap-highlight-color: transparent;
 }
 
-.playlist-row:hover {
-  background: var(--bg-hover);
+/* Desktop only — solid --bg-hover reads as a heavy black block on the
+   wash, and iOS keeps :hover applied for the whole tap/hold. */
+@media (hover: hover) and (pointer: fine) {
+  .playlist-row:hover {
+    background: rgba(255, 255, 255, 0.06);
+  }
+}
+
+.playlist-row:active {
+  transform: scale(0.985);
+  background: rgba(255, 255, 255, 0.07);
 }
 
 .playlist-cover {
@@ -1198,12 +1210,24 @@ html.swipe-back-settle .rail-song {
   border-radius: var(--radius-sm);
   padding: 0.15rem;
   margin: -0.15rem;
-  transition: background 0.15s;
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    transform var(--dur-tap) var(--ease-settle);
   width: 100%;
+  -webkit-tap-highlight-color: transparent;
 }
 
-.player-track-btn:hover {
-  background: var(--bg-hover);
+/* Desktop only — solid hover wash looks muddy on the glass mini-player,
+   and iOS applies :hover for the whole tap/hold. */
+@media (hover: hover) and (pointer: fine) {
+  .player-track-btn:hover {
+    background: rgba(255, 255, 255, 0.06);
+  }
+}
+
+.player-track-btn:active {
+  transform: scale(0.985);
+  background: rgba(255, 255, 255, 0.05);
 }
 
 .player-expand-hint {
@@ -12195,10 +12219,27 @@ html.reduce-motion .intro-splash--exit {
     -webkit-backdrop-filter: blur(24px) saturate(1.8);
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
     padding: 0 0.3rem 0 0.4rem;
+    transition:
+      transform var(--dur-tap) var(--ease-settle),
+      background var(--dur-fast) var(--ease-out);
   }
 
   .player-bar::before {
     display: none;
+  }
+
+  /* Soft lift instead of the old solid dark hover wash */
+  .player-track-btn {
+    border-radius: 16px;
+  }
+
+  .player-track-btn:active {
+    transform: none;
+    background: rgba(255, 255, 255, 0.07);
+  }
+
+  .player-bar:has(.player-track-btn:active) {
+    transform: scale(0.985);
   }
 
   .player-cover {
