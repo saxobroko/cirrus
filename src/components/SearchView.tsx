@@ -8,6 +8,7 @@ import { useHistoryStore } from '../stores/history'
 import { highlightMatch } from '../lib/highlight'
 import {
   orderedSearchSections,
+  SEARCH_ALL_PREVIEW,
   type SearchSection,
 } from '../lib/search-expand'
 import { useLongPress } from '../lib/use-long-press'
@@ -113,17 +114,24 @@ export function SearchView({
   const flat = useMemo(() => {
     const items: FlatItem[] = []
     const show = (f: FilterId) => filter === 'all' || filter === f
+    const limit = filter === 'all' ? SEARCH_ALL_PREVIEW : undefined
     const pushSection = (section: SearchSection) => {
       if (section === 'song' && show('songs')) {
-        searchResults.song.forEach((song, i) => items.push({ kind: 'song', song, i }))
+        searchResults.song
+          .slice(0, limit)
+          .forEach((song, i) => items.push({ kind: 'song', song, i }))
       } else if (section === 'album' && show('albums')) {
-        searchResults.album.forEach((album) => items.push({ kind: 'album', album }))
+        searchResults.album
+          .slice(0, limit)
+          .forEach((album) => items.push({ kind: 'album', album }))
       } else if (section === 'artist' && show('artists')) {
-        searchResults.artist.forEach((artist) => items.push({ kind: 'artist', artist }))
+        searchResults.artist
+          .slice(0, limit)
+          .forEach((artist) => items.push({ kind: 'artist', artist }))
       } else if (section === 'playlist' && show('playlists')) {
-        ;(searchResults.playlist ?? []).forEach((playlist) =>
-          items.push({ kind: 'playlist', playlist }),
-        )
+        ;(searchResults.playlist ?? [])
+          .slice(0, limit)
+          .forEach((playlist) => items.push({ kind: 'playlist', playlist }))
       }
     }
     for (const section of sectionOrder) pushSection(section)
@@ -371,7 +379,7 @@ export function SearchView({
                   <SongTable songs={searchResults.song} showCover />
                 ) : (
                   <div className="search-hit-list">
-                    {searchResults.song.slice(0, 12).map((song, i) => (
+                    {searchResults.song.slice(0, SEARCH_ALL_PREVIEW).map((song, i) => (
                       <div
                         key={song.id}
                         className={`search-hit ${flat[active]?.kind === 'song' && flat[active].kind === 'song' && (flat[active] as { i: number }).i === i && filter === 'all' ? 'is-active' : ''}`}
@@ -411,7 +419,7 @@ export function SearchView({
                         <MediaActionBar song={song} compact />
                       </div>
                     ))}
-                    {searchResults.song.length > 12 && filter === 'all' && (
+                    {searchResults.song.length > SEARCH_ALL_PREVIEW && filter === 'all' && (
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm"
@@ -437,7 +445,7 @@ export function SearchView({
                   <>
                     <h3 className="subhead">Albums · {searchResults.album.length}</h3>
                     <div className="search-hit-list">
-                      {searchResults.album.slice(0, 8).map((album) => (
+                      {searchResults.album.slice(0, SEARCH_ALL_PREVIEW).map((album) => (
                         <div key={album.id} className="search-hit">
                           <button
                             type="button"
@@ -488,6 +496,15 @@ export function SearchView({
                           </div>
                         </div>
                       ))}
+                      {searchResults.album.length > SEARCH_ALL_PREVIEW && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => setFilter('albums')}
+                        >
+                          Show all {searchResults.album.length} albums
+                        </button>
+                      )}
                     </div>
                   </>
                 ) : (
@@ -511,7 +528,10 @@ export function SearchView({
                   Artists · {searchResults.artist.length}
                 </h3>
                 <div className="search-hit-list">
-                  {searchResults.artist.map((a) => (
+                  {(filter === 'all'
+                    ? searchResults.artist.slice(0, SEARCH_ALL_PREVIEW)
+                    : searchResults.artist
+                  ).map((a) => (
                     <div key={a.id} className="search-hit">
                       <button
                         type="button"
@@ -538,6 +558,16 @@ export function SearchView({
                       </button>
                     </div>
                   ))}
+                  {filter === 'all' &&
+                    searchResults.artist.length > SEARCH_ALL_PREVIEW && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => setFilter('artists')}
+                      >
+                        Show all {searchResults.artist.length} artists
+                      </button>
+                    )}
                 </div>
               </div>
             )
@@ -554,7 +584,10 @@ export function SearchView({
                   Playlists · {searchResults.playlist!.length}
                 </h3>
                 <div className="search-hit-list">
-                  {searchResults.playlist!.map((p) => (
+                  {(filter === 'all'
+                    ? searchResults.playlist!.slice(0, SEARCH_ALL_PREVIEW)
+                    : searchResults.playlist!
+                  ).map((p) => (
                     <div key={p.id} className="search-hit">
                       <button
                         type="button"
@@ -590,6 +623,16 @@ export function SearchView({
                       </button>
                     </div>
                   ))}
+                  {filter === 'all' &&
+                    (searchResults.playlist?.length ?? 0) > SEARCH_ALL_PREVIEW && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => setFilter('playlists')}
+                      >
+                        Show all {searchResults.playlist!.length} playlists
+                      </button>
+                    )}
                 </div>
               </div>
             )

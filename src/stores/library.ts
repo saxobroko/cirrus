@@ -982,14 +982,26 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       const playlists = r.playlist?.length ? r.playlist : playlistHits
       set({
         searchResults: {
-          album: sortSearchHitsByMatch(r.album ?? [], (a) =>
-            matchRank(a.name, query, a.artist),
+          album: sortSearchHitsByMatch(
+            r.album ?? [],
+            (a) => matchRank(a.name, query, a.artist),
+            (a) => a.playCount ?? a.songCount ?? 0,
           ),
-          artist: sortSearchHitsByMatch(r.artist ?? [], (a) => matchRank(a.name, query)),
-          song: sortSearchHitsByMatch(r.song ?? [], (s) =>
-            matchRank(s.title, query, s.artist),
+          artist: sortSearchHitsByMatch(
+            r.artist ?? [],
+            (a) => matchRank(a.name, query),
+            (a) => a.albumCount ?? 0,
           ),
-          playlist: sortSearchHitsByMatch(playlists, (p) => matchRank(p.name, query)),
+          song: sortSearchHitsByMatch(
+            r.song ?? [],
+            (s) => matchRank(s.title, query, s.artist),
+            (s) => s.playCount ?? 0,
+          ),
+          playlist: sortSearchHitsByMatch(
+            playlists,
+            (p) => matchRank(p.name, query),
+            (p) => p.songCount ?? 0,
+          ),
         },
         searchLoading: false,
       })
@@ -1004,18 +1016,22 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
                 .filter((s) => matchesSpacelessTokens(s, query))
                 .slice(0, 40),
               (s) => matchRank(s.title, query, s.artist),
+              (s) => s.playCount ?? 0,
             ),
             album: sortSearchHitsByMatch(
               st.albums.filter((a) => matchesSpacelessTokens(a, query)).slice(0, 40),
               (a) => matchRank(a.name, query, a.artist),
+              (a) => a.playCount ?? a.songCount ?? 0,
             ),
             artist: sortSearchHitsByMatch(
               st.artists.filter((a) => matchesSpacelessTokens(a, query)).slice(0, 40),
               (a) => matchRank(a.name, query),
+              (a) => a.albumCount ?? 0,
             ),
             playlist: sortSearchHitsByMatch(
               st.playlists.filter((p) => matchesSpacelessTokens(p, query)).slice(0, 20),
               (p) => matchRank(p.name, query),
+              (p) => p.songCount ?? 0,
             ),
           },
           searchLoading: false,

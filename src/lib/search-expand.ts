@@ -196,14 +196,22 @@ export function orderedSearchSections(
   })
 }
 
-/** Stable re-sort of hits so exact/prefix titles float above artist-only spill. */
+/**
+ * Stable re-sort: better match first, then higher popularity (play/album
+ * count), then original index. Keeps "Lin" from burying Linkin Park under
+ * dozens of equally weak prefix hits.
+ */
 export function sortSearchHitsByMatch<T>(
   items: T[],
   rank: (item: T) => number,
+  popularity: (item: T) => number = () => 0,
 ): T[] {
   if (items.length <= 1) return items
   return items
-    .map((item, i) => ({ item, r: rank(item), i }))
-    .sort((a, b) => a.r - b.r || a.i - b.i)
+    .map((item, i) => ({ item, r: rank(item), p: popularity(item), i }))
+    .sort((a, b) => a.r - b.r || b.p - a.p || a.i - b.i)
     .map((x) => x.item)
 }
+
+/** How many hits to show per section on the All results tab. */
+export const SEARCH_ALL_PREVIEW = 3

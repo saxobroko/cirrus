@@ -97,15 +97,21 @@ export function CommandPalette({
         .then((r) => {
           if (seq !== seqRef.current) return
           setResults({
-            song: sortSearchHitsByMatch(r.song ?? [], (s) =>
-              matchRank(s.title, query, s.artist),
-            ).slice(0, 7),
-            album: sortSearchHitsByMatch(r.album ?? [], (a) =>
-              matchRank(a.name, query, a.artist),
-            ).slice(0, 5),
-            artist: sortSearchHitsByMatch(r.artist ?? [], (a) =>
-              matchRank(a.name, query),
-            ).slice(0, 4),
+            song: sortSearchHitsByMatch(
+              r.song ?? [],
+              (s) => matchRank(s.title, query, s.artist),
+              (s) => s.playCount ?? 0,
+            ).slice(0, 3),
+            album: sortSearchHitsByMatch(
+              r.album ?? [],
+              (a) => matchRank(a.name, query, a.artist),
+              (a) => a.playCount ?? a.songCount ?? 0,
+            ).slice(0, 3),
+            artist: sortSearchHitsByMatch(
+              r.artist ?? [],
+              (a) => matchRank(a.name, query),
+              (a) => a.albumCount ?? 0,
+            ).slice(0, 3),
           })
           setSearching(false)
         })
