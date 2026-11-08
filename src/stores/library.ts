@@ -45,7 +45,11 @@ import { usePrefsStore } from './prefs'
 import { isNetworkError, isOffline } from '../lib/network'
 import { isDirectMode } from '../lib/connection-mode'
 import { downloadedSongs, useDownloadsStore } from './downloads'
-import { matchesSpacelessTokens } from '../lib/search-expand'
+import {
+  matchRank,
+  matchesSpacelessTokens,
+  sortSearchHitsByMatch,
+} from '../lib/search-expand'
 
 export type ViewId =
   | 'home'
@@ -975,12 +979,17 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         ? get().playlists
         : await getPlaylists(config).catch(() => [] as Playlist[])
       ).filter((p) => p.name?.toLowerCase().includes(q)).slice(0, 20)
+      const playlists = r.playlist?.length ? r.playlist : playlistHits
       set({
         searchResults: {
-          album: r.album ?? [],
-          artist: r.artist ?? [],
-          song: r.song ?? [],
-          playlist: r.playlist?.length ? r.playlist : playlistHits,
+          album: sortSearchHitsByMatch(r.album ?? [], (a) =>
+            matchRank(a.name, query, a.artist),
+          ),
+          artist: sortSearchHitsByMatch(r.artist ?? [], (a) => matchRank(a.name, query)),
+          song: sortSearchHitsByMatch(r.song ?? [], (s) =>
+            matchRank(s.title, query, s.artist),
+          ),
+          playlist: sortSearchHitsByMatch(playlists, (p) => matchRank(p.name, query)),
         },
         searchLoading: false,
       })
@@ -990,12 +999,24 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         const st = get()
         set({
           searchResults: {
-            song: downloadedSongs()
-              .filter((s) => matchesSpacelessTokens(s, query))
-              .slice(0, 40),
-            album: st.albums.filter((a) => matchesSpacelessTokens(a, query)).slice(0, 40),
-            artist: st.artists.filter((a) => matchesSpacelessTokens(a, query)).slice(0, 40),
-            playlist: st.playlists.filter((p) => matchesSpacelessTokens(p, query)).slice(0, 20),
+            song: sortSearchHitsByMatch(
+              downloadedSongs()
+                .filter((s) => matchesSpacelessTokens(s, query))
+                .slice(0, 40),
+              (s) => matchRank(s.title, query, s.artist),
+            ),
+            album: sortSearchHitsByMatch(
+              st.albums.filter((a) => matchesSpacelessTokens(a, query)).slice(0, 40),
+              (a) => matchRank(a.name, query, a.artist),
+            ),
+            artist: sortSearchHitsByMatch(
+              st.artists.filter((a) => matchesSpacelessTokens(a, query)).slice(0, 40),
+              (a) => matchRank(a.name, query),
+            ),
+            playlist: sortSearchHitsByMatch(
+              st.playlists.filter((p) => matchesSpacelessTokens(p, query)).slice(0, 20),
+              (p) => matchRank(p.name, query),
+            ),
           },
           searchLoading: false,
           error: null,

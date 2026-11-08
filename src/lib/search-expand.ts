@@ -107,3 +107,103 @@ export function filterSearchResults(result: SearchResult, query: string): Search
 export function searchResultEmpty(r: SearchResult): boolean {
   return !(r.song?.length || r.album?.length || r.artist?.length)
 }
+
+export type SearchSection = 'song' | 'album' | 'artist' | 'playlist'
+
+/** Default All-results order when match quality is tied. */
+export const DEFAULT_SEARCH_SECTIONS: SearchSection[] = [
+  'song',
+  'album',
+  'artist',
+  'playlist',
+]
+
+const normMatch = (s: string | null | undefined) =>
+  (s || '').toLowerCase().replace(/\s+/g, ' ').trim()
+
+/**
+ * How closely a primary name matches the query (lower = better).
+ * Optional secondary (artist) covers "meteora linkin park" / "numb linkin park".
+ * Mirrors server searchRows ranking so section order follows user intent.
+ */
+export function matchRank(
+  primary: string | null | undefined,
+  query: string,
+  secondary?: string | null,
+): number {
+  const main = normMatch(primary)
+  const q = normMatch(query)
+  if (!main || !q) return 99
+  if (main === q) return 0
+  const rest = normMatch(secondary)
+  if (rest && (`${rest} ${main}` === q || `${main} ${rest}` === q)) return 1
+  if (main.startsWith(q) || q.startsWith(main)) return 2
+  const tokens = q.split(' ').filter(Boolean)
+  if (tokens.every((t) => main.includes(t))) return 3
+  if (rest) {
+    const blob = `${main} ${rest}`
+    if (tokens.every((t) => blob.includes(t))) {
+      // Title/name carries at least one token → stronger than artist-only spill
+      return tokens.some((t) => main.includes(t)) ? 4 : 6
+    }
+  }
+  if (main.includes(q)) return 5
+  return 99
+}
+
+function bestRank<T>(items: T[] | undefined, rank: (item: T) => number): number {
+  if (!items?.length) return 99
+  let best = 99
+  for (const item of items) {
+    const r = rank(item)
+    if (r < best) best = r
+    if (best === 0) break
+  }
+  return best
+}
+
+export type SearchSectionResults = {
+  song?: { title: string; artist?: string }[]
+  album?: { name: string; artist?: string }[]
+  artist?: { name: string }[]
+  playlist?: { name: string }[]
+}
+
+/**
+ * Order result sections by how likely the query targets that type:
+ * "linkin park" → artists, "meteora" / "meteora linkin park" → albums,
+ * "numb" / "numb linkin park" → songs. Ties keep the default song→album→artist order.
+ */
+export function orderedSearchSections(
+  query: string,
+  results: SearchSectionResults,
+): SearchSection[] {
+  const present = DEFAULT_SEARCH_SECTIONS.filter((s) => (results[s]?.length ?? 0) > 0)
+  if (present.length <= 1) return present
+
+  const scores: Record<SearchSection, number> = {
+    song: bestRank(results.song, (s) => matchRank(s.title, query, s.artist)),
+    album: bestRank(results.album, (a) => matchRank(a.name, query, a.artist)),
+    artist: bestRank(results.artist, (a) => matchRank(a.name, query)),
+    playlist: bestRank(results.playlist, (p) => matchRank(p.name, query)),
+  }
+
+  return [...present].sort((a, b) => {
+    const da = scores[a]
+    const db = scores[b]
+    if (da !== db) return da - db
+    return DEFAULT_SEARCH_SECTIONS.indexOf(a) - DEFAULT_SEARCH_SECTIONS.indexOf(b)
+  })
+}
+
+/** Stable re-sort of hits so exact/prefix titles float above artist-only spill. */
+export function sortSearchHitsByMatch<T>(
+  items: T[],
+  rank: (item: T) => number,
+): T[] {
+  if (items.length <= 1) return items
+  return items
+    .map((item, i) => ({ item, r: rank(item), i }))
+    .sort((a, b) => a.r - b.r || a.i - b.i)
+    .map((x) => x.item)
+}

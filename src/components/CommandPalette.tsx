@@ -14,6 +14,11 @@ import { usePlayerStore } from '../stores/player'
 import { CoverArt } from './CoverArt'
 import { formatDuration } from '../lib/format'
 import { highlightMatch } from '../lib/highlight'
+import {
+  matchRank,
+  orderedSearchSections,
+  sortSearchHitsByMatch,
+} from '../lib/search-expand'
 import { playNext, addToQueue } from '../lib/media-actions'
 import { useSearchHistoryStore } from '../stores/searchHistory'
 import {
@@ -92,9 +97,15 @@ export function CommandPalette({
         .then((r) => {
           if (seq !== seqRef.current) return
           setResults({
-            song: (r.song ?? []).slice(0, 7),
-            album: (r.album ?? []).slice(0, 5),
-            artist: (r.artist ?? []).slice(0, 4),
+            song: sortSearchHitsByMatch(r.song ?? [], (s) =>
+              matchRank(s.title, query, s.artist),
+            ).slice(0, 7),
+            album: sortSearchHitsByMatch(r.album ?? [], (a) =>
+              matchRank(a.name, query, a.artist),
+            ).slice(0, 5),
+            artist: sortSearchHitsByMatch(r.artist ?? [], (a) =>
+              matchRank(a.name, query),
+            ).slice(0, 4),
           })
           setSearching(false)
         })
@@ -193,10 +204,14 @@ export function CommandPalette({
           ]
         : []
 
-    // Media first once the user is typing a real query
-    return query.length >= 2
-      ? [...songs, ...albums, ...artists, ...openFullSearch, ...commands]
-      : commands
+    // Media first once the user is typing a real query — section order
+    // follows intent (artist vs album vs song) from the best hit.
+    if (query.length < 2) return commands
+    const mediaBySection = { song: songs, album: albums, artist: artists } as const
+    const media = orderedSearchSections(q, results).flatMap(
+      (section) => mediaBySection[section as keyof typeof mediaBySection] ?? [],
+    )
+    return [...media, ...openFullSearch, ...commands]
   }, [q, results, server])
 
   useEffect(() => setActive(0), [q, results])
