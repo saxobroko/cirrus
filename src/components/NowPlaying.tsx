@@ -104,6 +104,7 @@ import {
   IconSpeaker,
   IconExpand,
 } from './Icons'
+import { QueueSyncToggle } from './QueueSyncToggle'
 interface NowPlayingProps {
   song: Song
   isPlaying: boolean
@@ -2422,7 +2423,10 @@ export function NowPlaying({
                     <h3>
                       <IconList size={16} /> Up next
                     </h3>
-                    <span className="muted">{upNext.length} tracks</span>
+                    <div className="np-panel-head-actions">
+                      <span className="muted">{upNext.length} tracks</span>
+                      <QueueSyncToggle />
+                    </div>
                   </div>
                   {upNext.length === 0 ? (
                     <div className="empty lyrics-empty">
@@ -3008,6 +3012,24 @@ export function NowPlaying({
           title={`Up next · ${upNext.length}`}
           expanded={sheetFull}
           onToggleExpand={() => setSheetFull((v) => !v)}
+          header={
+            <div className="bottom-sheet-head">
+              <h3 className="bottom-sheet-title">
+                Up next · {upNext.length}
+              </h3>
+              <div className="bottom-sheet-head-actions">
+                <QueueSyncToggle className="icon-btn touch-44" size={20} />
+                <button
+                  type="button"
+                  className="icon-btn touch-44"
+                  onClick={() => setMobileSheet(null)}
+                  aria-label="Close"
+                >
+                  <IconX size={20} />
+                </button>
+              </div>
+            </div>
+          }
         >
           {upNext.length === 0 ? (
             <div className="empty lyrics-empty">

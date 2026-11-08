@@ -8262,6 +8262,11 @@ html.reduce-motion .intro-splash--exit {
   align-items: center;
   gap: 0.4rem;
 }
+.np-panel-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
 .np-quality-row {
   display: flex;
   flex-wrap: wrap;
@@ -9440,6 +9445,11 @@ html.reduce-motion .intro-splash--exit {
   justify-content: space-between;
   padding: 0.15rem 0.65rem 0.45rem 1rem;
   border-bottom: 1px solid var(--border);
+}
+.bottom-sheet-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
 }
 .bottom-sheet-title {
   margin: 0;
