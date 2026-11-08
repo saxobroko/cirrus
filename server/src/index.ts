@@ -78,6 +78,12 @@ import {
   offsetStreamsAvailable,
   registerOffsetStreamRoute,
 } from './renderer-stream.js'
+import {
+  deleteUserQueue,
+  normalizeSyncedQueue,
+  putUserQueue,
+  readUserQueue,
+} from './queue-sync.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const PORT = Number(process.env.PORT || 9180)
@@ -513,6 +519,7 @@ async function main() {
     if (target.role === 'admin' && adminCount() <= 1) {
       return reply.code(400).send({ error: 'Cannot delete the last admin' })
     }
+    deleteUserQueue(id)
     deleteUser(id)
     return { ok: true }
   })
@@ -1630,6 +1637,40 @@ async function main() {
     return { preferences: user.preferences || {} }
   })
 
+  // ── Shared playback queue (durable, per account) ──
+  app.get('/api/me/queue', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    return { queue: readUserQueue(user.id) }
+  })
+
+  app.put(
+    '/api/me/queue',
+    { bodyLimit: 8 * 1024 * 1024 },
+    async (req, reply) => {
+      const user = authUser(req)
+      if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+      const normalized = normalizeSyncedQueue(req.body)
+      if (!normalized) {
+        return reply.code(400).send({ error: 'Invalid queue payload' })
+      }
+      const result = putUserQueue(user.id, normalized)
+      if (!result.accepted) {
+        return reply
+          .code(409)
+          .send({ error: 'Stale queue', queue: result.queue })
+      }
+      return { queue: result.queue }
+    },
+  )
+
+  app.delete('/api/me/queue', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    deleteUserQueue(user.id)
+    return { ok: true }
+  })
+
   /**
    * Translate lyric lines into the listener’s language for under-line display.
    * Auth required to limit abuse of the upstream free translators.
@@ -1752,6 +1793,7 @@ async function main() {
             'Cannot delete the last admin account. Promote another admin first, or wipe the server data directory.',
         })
     }
+    deleteUserQueue(user.id)
     deleteUser(user.id)
     return { ok: true }
   })

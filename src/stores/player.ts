@@ -666,6 +666,8 @@ interface SavedSession {
   queue: Song[]
   queueIndex: number
   time: number
+  /** ISO — used to decide local vs server queue on sync */
+  updatedAt?: string
 }
 
 let pendingRestore: { songId: string; time: number } | null = null
@@ -683,6 +685,18 @@ export function consumeRestoredTime(songId: string): number | null {
 /** Resume `songId` at `time` the next time PlayerBar loads it (e.g. back from a receiver). */
 export function setRestoreTime(songId: string, time: number) {
   pendingRestore = { songId, time }
+}
+
+/** Timestamp of the last local session write (for queue-sync conflict checks). */
+export function getLocalSessionUpdatedAt(): string | null {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { updatedAt?: unknown }
+    return typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null
+  } catch {
+    return null
+  }
 }
 
 function readSession(): SavedSession | null {
@@ -729,6 +743,7 @@ function writeSession() {
       JSON.stringify({
         queue: s.queue.slice(0, SESSION_MAX),
         queueIndex: Math.min(s.queueIndex, SESSION_MAX - 1),
+        updatedAt: new Date().toISOString(),
       }),
     )
   } catch {

@@ -26,7 +26,12 @@ import {
   IconList,
   IconMusic,
   IconRadio,
+  IconCloud,
+  IconCloudOff,
 } from './Icons'
+import { isDirectMode } from '../lib/connection-mode'
+import { setQueueSyncEnabled } from '../lib/queue-sync'
+import { useAuthStore } from '../stores/auth'
 
 function sourceLabel(
   source: string | null,
@@ -143,15 +148,22 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
   const moveInQueue = usePlayerStore((s) => s.moveInQueue)
   const streamQuality = usePrefsStore((s) => s.streamQuality)
   const losslessOnLan = usePrefsStore((s) => s.losslessOnLan)
+  const queueSyncEnabled = usePrefsStore((s) => s.queueSyncEnabled)
   useLanRouteStore((s) => s.host + s.musicLanUrl)
   const lanLossless = losslessOnLan && musicOnLan(useConfigStore.getState().server)
   const setStreamQuality = usePrefsStore((s) => s.setStreamQuality)
   const toast = useToastStore((s) => s.show)
   const loadPlaylist = useLibraryStore((s) => s.loadPlaylist)
   const historyEntries = useHistoryStore((s) => s.entries)
+  const signedIn = useAuthStore((s) => Boolean(s.user))
+  const showQueueSync = signedIn && !isDirectMode()
 
   const dragFrom = useRef<number | null>(null)
   const [saving, setSaving] = useState(false)
+
+  const syncPress = useLongPress<null>(() => {
+    toast('Sync queue to server', 2200)
+  })
 
   const current = queue[queueIndex] ?? null
   const upNext = useMemo(
@@ -206,6 +218,39 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
         <div className="queue-dock-head-top">
           <h3>Queue</h3>
           <div className="queue-actions">
+            {showQueueSync && (
+              <button
+                type="button"
+                className={`icon-btn ${queueSyncEnabled ? 'active' : ''}`}
+                title={
+                  queueSyncEnabled
+                    ? 'Sync queue to server'
+                    : 'Queue is local only'
+                }
+                aria-label={
+                  queueSyncEnabled
+                    ? 'Sync queue to server (on)'
+                    : 'Sync queue to server (off)'
+                }
+                aria-pressed={queueSyncEnabled}
+                {...syncPress(null)}
+                onClick={() => {
+                  const next = !queueSyncEnabled
+                  void setQueueSyncEnabled(next)
+                  toast(
+                    next
+                      ? 'Queue sync on — shared across devices'
+                      : 'Queue sync off — this device only',
+                  )
+                }}
+              >
+                {queueSyncEnabled ? (
+                  <IconCloud size={18} />
+                ) : (
+                  <IconCloudOff size={18} />
+                )}
+              </button>
+            )}
             {queue.length > 0 && (
               <>
                 <button

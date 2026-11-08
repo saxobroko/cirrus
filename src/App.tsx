@@ -42,6 +42,7 @@ import { RemoteNowPlaying } from './components/RemoteNowPlaying'
 import { NowPlayingStage } from './components/NowPlayingStage'
 import { getCurrentSong, usePlayerStore } from './stores/player'
 import { isRemotePath, startPresenceSync } from './lib/presence-sync'
+import { startQueueSync } from './lib/queue-sync'
 import { isTvShell } from './lib/tv-shell'
 import { startNowPlayingWidgetSync } from './lib/now-playing-widget'
 import { startCarPlayBridge } from './lib/carplay'
@@ -373,6 +374,12 @@ export default function App() {
     if (!user || !server || !connected || direct) return
     if (isRemotePath() && !isTvShell()) return
     void startPresenceSync()
+  }, [user, server, connected, direct])
+
+  // Share the playback queue across signed-in devices (toggleable in Queue)
+  useEffect(() => {
+    if (!user || !server || !connected || direct) return
+    void startQueueSync()
   }, [user, server, connected, direct])
 
   const tvMode = isTvShell()

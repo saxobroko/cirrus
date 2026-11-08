@@ -257,6 +257,11 @@ export interface PrefsState {
   homeSections: HomeSectionConfig[]
   /** Mobile bottom tab bar destinations (3–5 slots) */
   mobileNavSlots: MobileNavSlotId[]
+  /**
+   * Share the playback queue across devices signed into this account.
+   * Off = this device keeps a private queue (car vs home, etc.).
+   */
+  queueSyncEnabled: boolean
   /** Last successful cloud sync ISO timestamp */
   lastCloudSync: string | null
   /** Cloud sync in flight / error */
@@ -299,6 +304,7 @@ export interface PrefsState {
   resetHomeSections: () => void
   setMobileNavSlots: (slots: MobileNavSlotId[]) => void
   resetMobileNavSlots: () => void
+  setQueueSyncEnabled: (v: boolean) => void
   /** Pull prefs from Cirrus account (after login) */
   pullFromCloud: () => Promise<void>
   /** Push current prefs to Cirrus account */
@@ -372,6 +378,7 @@ const CLOUD_KEYS = [
   'listenbrainzUser',
   'homeSections',
   'mobileNavSlots',
+  'queueSyncEnabled',
 ] as const
 
 type CloudKey = (typeof CLOUD_KEYS)[number]
@@ -464,6 +471,8 @@ function applyCloudPrefs(prefs: Record<string, unknown>) {
   if (Array.isArray(prefs.mobileNavSlots)) {
     patch.mobileNavSlots = normalizeMobileNav(prefs.mobileNavSlots)
   }
+  if (typeof prefs.queueSyncEnabled === 'boolean')
+    patch.queueSyncEnabled = prefs.queueSyncEnabled
   if (typeof prefs.lastSyncedAt === 'string')
     patch.lastCloudSync = prefs.lastSyncedAt
   return patch
@@ -534,6 +543,7 @@ export const usePrefsStore = create<PrefsState>()(
       listenbrainzUser: '',
       homeSections: DEFAULT_HOME_SECTIONS.map((s) => ({ ...s })),
       mobileNavSlots: [...DEFAULT_MOBILE_NAV],
+      queueSyncEnabled: true,
       lastCloudSync: null,
       syncStatus: 'idle',
       syncError: null,
@@ -670,6 +680,10 @@ export const usePrefsStore = create<PrefsState>()(
         set({ mobileNavSlots: [...DEFAULT_MOBILE_NAV] })
         schedulePush()
       },
+      setQueueSyncEnabled: (queueSyncEnabled) => {
+        set({ queueSyncEnabled })
+        schedulePush()
+      },
 
       cloudPayload: () => {
         const s = get()
@@ -767,6 +781,7 @@ export const usePrefsStore = create<PrefsState>()(
         listenbrainzUser: s.listenbrainzUser,
         homeSections: s.homeSections,
         mobileNavSlots: s.mobileNavSlots,
+        queueSyncEnabled: s.queueSyncEnabled,
         lastCloudSync: s.lastCloudSync,
       }),
     },
