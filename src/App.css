@@ -14672,9 +14672,24 @@ html.cover-bg .output-row {
 .acq-row-side {
   flex: none;
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 0.4rem;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.acq-retry {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  color: var(--text);
+  /* Lighter frost than NP’s darkened glass */
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.acq-retry.is-busy {
+  opacity: 0.55;
+  pointer-events: none;
 }
 
 .acq-get {
