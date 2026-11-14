@@ -643,7 +643,7 @@ export function MainView() {
               className="glass-round"
               onClick={async () => {
                 const songs = await shuffleAll(server)
-                if (songs.length) playQueue(songs, 0)
+                if (songs.length) playQueue(songs, 0, { shuffle: true })
               }}
               aria-label="Shuffle all"
             >
@@ -777,7 +777,7 @@ export function MainView() {
               className="btn btn-secondary btn-sm"
               onClick={async () => {
                 const songs = await shuffleAll(server)
-                if (songs.length) playQueue(songs, 0)
+                if (songs.length) playQueue(songs, 0, { shuffle: true })
               }}
             >
               <IconShuffle size={14} /> Surprise me
@@ -954,7 +954,7 @@ export function MainView() {
                         className="home-qa"
                         onClick={async () => {
                           const songs = await shuffleAll(server)
-                          if (songs.length) playQueue(songs, 0)
+                          if (songs.length) playQueue(songs, 0, { shuffle: true })
                         }}
                       >
                         <IconShuffle size={20} />
@@ -1841,12 +1841,8 @@ export function MainView() {
                       className="btn btn-secondary detail-act--shuffle"
                       aria-label="Shuffle"
                       onClick={() => {
-                        const songs = [...(detailAlbum.song ?? [])]
-                        for (let i = songs.length - 1; i > 0; i--) {
-                          const j = Math.floor(Math.random() * (i + 1))
-                          ;[songs[i], songs[j]] = [songs[j], songs[i]]
-                        }
-                        if (songs.length) playQueue(songs, 0)
+                        const songs = detailAlbum.song ?? []
+                        if (songs.length) playQueue(songs, 0, { shuffle: true })
                       }}
                     >
                       <IconShuffle size={16} /> <span className="btn-label">Shuffle</span>
@@ -1968,11 +1964,7 @@ export function MainView() {
                             /* ignore */
                           }
                         }
-                        for (let i = songs.length - 1; i > 0; i--) {
-                          const j = Math.floor(Math.random() * (i + 1))
-                          ;[songs[i], songs[j]] = [songs[j], songs[i]]
-                        }
-                        if (songs.length) playQueue(songs, 0)
+                        if (songs.length) playQueue(songs, 0, { shuffle: true })
                         else toast('Could not load songs for shuffle')
                       }}
                     >
@@ -2064,12 +2056,10 @@ export function MainView() {
                       className="btn btn-secondary detail-act--shuffle"
                       aria-label="Shuffle"
                       onClick={() => {
-                        const songs = [...(detailPlaylist.entry ?? [])]
-                        for (let i = songs.length - 1; i > 0; i--) {
-                          const j = Math.floor(Math.random() * (i + 1))
-                          ;[songs[i], songs[j]] = [songs[j], songs[i]]
+                        const songs = detailPlaylist.entry ?? []
+                        if (songs.length) {
+                          playQueue(songs, 0, { ...playlistPlayOpts, shuffle: true })
                         }
-                        if (songs.length) playQueue(songs, 0, playlistPlayOpts)
                       }}
                     >
                       <IconShuffle size={16} /> <span className="btn-label">Shuffle</span>

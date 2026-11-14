@@ -152,7 +152,7 @@ export function CommandPalette({
         run: () => {
           if (!server) return
           void lib.shuffleAll(server).then((songs) => {
-            if (songs.length) player.playQueue(songs, 0)
+            if (songs.length) player.playQueue(songs, 0, { shuffle: true })
           })
         },
       },

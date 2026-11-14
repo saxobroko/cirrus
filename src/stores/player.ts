@@ -35,6 +35,11 @@ export interface PlayQueueOpts {
    * or bump seekToken (keeps audio playing through queue reshapes).
    */
   soft?: boolean
+  /**
+   * Force shuffle on/off for this play. When omitted, keeps the current
+   * shuffle mode (and reshuffles the new queue if shuffle is on).
+   */
+  shuffle?: boolean
 }
 
 /** How many tracks to keep ahead in autoplay / radio mode */
@@ -149,6 +154,15 @@ function shuffleArray<T>(arr: T[]): T[] {
   return a
 }
 
+/** Keep the start track first, shuffle everything after it. */
+function shuffleQueueFrom(songs: Song[], startIndex: number): Song[] {
+  if (songs.length <= 1) return [...songs]
+  const current = songs[startIndex]
+  if (!current) return shuffleArray(songs)
+  const rest = songs.filter((_, i) => i !== startIndex)
+  return [current, ...shuffleArray(rest)]
+}
+
 export const usePlayerStore = create<PlayerState>()(
   persist(
     (set, get) => ({
@@ -175,49 +189,69 @@ export const usePlayerStore = create<PlayerState>()(
 
       playSong: (song, queue, opts) => {
         const q = queue ?? [song]
-        const idx = q.findIndex((s) => s.id === song.id)
-        const { queue: curQ, queueIndex } = get()
-        const sameTrack = curQ[queueIndex]?.id === song.id && idx === queueIndex
-        set({
-          queue: q,
-          originalQueue: q,
-          queueIndex: idx >= 0 ? idx : 0,
-          isPlaying: true,
-          currentTime: 0,
-          duration: song.duration ?? 0,
-          scrobbled: false,
-          autoplay: false,
-          queueSource: opts?.source ?? 'manual',
-          queueSourceLabel: opts?.sourceLabel ?? null,
-          queueSourceId: opts?.sourceId ?? null,
-          // Force audio restart even when the same song is already loaded
-          seekToken: sameTrack ? get().seekToken + 1 : get().seekToken,
+        const found = q.findIndex((s) => s.id === song.id)
+        get().playQueue(q, found >= 0 ? found : 0, {
+          ...opts,
+          source: opts?.source ?? 'manual',
         })
-        useHistoryStore.getState().pushSong(song)
       },
 
       playQueue: (songs, startIndex = 0, opts) => {
         if (!songs.length) return
         audioEngine.unlockFromGesture()
-        const { queue: curQ, queueIndex, currentTime, duration } = get()
-        const nextSong = songs[startIndex]
+        const {
+          queue: curQ,
+          queueIndex,
+          currentTime,
+          duration,
+          shuffle: shuffleOn,
+        } = get()
+        const safeIndex = Math.max(0, Math.min(startIndex, songs.length - 1))
+        const nextSong = songs[safeIndex]
         const sameTrack =
-          curQ[queueIndex]?.id === nextSong?.id && queueIndex === startIndex
+          curQ[queueIndex]?.id === nextSong?.id && queueIndex === safeIndex
         // Soft reload: keep position when re-pointing at the same track
         // (e.g. mood controls rebuild the tail without restarting).
         const soft = Boolean(opts?.soft) && sameTrack
         const isAuto = Boolean(opts?.autoplay)
+        // Keep shuffle mode across new queues unless explicitly overridden.
+        // Autoplay always runs shuffled; soft updates keep the current flag.
+        const wantShuffle = soft
+          ? shuffleOn
+          : opts?.shuffle !== undefined
+            ? Boolean(opts.shuffle)
+            : isAuto
+              ? true
+              : shuffleOn
+        // Jumping inside the already-playing queue (Up next tap) must not
+        // reshuffle — only newly supplied lists get a shuffle pass.
+        const isCurrentQueue =
+          songs.length === curQ.length &&
+          songs.every((s, i) => s.id === curQ[i]?.id)
+        const shouldShuffle =
+          wantShuffle && !soft && songs.length > 1 && !isCurrentQueue
+        const playSongs = shouldShuffle
+          ? shuffleQueueFrom(songs, safeIndex)
+          : songs
+        const playIndex = shouldShuffle ? 0 : safeIndex
+        const playing = playSongs[playIndex] ?? nextSong
         set({
-          queue: songs,
-          originalQueue: songs,
-          queueIndex: startIndex,
+          queue: playSongs,
+          originalQueue: shouldShuffle
+            ? songs
+            : isCurrentQueue
+              ? get().originalQueue.length
+                ? get().originalQueue
+                : songs
+              : songs,
+          queueIndex: playIndex,
           isPlaying: true,
           currentTime: soft ? currentTime : 0,
           duration: soft
-            ? duration || nextSong?.duration || 0
-            : (nextSong?.duration ?? 0),
+            ? duration || playing?.duration || 0
+            : (playing?.duration ?? 0),
           scrobbled: soft ? get().scrobbled : false,
-          shuffle: isAuto ? true : soft ? get().shuffle : false,
+          shuffle: wantShuffle,
           autoplay: isAuto,
           queueSource:
             opts?.source ?? (isAuto ? 'autoplay' : 'manual'),
@@ -230,32 +264,45 @@ export const usePlayerStore = create<PlayerState>()(
               ? get().seekToken + 1
               : get().seekToken,
         })
-        if (nextSong && !soft) useHistoryStore.getState().pushSong(nextSong)
+        if (playing && !soft) useHistoryStore.getState().pushSong(playing)
       },
 
       playNext: (songs) => {
         const list = Array.isArray(songs) ? songs : [songs]
         if (!list.length) return
-        const { queue, queueIndex } = get()
+        const { queue, queueIndex, shuffle, originalQueue } = get()
         if (!queue.length || queueIndex < 0) {
           get().playQueue(list, 0)
           return
         }
+        const current = queue[queueIndex]
         const insertAt = queueIndex + 1
         const next = [
           ...queue.slice(0, insertAt),
           ...list,
           ...queue.slice(insertAt),
         ]
+        let nextOriginal = next
+        if (shuffle && originalQueue.length) {
+          const oi = current
+            ? originalQueue.findIndex((s) => s.id === current.id)
+            : -1
+          const at = oi >= 0 ? oi + 1 : originalQueue.length
+          nextOriginal = [
+            ...originalQueue.slice(0, at),
+            ...list,
+            ...originalQueue.slice(at),
+          ]
+        }
         set({
           queue: next,
-          originalQueue: next,
+          originalQueue: nextOriginal,
           isPlaying: true,
         })
       },
 
       replaceUpcoming: (songs, opts) => {
-        const { queue, queueIndex } = get()
+        const { queue, queueIndex, shuffle, originalQueue } = get()
         if (!queue.length || queueIndex < 0) {
           if (songs.length) get().playQueue(songs, 0, opts)
           return
@@ -268,9 +315,19 @@ export const usePlayerStore = create<PlayerState>()(
           return true
         })
         const next = [...queue.slice(0, queueIndex + 1), ...tail]
+        // Preserve pre-shuffle order for tracks already heard; swap the tail.
+        let nextOriginal = next
+        if (shuffle && originalQueue.length) {
+          const playedIds = new Set(
+            queue.slice(0, queueIndex + 1).map((s) => s.id),
+          )
+          const kept = originalQueue.filter((s) => playedIds.has(s.id))
+          const withoutCurrent = kept.filter((s) => s.id !== current.id)
+          nextOriginal = [...withoutCurrent, current, ...tail]
+        }
         set({
           queue: next,
-          originalQueue: next,
+          originalQueue: nextOriginal,
           autoplay: opts?.autoplay ?? get().autoplay,
           queueSource: opts?.source ?? get().queueSource,
           queueSourceLabel:
@@ -286,21 +343,22 @@ export const usePlayerStore = create<PlayerState>()(
       appendToQueue: (songs) => {
         const list = Array.isArray(songs) ? songs : [songs]
         if (!list.length) return
-        const { queue, queueIndex } = get()
+        const { queue, queueIndex, shuffle, originalQueue } = get()
         if (!queue.length || queueIndex < 0) {
           get().playQueue(list, 0)
           return
         }
         const seen = new Set(queue.map((s) => s.id))
         const fresh = list.filter((s) => !seen.has(s.id))
-        if (!fresh.length) {
-          // Still allow re-queueing if user explicitly asked
-          const next = [...queue, ...list]
-          set({ queue: next, originalQueue: next })
-          return
-        }
-        const next = [...queue, ...fresh]
-        set({ queue: next, originalQueue: next })
+        const added = fresh.length ? fresh : list
+        const next = [...queue, ...added]
+        set({
+          queue: next,
+          originalQueue:
+            shuffle && originalQueue.length
+              ? [...originalQueue, ...added]
+              : next,
+        })
       },
 
       togglePlay: () => set((s) => ({ isPlaying: !s.isPlaying })),
@@ -409,15 +467,14 @@ export const usePlayerStore = create<PlayerState>()(
         const { shuffle, queue, queueIndex, originalQueue } = get()
         const current = queue[queueIndex]
         if (!shuffle) {
-          const rest = queue.filter((_, i) => i !== queueIndex)
           const shuffled = current
-            ? [current, ...shuffleArray(rest)]
+            ? shuffleQueueFrom(queue, queueIndex)
             : shuffleArray(queue)
           set({
             shuffle: true,
             originalQueue: queue,
             queue: shuffled,
-            queueIndex: 0,
+            queueIndex: current ? 0 : queueIndex,
           })
         } else {
           const idx = current
@@ -668,6 +725,9 @@ interface SavedSession {
   time: number
   /** ISO — used to decide local vs server queue on sync */
   updatedAt?: string
+  shuffle?: boolean
+  /** Pre-shuffle order so toggle-off still works after a reload */
+  originalQueue?: Song[]
 }
 
 let pendingRestore: { songId: string; time: number } | null = null
@@ -711,10 +771,15 @@ function readSession(): SavedSession | null {
     let time = typeof parsed.time === 'number' ? parsed.time : 0
     const pos = Number(localStorage.getItem(SESSION_POS_KEY))
     if (Number.isFinite(pos) && pos > 0) time = pos
+    const originalQueue = Array.isArray(parsed.originalQueue)
+      ? parsed.originalQueue
+      : undefined
     return {
       queue: parsed.queue,
       queueIndex: parsed.queueIndex,
       time,
+      shuffle: typeof parsed.shuffle === 'boolean' ? parsed.shuffle : undefined,
+      originalQueue,
     }
   } catch {
     return null
@@ -738,14 +803,22 @@ function writeSession() {
     return
   }
   try {
-    localStorage.setItem(
-      SESSION_KEY,
-      JSON.stringify({
-        queue: s.queue.slice(0, SESSION_MAX),
-        queueIndex: Math.min(s.queueIndex, SESSION_MAX - 1),
-        updatedAt: new Date().toISOString(),
-      }),
-    )
+    const payload: SavedSession & { updatedAt: string } = {
+      queue: s.queue.slice(0, SESSION_MAX),
+      queueIndex: Math.min(s.queueIndex, SESSION_MAX - 1),
+      time: 0,
+      updatedAt: new Date().toISOString(),
+      shuffle: s.shuffle,
+    }
+    // Only persist originalQueue when it differs — saves space when shuffle is off
+    if (
+      s.shuffle &&
+      s.originalQueue.length &&
+      s.originalQueue !== s.queue
+    ) {
+      payload.originalQueue = s.originalQueue.slice(0, SESSION_MAX)
+    }
+    localStorage.setItem(SESSION_KEY, JSON.stringify(payload))
   } catch {
     /* storage full — drop silently */
   }
@@ -771,17 +844,47 @@ if (
   pendingRestore = song ? { songId: song.id, time: saved.time } : null
   usePlayerStore.setState({
     queue: saved.queue,
-    originalQueue: saved.queue,
+    originalQueue:
+      saved.originalQueue?.length && saved.shuffle
+        ? saved.originalQueue
+        : saved.queue,
     queueIndex: saved.queueIndex,
     currentTime: saved.time,
     duration: song?.duration ?? 0,
     isPlaying: false,
+    ...(typeof saved.shuffle === 'boolean' ? { shuffle: saved.shuffle } : {}),
   })
+}
+
+/** Fingerprint queue order so shuffle reshuffles are persisted (index+id alone miss that). */
+function sessionQueueSig(s: {
+  queue: Song[]
+  queueIndex: number
+  shuffle: boolean
+  originalQueue: Song[]
+}): string {
+  const q = s.queue
+  const n = q.length
+  const cur = q[s.queueIndex]?.id ?? ''
+  const head = q
+    .slice(0, 4)
+    .map((t) => t.id)
+    .join(',')
+  const mid = n > 4 ? (q[Math.floor(n / 2)]?.id ?? '') : ''
+  const tail = q
+    .slice(Math.max(0, n - 3))
+    .map((t) => t.id)
+    .join(',')
+  const origHead = s.originalQueue
+    .slice(0, 2)
+    .map((t) => t.id)
+    .join(',')
+  return `${n}:${s.queueIndex}:${cur}:${s.shuffle}:${head}:${mid}:${tail}:${origHead}`
 }
 
 let lastQueueSig = ''
 usePlayerStore.subscribe((s) => {
-  const sig = `${s.queueIndex}:${s.queue.length}:${s.queue[s.queueIndex]?.id ?? ''}`
+  const sig = sessionQueueSig(s)
   if (sig === lastQueueSig) return
   lastQueueSig = sig
   writeSession()

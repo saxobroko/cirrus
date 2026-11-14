@@ -371,15 +371,6 @@ function splitNode(node: string): [string, string?] {
   return i < 0 ? [node] : [node.slice(0, i), node.slice(i + 1)]
 }
 
-function shuffled<T>(arr: T[]): T[] {
-  const a = [...arr]
-  for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1))
-    ;[a[i], a[j]] = [a[j], a[i]]
-  }
-  return a
-}
-
 async function play(target: PlayTarget): Promise<void> {
   const cfg = await waitForServer()
   const player = usePlayerStore.getState()
@@ -408,12 +399,15 @@ async function play(target: PlayTarget): Promise<void> {
   }
   if (!list?.songs.length) throw new Error('Nothing to play.')
 
-  const songs = target.shuffle ? shuffled(list.songs) : list.songs
-  const index = target.songId ? Math.max(0, songs.findIndex((s) => s.id === target.songId)) : 0
+  const songs = list.songs
+  const index = target.songId
+    ? Math.max(0, songs.findIndex((s) => s.id === target.songId))
+    : 0
   player.playQueue(songs, index, {
     source: list.source,
     sourceLabel: list.label,
     sourceId: list.sourceId,
+    shuffle: target.shuffle ? true : undefined,
   })
 }
 

@@ -65,15 +65,6 @@ const MIX_META: Record<
   },
 }
 
-function shuffled<T>(items: T[]): T[] {
-  const out = [...items]
-  for (let i = out.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1))
-    ;[out[i], out[j]] = [out[j], out[i]]
-  }
-  return out
-}
-
 const contain = {
   onClick: (e: React.SyntheticEvent) => e.stopPropagation(),
   onTouchStart: (e: React.SyntheticEvent) => e.stopPropagation(),
@@ -355,7 +346,11 @@ export function MixRail({
                 aria-label={`Shuffle ${meta.title}`}
                 title="Shuffle"
                 onClick={() =>
-                  playQueue(shuffled(songs), 0, { source: 'manual', sourceLabel: meta.title })
+                  playQueue(songs, 0, {
+                    source: 'manual',
+                    sourceLabel: meta.title,
+                    shuffle: true,
+                  })
                 }
               >
                 <IconShuffle size={16} />
@@ -478,8 +473,14 @@ export function MixPage({ kind }: { kind: Exclude<MixKind, 'dailyMix'> }) {
     if (server) void load(server)
   }, [server, load])
 
-  const play = (list: Song[]) => {
-    if (list.length) playQueue(list, 0, { source: 'manual', sourceLabel: meta.title })
+  const play = (list: Song[], opts?: { shuffle?: boolean }) => {
+    if (list.length) {
+      playQueue(list, 0, {
+        source: 'manual',
+        sourceLabel: meta.title,
+        shuffle: opts?.shuffle,
+      })
+    }
   }
   const covers = songs.slice(0, 4)
   const wash = useCoverWash(covers[0] ? covers[0].coverArt || covers[0].albumId : null)
@@ -533,7 +534,7 @@ export function MixPage({ kind }: { kind: Exclude<MixKind, 'dailyMix'> }) {
               type="button"
               className="btn btn-secondary detail-act--shuffle"
               disabled={!songs.length}
-              onClick={() => play(shuffled(songs))}
+              onClick={() => play(songs, { shuffle: true })}
             >
               <IconShuffle size={16} /> <span className="btn-label">Shuffle</span>
             </button>
@@ -796,8 +797,14 @@ export function DailyMixPage() {
   const lead = songs[0]
   const wash = useCoverWash(lead ? lead.coverArt || lead.albumId : null)
   const totalDuration = songs.reduce((sum, s) => sum + (s.duration ?? 0), 0)
-  const play = (list: Song[]) => {
-    if (list.length) playQueue(list, 0, { source: 'manual', sourceLabel: mix.title })
+  const play = (list: Song[], opts?: { shuffle?: boolean }) => {
+    if (list.length) {
+      playQueue(list, 0, {
+        source: 'manual',
+        sourceLabel: mix.title,
+        shuffle: opts?.shuffle,
+      })
+    }
   }
 
   return (
@@ -833,7 +840,7 @@ export function DailyMixPage() {
               type="button"
               className="btn btn-secondary detail-act--shuffle"
               disabled={!songs.length}
-              onClick={() => play(shuffled(songs))}
+              onClick={() => play(songs, { shuffle: true })}
             >
               <IconShuffle size={16} /> <span className="btn-label">Shuffle</span>
             </button>

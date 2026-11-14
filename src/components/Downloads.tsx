@@ -45,15 +45,6 @@ import {
   IconX,
 } from './Icons'
 
-function shuffled<T>(list: T[]): T[] {
-  const a = [...list]
-  for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1))
-    ;[a[i], a[j]] = [a[j], a[i]]
-  }
-  return a
-}
-
 /** Download / progress / remove control for a whole album, playlist, or Liked */
 export function CollectionDownloadButton({
   kind,
@@ -397,7 +388,11 @@ export function DownloadsView() {
               type="button"
               className="btn btn-secondary btn-sm"
               onClick={() =>
-                playQueue(shuffled(songs), 0, { source: 'manual', sourceLabel: 'Downloads' })
+                playQueue(songs, 0, {
+                  source: 'manual',
+                  sourceLabel: 'Downloads',
+                  shuffle: true,
+                })
               }
             >
               <IconShuffle size={14} /> Shuffle

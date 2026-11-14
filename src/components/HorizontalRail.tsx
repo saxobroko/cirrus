@@ -33,15 +33,6 @@ import {
   IconShuffle,
 } from './Icons'
 
-function shuffled<T>(items: T[]): T[] {
-  const out = [...items]
-  for (let i = out.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1))
-    ;[out[i], out[j]] = [out[j], out[i]]
-  }
-  return out
-}
-
 /** Spotify-style horizontal scrolling rail of albums or songs */
 export function AlbumRail({
   title,
@@ -209,7 +200,11 @@ export function SongRail({
                 aria-label={`Shuffle ${title}`}
                 title="Shuffle"
                 onClick={() =>
-                  playQueue(shuffled(songs), 0, { source: 'manual', sourceLabel: title })
+                  playQueue(songs, 0, {
+                    source: 'manual',
+                    sourceLabel: title,
+                    shuffle: true,
+                  })
                 }
               >
                 <IconShuffle size={16} />
