@@ -47,6 +47,15 @@ export function OutputPicker({ onDone }: { onDone: () => void }) {
   const [castables, setCastables] = useState<PresenceDevice[]>([])
   const [others, setOthers] = useState<PresenceDevice[]>([])
 
+  const applyPresence = useCallback((list: PresenceDevice[]) => {
+    const self = getDeviceId()
+    const online = list.filter((d) => d.deviceId !== self && d.platform !== 'renderer')
+    const isAppleTv = (d: PresenceDevice) =>
+      d.platform === 'tvos' || /apple\s*tv/i.test(d.name)
+    setCastables(online.filter(isAppleTv))
+    setOthers(online.filter((d) => !isAppleTv(d) && Boolean(d.state?.song)))
+  }, [])
+
   const load = useCallback(async (refresh: boolean) => {
     if (isDirectMode()) {
       setRenderers([])
@@ -56,31 +65,33 @@ export function OutputPicker({ onDone }: { onDone: () => void }) {
     }
     setSearching(true)
     setError(null)
+    // Phones / Apple TV are a cheap presence read — never wait on DLNA for them
     void listPresenceDevices()
-      .then((list) => {
-        const self = getDeviceId()
-        const online = list.filter((d) => d.deviceId !== self && d.platform !== 'renderer')
-        const isAppleTv = (d: PresenceDevice) =>
-          d.platform === 'tvos' || /apple\s*tv/i.test(d.name)
-        setCastables(online.filter(isAppleTv))
-        setOthers(
-          online.filter((d) => !isAppleTv(d) && Boolean(d.state?.song)),
-        )
-      })
+      .then(applyPresence)
       .catch((err) => {
         setCastables([])
         setOthers([])
         setError(err instanceof Error ? err.message : 'Could not list devices')
       })
     try {
-      setRenderers(await listRenderers(refresh))
+      // Cached list is instant; only an explicit "Search again" blocks on SSDP
+      const first = await listRenderers(refresh)
+      setRenderers(first)
+      if (!refresh) {
+        // Background refresh fills in receivers found after a cold server start
+        void listRenderers(true)
+          .then((next) => setRenderers(next))
+          .catch(() => {
+            /* keep first */
+          })
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not look for receivers')
       setRenderers((cur) => cur ?? [])
     } finally {
       setSearching(false)
     }
-  }, [])
+  }, [applyPresence])
 
   useEffect(() => {
     void load(false)

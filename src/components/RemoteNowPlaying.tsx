@@ -1218,7 +1218,13 @@ export function RemoteNowPlaying({
     </div>
   )
 
-  const pending = loadingDevices || (Boolean(deviceId) && streamFor !== deviceId)
+  // Only gate on the stream when the roster already says this device has a
+  // song — otherwise we'd blank the picker for up to STREAM_READY_FALLBACK_MS
+  // after auto-selecting an idle phone/laptop.
+  const expectStream = Boolean(selected?.state?.song)
+  const pending =
+    loadingDevices ||
+    (Boolean(deviceId) && expectStream && streamFor !== deviceId)
   const pickDevice = useCallback((id: string) => {
     userPickedRef.current = true
     setDeviceId(id)

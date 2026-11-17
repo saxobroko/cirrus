@@ -200,8 +200,10 @@ export async function listRenderers(force = false): Promise<RendererInfo[]> {
     inflight ??= discover().finally(() => {
       inflight = null
     })
-    // Serve the cache while refreshing, unless we have nothing yet
-    if (force || !renderers.size) await inflight
+    // Only block the HTTP response on an explicit refresh. Cold/stale lists
+    // return whatever we have (often empty) so Play on / presence UI isn't
+    // stuck behind a 2.5s+ SSDP window every open.
+    if (force) await inflight
   }
   return [...renderers.values()].sort((a, b) => a.name.localeCompare(b.name))
 }
