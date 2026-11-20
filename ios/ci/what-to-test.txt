@@ -1,4 +1,4 @@
-Cirrus 1.1.2 (15)
+Cirrus 1.1.2 (16)
 
 What’s new since 1.1.1
 • Rate Swipe: swipe to rate while hearing a chorus-style preview
