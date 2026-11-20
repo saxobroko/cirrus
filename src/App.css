@@ -8008,21 +8008,33 @@ html.reduce-motion .intro-splash--exit {
 .search-missing-cover {
   position: relative;
   overflow: hidden;
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
 }
-.search-missing-cover img {
+.search-missing-cover-layer {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
   opacity: 0;
-  transition: opacity 0.25s ease;
+  transition: opacity 0.2s ease;
 }
-.search-missing-cover.is-loaded img {
+.search-missing-cover-layer.is-thumb {
+  /* blur tiny 40px pixel soup until the 200px layer lands */
+  filter: blur(0.4px);
+  transform: scale(1.05);
+}
+.search-missing-cover-layer.is-on {
   opacity: 1;
 }
+.search-missing-cover-layer.is-full.is-on {
+  filter: none;
+  transform: none;
+}
 .search-missing-cover--empty {
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.08);
 }
 .search-hit-title .acq-tag {
   margin-left: 0.4rem;

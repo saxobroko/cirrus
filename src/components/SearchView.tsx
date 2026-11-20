@@ -52,58 +52,188 @@ import {
 
 const MISSING_CAP = 8
 
-/** Cover Art Archive front for a MusicBrainz release-group (tiny → full fade-in). */
-function CaaReleaseGroupCover({
-  mbid,
-  className = '',
-}: {
-  mbid: string
-  className?: string
-}) {
-  const [failed, setFailed] = useState(false)
-  const [loaded, setLoaded] = useState(false)
-  // 250px is enough for 44px thumbs; CAA redirects / front-250 when present
-  const src = `https://coverartarchive.org/release-group/${mbid}/front-250`
-  if (failed) {
-    return (
-      <div
-        className={`search-hit-cover search-missing-cover search-missing-cover--empty ${className}`}
-        aria-hidden
-      />
-    )
-  }
-  return (
-    <div
-      className={`search-hit-cover search-missing-cover ${loaded ? 'is-loaded' : ''} ${className}`}
-    >
-      <img
-        src={src}
-        alt=""
-        loading="lazy"
-        decoding="async"
-        referrerPolicy="no-referrer"
-        onLoad={() => setLoaded(true)}
-        onError={() => setFailed(true)}
-      />
-    </div>
-  )
-}
+type MissingLabels = { title: string; sub: string; artist: string; album: string }
 
 /** musicdash sub: `has "Track" · Artist · Single · 2024` → song-like title/sub */
-function missingHitLabels(item: AcquireResult): { title: string; sub: string } {
+function missingHitLabels(item: AcquireResult): MissingLabels {
   const m = /^has "([^"]+)"\s*·\s*(.+)$/.exec(item.sub || '')
   if (m) {
     const track = m[1]!
     const rest = m[2]!
     const artist = rest.split(' · ')[0] || rest
-    const release = item.title
+    const album = item.title
     const sub =
-      release && release.toLowerCase() !== track.toLowerCase()
-        ? `${artist} · ${release}`
+      album && album.toLowerCase() !== track.toLowerCase()
+        ? `${artist} · ${album}`
         : rest
-    return { title: track, sub }
+    return { title: track, sub, artist, album }
   }
-  return { title: item.title, sub: item.sub || '' }
+  return {
+    title: item.title,
+    sub: item.sub || '',
+    artist: '',
+    album: item.title,
+  }
+}
+
+function itunesArtSize(url: string, px: number): string {
+  return url
+    .replace(/\/\d+x\d+bb(\.[a-z]+)$/i, `/${px}x${px}bb$1`)
+    .replace(/\d+x\d+([a-z-]*)\.(jpg|png|webp)/i, `${px}x${px}$1.$2`)
+}
+
+type MissingCoverUrls = { tiny: string; full: string }
+
+const missingCoverCache = new Map<string, MissingCoverUrls>()
+const missingCoverInflight = new Map<string, Promise<MissingCoverUrls | null>>()
+
+/** Fast Apple CDN thumbs — 40px starter (~1KB) then 200px upgrade. */
+async function resolveMissingCover(
+  key: string,
+  album: string,
+  artist: string,
+  track: string,
+): Promise<MissingCoverUrls | null> {
+  const cached = missingCoverCache.get(key)
+  if (cached) return cached
+  const pending = missingCoverInflight.get(key)
+  if (pending) return pending
+
+  const job = (async (): Promise<MissingCoverUrls | null> => {
+    const terms = [
+      [artist, album].filter(Boolean).join(' '),
+      [artist, track].filter(Boolean).join(' '),
+      album,
+      track,
+    ].filter((t) => t.trim().length > 1)
+
+    const albumL = album.toLowerCase()
+    const artistL = artist.toLowerCase()
+
+    for (const term of terms) {
+      try {
+        const res = await fetch(
+          `https://itunes.apple.com/search?${new URLSearchParams({
+            term,
+            media: 'music',
+            entity: 'album',
+            limit: '8',
+          })}`,
+        )
+        if (!res.ok) continue
+        const data = (await res.json()) as {
+          results?: {
+            collectionName?: string
+            artistName?: string
+            artworkUrl100?: string
+            artworkUrl60?: string
+          }[]
+        }
+        let bestBase = ''
+        let bestScore = -1
+        for (const r of data.results ?? []) {
+          const base = r.artworkUrl100 || r.artworkUrl60
+          if (!base) continue
+          let score = 0
+          const cn = (r.collectionName || '').toLowerCase()
+          const an = (r.artistName || '').toLowerCase()
+          if (albumL && (cn === albumL || cn.includes(albumL))) score += cn === albumL ? 4 : 2
+          if (artistL && (an === artistL || an.includes(artistL))) score += an === artistL ? 4 : 2
+          if (!albumL && !artistL) score = 1
+          if (score > bestScore) {
+            bestScore = score
+            bestBase = base
+          }
+        }
+        if (!bestBase || bestScore < 1) continue
+        const urls: MissingCoverUrls = {
+          tiny: itunesArtSize(bestBase, 40),
+          full: itunesArtSize(bestBase, 200),
+        }
+        missingCoverCache.set(key, urls)
+        return urls
+      } catch {
+        /* try next term */
+      }
+    }
+
+    // Slow fallback — still better than a blank tile
+    const caa = `https://coverartarchive.org/release-group/${key}/front-250`
+    const urls = { tiny: caa, full: caa }
+    missingCoverCache.set(key, urls)
+    return urls
+  })()
+
+  missingCoverInflight.set(key, job)
+  try {
+    return await job
+  } finally {
+    missingCoverInflight.delete(key)
+  }
+}
+
+function MissingHitCover({
+  mbid,
+  album,
+  artist,
+  track,
+  eager = false,
+}: {
+  mbid: string
+  album: string
+  artist: string
+  track: string
+  eager?: boolean
+}) {
+  const cached = missingCoverCache.get(mbid)
+  const [tiny, setTiny] = useState<string | null>(cached?.tiny ?? null)
+  const [full, setFull] = useState<string | null>(cached?.full ?? null)
+  const [tinyReady, setTinyReady] = useState(Boolean(cached?.tiny))
+  const [fullReady, setFullReady] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    void resolveMissingCover(mbid, album, artist, track).then((urls) => {
+      if (cancelled || !urls) return
+      setTiny(urls.tiny)
+      setFull(urls.full)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [mbid, album, artist, track])
+
+  return (
+    <div
+      className={`search-hit-cover search-missing-cover ${
+        tinyReady || fullReady ? 'is-loaded' : ''
+      }`}
+    >
+      {tiny && (
+        <img
+          className={`search-missing-cover-layer is-thumb ${tinyReady ? 'is-on' : ''}`}
+          src={tiny}
+          alt=""
+          loading={eager ? 'eager' : 'lazy'}
+          decoding="async"
+          {...{ fetchPriority: eager ? 'high' : 'low' }}
+          referrerPolicy="no-referrer"
+          onLoad={() => setTinyReady(true)}
+        />
+      )}
+      {full && full !== tiny && (
+        <img
+          className={`search-missing-cover-layer is-full ${fullReady ? 'is-on' : ''}`}
+          src={full}
+          alt=""
+          loading={eager ? 'eager' : 'lazy'}
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onLoad={() => setFullReady(true)}
+        />
+      )}
+    </div>
+  )
 }
 
 type FilterId = 'all' | 'songs' | 'albums' | 'artists' | 'playlists'
@@ -328,6 +458,15 @@ export function SearchView({
         setMissingLoading(false)
       })
   }, [searchLoading, q, canRequest])
+
+  // Kick off cover resolves as soon as catalogue hits arrive (don't wait for paint)
+  useEffect(() => {
+    if (!missingResults?.length) return
+    for (const item of missingResults) {
+      const labels = missingHitLabels(item)
+      void resolveMissingCover(item.id, labels.album, labels.artist, labels.title)
+    }
+  }, [missingResults])
 
   const requestMissing = async (item: AcquireResult) => {
     setMissingSent((s) => ({ ...s, [item.id]: 'sending' }))
@@ -812,7 +951,7 @@ export function SearchView({
             Albums &amp; singles that match this song.
           </p>
           <div className="search-hit-list search-missing-hits">
-            {missingResults.map((item) => {
+            {missingResults.map((item, i) => {
               const status = missingSent[item.id]
               const done = status === 'sent'
               const busy = status === 'sending'
@@ -823,7 +962,13 @@ export function SearchView({
                   className="search-hit search-hit--missing"
                 >
                   <div className="search-hit-main search-hit-main--static">
-                    <CaaReleaseGroupCover mbid={item.id} />
+                    <MissingHitCover
+                      mbid={item.id}
+                      album={labels.album}
+                      artist={labels.artist}
+                      track={labels.title}
+                      eager={i < 4}
+                    />
                     <div className="search-missing-copy">
                       <div className="search-hit-title">
                         {highlightMatch(labels.title, q)}
