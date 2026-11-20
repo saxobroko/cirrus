@@ -166,13 +166,19 @@ export function RateSwipePage() {
   const origin = useRef<{ x: number; y: number; pointerId: number } | null>(null)
   const lastBand = useRef<number | null>(null)
   const frontId = useRef<string | null>(null)
+  /** Locally rated this session — keep them out even before Discover syncs */
+  const dismissed = useRef(new Set<string>())
 
   useEffect(() => {
     if (server) void loadDiscover(server)
   }, [server, loadDiscover])
 
   useEffect(() => {
-    setDeck(discover.filter((s) => !(s.userRating && s.userRating > 0)))
+    setDeck(
+      discover.filter(
+        (s) => !dismissed.current.has(s.id) && !(s.userRating && s.userRating > 0),
+      ),
+    )
   }, [discover])
 
   // Restore main player whenever we leave the page
@@ -195,34 +201,51 @@ export function RateSwipePage() {
       void endPreviewSession()
       return
     }
-    frontId.current = front.id
-    beginPreviewSession()
-    void playPreview(front)
+    // commitRating may already have started this card's preview in the tap gesture
+    if (frontId.current !== front.id || !isPreviewActive()) {
+      frontId.current = front.id
+      beginPreviewSession()
+      void playPreview(front)
+    }
     prefetchPreview(deck[1])
     prefetchPreview(deck[2])
   }, [front?.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const commitRating = useCallback(
-    async (song: Song, stars: number) => {
+    (song: Song, stars: number) => {
       if (!server || busy) return
+      // Advance the deck immediately — don't wait on setRating (CF/Navidrome lag).
+      const next = deck.find((s) => s.id !== song.id) ?? null
+      const afterNext = deck.find((s) => s.id !== song.id && s.id !== next?.id)
       setBusy(true)
       haptic(ImpactStyle.Medium)
-      try {
-        await setRating(server, song.id, stars)
-        toast(`${stars}★ · ${song.title}`)
-        setDeck((d) => d.filter((s) => s.id !== song.id))
-      } catch {
-        toast('Could not save rating')
-      } finally {
-        setBusy(false)
-        setDx(0)
-        setDy(0)
-        setPending(null)
-        setDragging(false)
-        lastBand.current = null
+      setDx(0)
+      setDy(0)
+      setPending(null)
+      setDragging(false)
+      lastBand.current = null
+      dismissed.current.add(song.id)
+      setDeck((d) => d.filter((s) => s.id !== song.id))
+      toast(`${stars}★ · ${song.title}`)
+      // Kick next chorus in this gesture turn so iOS audio unlock stays warm
+      if (next) {
+        frontId.current = next.id
+        beginPreviewSession()
+        void playPreview(next)
+        prefetchPreview(afterNext)
       }
+      void setRating(server, song.id, stars).then(
+        () => {},
+        () => {
+          toast('Could not save rating')
+          dismissed.current.delete(song.id)
+          setDeck((d) => (d.some((s) => s.id === song.id) ? d : [song, ...d]))
+        },
+      )
+      // Short lock so a double-tap doesn't rate two cards as one gesture
+      window.setTimeout(() => setBusy(false), 180)
     },
-    [server, busy, toast],
+    [server, busy, toast, deck],
   )
 
   const onPointerDown = (e: ReactPointerEvent) => {

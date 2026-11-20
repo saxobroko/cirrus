@@ -323,7 +323,21 @@ export function prefetchPreview(song: Song | null | undefined) {
   if (!cfg || !song) return
   const quality = usePrefsStore.getState().streamQuality
   const opts = resolveStreamOpts(quality, currentStreamContext(song.id))
+  const start = chorusStartSeconds(song)
+  // Warm the same offset URL playPreview will request (not just the track start)
   prefetchStream(cfg, song.id, opts)
+  const url = streamUrl(cfg, song.id, { ...opts, timeOffset: start })
+  try {
+    void fetch(url, {
+      method: 'GET',
+      headers: { Range: 'bytes=0-1', ...streamHeaders() },
+      cache: 'no-store',
+      mode: 'cors',
+      credentials: 'omit',
+    }).catch(() => {})
+  } catch {
+    /* ignore */
+  }
 }
 
 /** Pause native briefly if needed when leaving without restore (tests). */
