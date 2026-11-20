@@ -98,6 +98,7 @@ export function SearchView({
     null,
   )
   const [missingLoading, setMissingLoading] = useState(false)
+  const [missingError, setMissingError] = useState<string | null>(null)
   const [missingSent, setMissingSent] = useState<
     Record<string, 'sending' | 'sent' | 'failed'>
   >({})
@@ -246,21 +247,26 @@ export function SearchView({
       missingGenRef.current += 1
       setMissingResults(null)
       setMissingLoading(false)
+      setMissingError(null)
       setMissingSent({})
       return
     }
     const gen = ++missingGenRef.current
     setMissingLoading(true)
     setMissingResults(null)
+    setMissingError(null)
     setMissingSent({})
     void searchAcquire('song', q.trim())
       .then((r) => {
         if (gen !== missingGenRef.current) return
         setMissingResults((r.results ?? []).slice(0, MISSING_CAP))
       })
-      .catch(() => {
+      .catch((e) => {
         if (gen !== missingGenRef.current) return
         setMissingResults([])
+        setMissingError(
+          e instanceof Error ? e.message : 'Couldn’t reach MusicBrainz',
+        )
       })
       .finally(() => {
         if (gen !== missingGenRef.current) return
@@ -798,6 +804,11 @@ export function SearchView({
                 <p className="hint search-missing-checking">
                   <span className="download-spinner" aria-hidden />
                   Checking MusicBrainz…
+                </p>
+              )}
+              {!missingLoading && missingError && canRequest && (
+                <p className="hint search-missing-checking" role="status">
+                  Catalogue search failed: {missingError}
                 </p>
               )}
             </>

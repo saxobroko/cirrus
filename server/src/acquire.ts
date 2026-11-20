@@ -121,20 +121,52 @@ export function registerAcquireRoutes(app: FastifyInstance, { authUser }: Deps) 
     if (!BASE) return reply.code(404).send({ error: 'Music requests are not configured' })
     const parsed = searchQuery.safeParse(req.query)
     if (!parsed.success) return reply.code(400).send({ error: 'Invalid search' })
-    const q = new URLSearchParams(parsed.data)
-    // Optional LAN MusicBrainz mirror (admin setting / CIRRUS_MUSICBRAINZ_URL)
-    const mb = musicbrainzBaseUrl()
-    if (mb && parsed.data.kind === 'song') q.set('mb', mb)
+    // Optional LAN MusicBrainz mirror (admin setting / CIRRUS_MUSICBRAINZ_URL).
+    // Local solr can be empty/warming after restarts — fall back to public MB.
+    const mb = parsed.data.kind === 'song' ? musicbrainzBaseUrl() : ''
+    const runSearch = (useMb: boolean) => {
+      const q = new URLSearchParams(parsed.data)
+      if (useMb && mb) q.set('mb', mb)
+      return dash<unknown[]>(`/api/search?${q}`, undefined, 45_000)
+    }
     // Album/Artist go through Lidarr's metadata lookup, which intermittently 503s
+    const tryMbFirst = Boolean(mb)
     for (let attempt = 0; ; attempt++) {
+      const useMb = tryMbFirst && attempt < 3
       try {
-        const results = await dash<unknown[]>(`/api/search?${q}`, undefined, 45_000)
-        return { results: Array.isArray(results) ? results : [] }
-      } catch (err) {
-        const upstreamBusy = err instanceof Error && /\b503\b/.test(err.message)
+        const results = await runSearch(useMb)
+        const list = Array.isArray(results) ? results : []
+        // Mirror up but index empty/stale → same query on public musicbrainz.org
+        if (useMb && list.length === 0 && mb) {
+          const publicResults = await runSearch(false)
+          return { results: Array.isArray(publicResults) ? publicResults : [] }
+        }
+        return { results: list }
+      } catch (caught) {
+        let err = caught
+        const msg = err instanceof Error ? err.message : String(err)
+        const upstreamBusy = /\b503\b/.test(msg)
+        const mirrorFailed =
+          useMb && (/\b503\b/.test(msg) || /\b502\b/.test(msg) || /unavailable/i.test(msg))
+        if (mirrorFailed) {
+          try {
+            const publicResults = await runSearch(false)
+            return { results: Array.isArray(publicResults) ? publicResults : [] }
+          } catch (pubErr) {
+            err = pubErr
+          }
+        }
         if (upstreamBusy && attempt < 2) {
           await new Promise((r) => setTimeout(r, 1500))
           continue
+        }
+        if (upstreamBusy && tryMbFirst && useMb) {
+          try {
+            const publicResults = await runSearch(false)
+            return { results: Array.isArray(publicResults) ? publicResults : [] }
+          } catch {
+            /* fall through to 503 */
+          }
         }
         if (upstreamBusy) {
           const source = parsed.data.kind === 'song' ? 'MusicBrainz' : "Lidarr's catalogue"
