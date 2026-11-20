@@ -1,10 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Album, Artist, Playlist, Song } from '../api/types'
+import {
+  requestAcquire,
+  searchAcquire,
+  type AcquireResult,
+} from '../api/acquire'
 import { useConfigStore } from '../stores/config'
 import { useLibraryStore } from '../stores/library'
 import { usePlayerStore } from '../stores/player'
 import { useSearchHistoryStore } from '../stores/searchHistory'
 import { useHistoryStore } from '../stores/history'
+import { useToastStore } from '../stores/toast'
 import { highlightMatch } from '../lib/highlight'
 import {
   orderedSearchSections,
@@ -44,6 +50,8 @@ import {
   IconX,
 } from './Icons'
 
+const MISSING_CAP = 8
+
 type FilterId = 'all' | 'songs' | 'albums' | 'artists' | 'playlists'
 
 const FILTERS: { id: FilterId; label: string; key: string }[] = [
@@ -82,11 +90,20 @@ export function SearchView({
   const historySongs = useHistoryStore((s) => s.recentSongs)
   const press = useLongPress<ActionSheetTarget>(openActionSheet)
   const canRequest = useConnectionStore((s) => s.mode !== 'direct')
+  const toast = useToastStore((s) => s.show)
 
   const [filter, setFilter] = useState<FilterId>('all')
   const [active, setActive] = useState(0)
+  const [missingResults, setMissingResults] = useState<AcquireResult[] | null>(
+    null,
+  )
+  const [missingLoading, setMissingLoading] = useState(false)
+  const [missingSent, setMissingSent] = useState<
+    Record<string, 'sending' | 'sent' | 'failed'>
+  >({})
   const listRef = useRef<HTMLDivElement>(null)
   const debounceRef = useRef(0)
+  const missingGenRef = useRef(0)
 
   // Live typeahead from header-linked query
   useEffect(() => {
@@ -222,6 +239,50 @@ export function SearchView({
       searchResults.artist.length +
       (searchResults.playlist?.length ?? 0) >
     0
+
+  // Empty library search → MusicBrainz song search (albums/singles containing the song)
+  useEffect(() => {
+    if (searchLoading || hasResults || !q.trim() || !canRequest) {
+      missingGenRef.current += 1
+      setMissingResults(null)
+      setMissingLoading(false)
+      setMissingSent({})
+      return
+    }
+    const gen = ++missingGenRef.current
+    setMissingLoading(true)
+    setMissingResults(null)
+    setMissingSent({})
+    void searchAcquire('song', q.trim())
+      .then((r) => {
+        if (gen !== missingGenRef.current) return
+        setMissingResults((r.results ?? []).slice(0, MISSING_CAP))
+      })
+      .catch(() => {
+        if (gen !== missingGenRef.current) return
+        setMissingResults([])
+      })
+      .finally(() => {
+        if (gen !== missingGenRef.current) return
+        setMissingLoading(false)
+      })
+  }, [searchLoading, hasResults, q, canRequest])
+
+  const requestMissing = async (item: AcquireResult) => {
+    setMissingSent((s) => ({ ...s, [item.id]: 'sending' }))
+    try {
+      await requestAcquire(item)
+      setMissingSent((s) => ({ ...s, [item.id]: 'sent' }))
+      toast(
+        item.kind === 'artist'
+          ? `Getting ${item.title}'s discography`
+          : `Requested ${item.title}`,
+      )
+    } catch (e) {
+      setMissingSent((s) => ({ ...s, [item.id]: 'failed' }))
+      toast(e instanceof Error ? e.message : 'Request failed')
+    }
+  }
 
   if (!q) {
     return (
@@ -643,31 +704,105 @@ export function SearchView({
       </div>
 
       {!searchLoading && !hasResults && (
-        <EmptyState
-          title="No results"
-          body={`Nothing matched “${q}”. Try a different spelling or browse the library.`}
-          icon={<IconSearch size={28} />}
-          primary={
-            canRequest ? (
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => navigate('getMusic', q)}
-              >
-                <IconDownload size={14} /> Request “{q}”
-              </button>
-            ) : undefined
-          }
-          secondary={
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => navigate('albums')}
-            >
-              Browse albums
-            </button>
-          }
-        />
+        <div className="search-empty-block">
+          {missingResults && missingResults.length > 0 ? (
+            <div className="search-missing">
+              <h3 className="subhead">Not in your library</h3>
+              <p className="hint search-missing-hint">
+                Albums &amp; singles that match this song.
+              </p>
+              <ul className="search-missing-list">
+                {missingResults.map((item) => {
+                  const status = missingSent[item.id]
+                  const done = status === 'sent'
+                  const busy = status === 'sending'
+                  return (
+                    <li
+                      key={`${item.kind}-${item.id}`}
+                      className="search-missing-row"
+                    >
+                      <div className="search-missing-text lb-row--missing">
+                        <strong>{item.title}</strong>
+                        <span>{item.sub}</span>
+                        {item.inLibrary && (
+                          <span className="acq-tag">In Lidarr</span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        className={`btn btn-sm touch-44 acq-get ${
+                          done ? 'btn-secondary' : 'btn-primary'
+                        }`}
+                        disabled={busy || done}
+                        onClick={() => void requestMissing(item)}
+                      >
+                        {busy ? (
+                          <span className="download-spinner" aria-hidden />
+                        ) : done ? (
+                          'Requested'
+                        ) : (
+                          <>
+                            <IconDownload size={14} /> Request
+                          </>
+                        )}
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+              <div className="search-missing-actions">
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => navigate('getMusic', q)}
+                >
+                  <IconDownload size={14} /> Open in Get music
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => navigate('albums')}
+                >
+                  Browse albums
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <EmptyState
+                title="No results"
+                body={`Nothing matched “${q}”. Try a different spelling or browse the library.`}
+                icon={<IconSearch size={28} />}
+                primary={
+                  canRequest && !missingLoading ? (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => navigate('getMusic', q)}
+                    >
+                      <IconDownload size={14} /> Request “{q}”
+                    </button>
+                  ) : undefined
+                }
+                secondary={
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => navigate('albums')}
+                  >
+                    Browse albums
+                  </button>
+                }
+              />
+              {missingLoading && canRequest && (
+                <p className="hint search-missing-checking">
+                  <span className="download-spinner" aria-hidden />
+                  Checking MusicBrainz…
+                </p>
+              )}
+            </>
+          )}
+        </div>
       )}
 
       {!searchLoading && hasResults && canRequest && (
