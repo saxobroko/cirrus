@@ -7979,6 +7979,11 @@ html.reduce-motion .intro-splash--exit {
   flex-direction: column;
   gap: 0.35rem;
 }
+.search-missing--below {
+  margin-top: 1.25rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+}
 .search-missing-hint {
   margin: 0 0 0.65rem;
   font-size: 0.85rem;

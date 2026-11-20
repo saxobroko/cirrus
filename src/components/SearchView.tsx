@@ -241,9 +241,10 @@ export function SearchView({
       (searchResults.playlist?.length ?? 0) >
     0
 
-  // Empty library search → MusicBrainz song search (albums/singles containing the song)
+  // After library search settles, also check MusicBrainz — even when the library
+  // has weak/same-title hits (e.g. Brantley Gilbert for "Not Like Us").
   useEffect(() => {
-    if (searchLoading || hasResults || !q.trim() || !canRequest) {
+    if (searchLoading || !q.trim() || !canRequest) {
       missingGenRef.current += 1
       setMissingResults(null)
       setMissingLoading(false)
@@ -272,7 +273,7 @@ export function SearchView({
         if (gen !== missingGenRef.current) return
         setMissingLoading(false)
       })
-  }, [searchLoading, hasResults, q, canRequest])
+  }, [searchLoading, q, canRequest])
 
   const requestMissing = async (item: AcquireResult) => {
     setMissingSent((s) => ({ ...s, [item.id]: 'sending' }))
@@ -709,114 +710,114 @@ export function SearchView({
         })}
       </div>
 
-      {!searchLoading && !hasResults && (
+      {!searchLoading && !hasResults && !(missingResults && missingResults.length > 0) && (
         <div className="search-empty-block">
-          {missingResults && missingResults.length > 0 ? (
-            <div className="search-missing">
-              <h3 className="subhead">Not in your library</h3>
-              <p className="hint search-missing-hint">
-                Albums &amp; singles that match this song.
-              </p>
-              <ul className="search-missing-list">
-                {missingResults.map((item) => {
-                  const status = missingSent[item.id]
-                  const done = status === 'sent'
-                  const busy = status === 'sending'
-                  return (
-                    <li
-                      key={`${item.kind}-${item.id}`}
-                      className="search-missing-row"
-                    >
-                      <div className="search-missing-text lb-row--missing">
-                        <strong>{item.title}</strong>
-                        <span>{item.sub}</span>
-                        {item.inLibrary && (
-                          <span className="acq-tag">In Lidarr</span>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        className={`btn btn-sm touch-44 acq-get ${
-                          done ? 'btn-secondary' : 'btn-primary'
-                        }`}
-                        disabled={busy || done}
-                        onClick={() => void requestMissing(item)}
-                      >
-                        {busy ? (
-                          <span className="download-spinner" aria-hidden />
-                        ) : done ? (
-                          'Requested'
-                        ) : (
-                          <>
-                            <IconDownload size={14} /> Request
-                          </>
-                        )}
-                      </button>
-                    </li>
-                  )
-                })}
-              </ul>
-              <div className="search-missing-actions">
+          <EmptyState
+            title="No results"
+            body={`Nothing matched “${q}”. Try a different spelling or browse the library.`}
+            icon={<IconSearch size={28} />}
+            primary={
+              canRequest && !missingLoading ? (
                 <button
                   type="button"
-                  className="btn btn-ghost btn-sm"
+                  className="btn btn-primary btn-sm"
                   onClick={() => navigate('getMusic', q)}
                 >
-                  <IconDownload size={14} /> Open in Get music
+                  <IconDownload size={14} /> Request “{q}”
                 </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => navigate('albums')}
-                >
-                  Browse albums
-                </button>
-              </div>
-            </div>
-          ) : (
-            <>
-              <EmptyState
-                title="No results"
-                body={`Nothing matched “${q}”. Try a different spelling or browse the library.`}
-                icon={<IconSearch size={28} />}
-                primary={
-                  canRequest && !missingLoading ? (
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      onClick={() => navigate('getMusic', q)}
-                    >
-                      <IconDownload size={14} /> Request “{q}”
-                    </button>
-                  ) : undefined
-                }
-                secondary={
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => navigate('albums')}
-                  >
-                    Browse albums
-                  </button>
-                }
-              />
-              {missingLoading && canRequest && (
-                <p className="hint search-missing-checking">
-                  <span className="download-spinner" aria-hidden />
-                  Checking MusicBrainz…
-                </p>
-              )}
-              {!missingLoading && missingError && canRequest && (
-                <p className="hint search-missing-checking" role="status">
-                  Catalogue search failed: {missingError}
-                </p>
-              )}
-            </>
+              ) : undefined
+            }
+            secondary={
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => navigate('albums')}
+              >
+                Browse albums
+              </button>
+            }
+          />
+          {missingLoading && canRequest && (
+            <p className="hint search-missing-checking">
+              <span className="download-spinner" aria-hidden />
+              Checking MusicBrainz…
+            </p>
+          )}
+          {!missingLoading && missingError && canRequest && (
+            <p className="hint search-missing-checking" role="status">
+              Catalogue search failed: {missingError}
+            </p>
           )}
         </div>
       )}
 
-      {!searchLoading && hasResults && canRequest && (
+      {!searchLoading && canRequest && missingResults && missingResults.length > 0 && (
+        <div className={`search-missing ${hasResults ? 'search-missing--below' : ''}`}>
+          <h3 className="subhead">Not in your library</h3>
+          <p className="hint search-missing-hint">
+            Albums &amp; singles that match this song.
+          </p>
+          <ul className="search-missing-list">
+            {missingResults.map((item) => {
+              const status = missingSent[item.id]
+              const done = status === 'sent'
+              const busy = status === 'sending'
+              return (
+                <li
+                  key={`${item.kind}-${item.id}`}
+                  className="search-missing-row"
+                >
+                  <div className="search-missing-text lb-row--missing">
+                    <strong>{item.title}</strong>
+                    <span>{item.sub}</span>
+                    {item.inLibrary && (
+                      <span className="acq-tag">In Lidarr</span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className={`btn btn-sm touch-44 acq-get ${
+                      done ? 'btn-secondary' : 'btn-primary'
+                    }`}
+                    disabled={busy || done}
+                    onClick={() => void requestMissing(item)}
+                  >
+                    {busy ? (
+                      <span className="download-spinner" aria-hidden />
+                    ) : done ? (
+                      'Requested'
+                    ) : (
+                      <>
+                        <IconDownload size={14} /> Request
+                      </>
+                    )}
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+          <div className="search-missing-actions">
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => navigate('getMusic', q)}
+            >
+              <IconDownload size={14} /> Open in Get music
+            </button>
+            {!hasResults && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => navigate('albums')}
+              >
+                Browse albums
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {!searchLoading && hasResults && canRequest && !(missingResults && missingResults.length) && (
         <button
           type="button"
           className="btn btn-ghost btn-sm search-request-more"
@@ -824,6 +825,13 @@ export function SearchView({
         >
           <IconDownload size={14} /> Not here? Request “{q}”
         </button>
+      )}
+
+      {!searchLoading && hasResults && canRequest && missingLoading && (
+        <p className="hint search-missing-checking">
+          <span className="download-spinner" aria-hidden />
+          Checking MusicBrainz…
+        </p>
       )}
 
       <p className="search-kb-hint muted">
