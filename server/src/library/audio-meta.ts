@@ -103,7 +103,7 @@ async function parseFlacResilient(abs: string): Promise<ParsedAudio | null> {
 
   const duration =
     sampleRate > 0 && totalSamples > 0 ? totalSamples / sampleRate : 0
-  const title =
+  let title =
     firstTag(tags, 'TITLE') ||
     basename(abs).replace(/\.[^.]+$/, '') ||
     'Unknown'
@@ -112,6 +112,10 @@ async function parseFlacResilient(abs: string): Promise<ParsedAudio | null> {
     firstTag(tags, 'ARTIST') ||
     guessArtistFromFilename(abs) ||
     'Unknown Artist'
+  // "Metric - Black Sheep.flac" with no TITLE → strip artist prefix
+  if (!firstTag(tags, 'TITLE') && artist && title.startsWith(`${artist} - `)) {
+    title = title.slice(artist.length + 3).trim() || title
+  }
   const album = firstTag(tags, 'ALBUM') || 'Unknown Album'
   const trackNo = parseIntTag(tags, 'TRACKNUMBER')
   const discNo = parseIntTag(tags, 'DISCNUMBER')
@@ -192,6 +196,15 @@ function parseIntTag(tags: Map<string, string[]>, key: string): number | null {
   return Number.isFinite(n) ? n : null
 }
 
+const MUSIC_ROOT_NAMES = new Set([
+  'music',
+  'Music',
+  'media',
+  'Media',
+  'audio',
+  'Audio',
+])
+
 /**
  * Filename / folder heuristics when vorbis comments are missing.
  * Prefer Artist/Album/Track.flac layout over "01 - Title.flac" prefixes.
@@ -200,18 +213,26 @@ function guessArtistFromFilename(abs: string): string | null {
   const base = basename(abs).replace(/\.[^.]+$/, '')
   const albumDir = basename(dirname(abs))
   const artistDir = basename(dirname(dirname(abs)))
-  // …/Artist/Album/track.flac
-  if (artistDir && albumDir && artistDir !== albumDir && !/^\d/.test(artistDir)) {
+  // …/Artist/Album/track.flac (artistDir is not the volume root)
+  if (
+    artistDir &&
+    albumDir &&
+    artistDir !== albumDir &&
+    !MUSIC_ROOT_NAMES.has(artistDir) &&
+    !/^\d/.test(artistDir)
+  ) {
     return artistDir
+  }
+  // …/Artist/track.flac (parent folder is the artist)
+  if (albumDir && !MUSIC_ROOT_NAMES.has(albumDir) && !/^\d/.test(albumDir)) {
+    const albumParts = albumDir.split(' - ')
+    // "Ed Sheeran - Album - 2014" → Ed Sheeran; plain "Metric" → Metric
+    if (albumParts[0]!.trim()) return albumParts[0]!.trim()
   }
   const parts = base.split(' - ')
   // Skip "02 - Title" / "0203 - Title" track-number prefixes
   if (parts.length >= 2 && parts[0]!.trim() && !/^\d+$/.test(parts[0]!.trim())) {
     return parts[0]!.trim()
-  }
-  if (albumDir && !/^\d/.test(albumDir)) {
-    const albumParts = albumDir.split(' - ')
-    if (albumParts.length >= 2 && albumParts[0]!.trim()) return albumParts[0]!.trim()
   }
   return null
 }
