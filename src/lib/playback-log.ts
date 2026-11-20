@@ -11,6 +11,8 @@ import { cirrusFetch } from './cirrus-fetch'
 import { isOffline, useNetworkStore } from './network'
 
 export type PlaybackLogEntry = {
+  /** Stable id so a retry after a silent success does not double-write on the server */
+  id: string
   at: number
   event: string
   [key: string]: unknown
@@ -25,12 +27,23 @@ const RETRY_DELAY_MS = 30_000
 let pending: PlaybackLogEntry[] = loadPending()
 let timer: ReturnType<typeof setTimeout> | null = null
 let flushing = false
+let idSeq = 0
+
+function nextEntryId(at: number): string {
+  idSeq = (idSeq + 1) % 1_000_000
+  return `${at.toString(36)}-${idSeq.toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+}
 
 function loadPending(): PlaybackLogEntry[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     const parsed = raw ? (JSON.parse(raw) as unknown) : []
-    return Array.isArray(parsed) ? (parsed as PlaybackLogEntry[]) : []
+    if (!Array.isArray(parsed)) return []
+    return (parsed as PlaybackLogEntry[]).map((e) =>
+      e && typeof e === 'object' && typeof e.id === 'string'
+        ? e
+        : { ...e, id: nextEntryId(typeof e?.at === 'number' ? e.at : Date.now()) },
+    )
   } catch {
     return []
   }
@@ -57,10 +70,12 @@ export function logPlayback(event: string, details: Record<string, unknown> = {}
   // Wall-clock `at` must win — callers often pass `at` meaning media position,
   // which used to overwrite the timestamp and bury recovers in playback-1970-*.
   const { at: mediaPos, ...rest } = details
+  const at = Date.now()
   const entry: PlaybackLogEntry = {
     ...rest,
+    id: nextEntryId(at),
     event,
-    at: Date.now(),
+    at,
     ...(mediaPos != null && rest.pos == null ? { pos: mediaPos } : {}),
     metered: useNetworkStore.getState().metered,
     hidden: typeof document !== 'undefined' && document.visibilityState === 'hidden',
@@ -89,6 +104,7 @@ async function flush() {
   }
   flushing = true
   const batch = pending.slice(0, BATCH)
+  const batchIds = new Set(batch.map((e) => e.id))
   try {
     const res = await cirrusFetch(apiUrl('/api/diagnostics/playback'), {
       method: 'POST',
@@ -101,13 +117,14 @@ async function flush() {
       mode: 'cors',
       redirect: 'manual',
     })
-    // 4xx won't get better by retrying — drop the batch rather than loop on it
+    // 4xx won't get better by retrying — drop the batch rather than loop on it.
+    // Filter by id (not slice) so events logged during the await stay queued.
     if (res.ok || (res.status >= 400 && res.status < 500)) {
-      pending = pending.slice(batch.length)
+      pending = pending.filter((e) => !batchIds.has(e.id))
       savePending()
     }
   } catch {
-    /* network — retry later */
+    /* network — retry later; server dedupes by id if the POST actually landed */
   } finally {
     flushing = false
   }

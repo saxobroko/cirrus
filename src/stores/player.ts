@@ -740,14 +740,22 @@ interface SavedSession {
 
 let pendingRestore: { songId: string; time: number } | null = null
 
-/** PlayerBar consumes this once to seek the restored track back into place. */
-export function consumeRestoredTime(songId: string): number | null {
-  if (pendingRestore && pendingRestore.songId === songId) {
-    const t = pendingRestore.time
-    pendingRestore = null
-    return t
-  }
+/** Peek session/cast resume position without clearing (StrictMode remount safe). */
+export function peekRestoredTime(songId: string): number | null {
+  if (pendingRestore && pendingRestore.songId === songId) return pendingRestore.time
   return null
+}
+
+/** Clear after a load is committed so a remount can still peek. */
+export function clearRestoredTime(songId?: string) {
+  if (!songId || pendingRestore?.songId === songId) pendingRestore = null
+}
+
+/** @deprecated Prefer peek + clearRestoredTime — consuming early lost position on remount. */
+export function consumeRestoredTime(songId: string): number | null {
+  const t = peekRestoredTime(songId)
+  if (t != null) clearRestoredTime(songId)
+  return t
 }
 
 /** Resume `songId` at `time` the next time PlayerBar loads it (e.g. back from a receiver). */

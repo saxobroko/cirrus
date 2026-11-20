@@ -694,7 +694,15 @@ async function main() {
       .object({
         platform: z.string().max(20).optional(),
         events: z
-          .array(z.object({ at: z.number(), event: z.string().min(1).max(60) }).passthrough())
+          .array(
+            z
+              .object({
+                at: z.number(),
+                event: z.string().min(1).max(60),
+                id: z.string().min(1).max(80).optional(),
+              })
+              .passthrough(),
+          )
           .max(200),
       })
       .safeParse(req.body)

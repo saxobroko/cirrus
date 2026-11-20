@@ -9,7 +9,8 @@ import {
 } from 'react'
 import { useConfigStore } from '../stores/config'
 import {
-  consumeRestoredTime,
+  clearRestoredTime,
+  peekRestoredTime,
   shouldScrobble,
   usePlayerStore,
 } from '../stores/player'
@@ -257,6 +258,17 @@ function skipUnavailableTrack(
           : "You're offline and this song isn't downloaded",
       )
   }
+}
+
+/**
+ * Survives React StrictMode remount / effect re-entry so we don't tear down a
+ * healthy native/HTML5 load and restart the same song from 0 (and double-log
+ * track-load). Cleared when we intentionally unload.
+ */
+let committedLoad: { songId: string; src: string; at: number } | null = null
+
+function clearCommittedLoad(songId?: string) {
+  if (!songId || committedLoad?.songId === songId) committedLoad = null
 }
 
 /**
@@ -1402,6 +1414,7 @@ export function PlayerBar() {
       if (!casting && loadedSongIdRef.current === songId && streamUrlRef.current) {
         return
       }
+      clearCommittedLoad(songId || undefined)
       loadedSongIdRef.current = null
       streamUrlRef.current = null
       baseOffsetRef.current = 0
@@ -1428,6 +1441,20 @@ export function PlayerBar() {
       return
     }
 
+    // StrictMode remount / effect re-entry right after a successful load:
+    // refs were reset but AVPlayer/HTML5 still own this track — adopt, don't
+    // re-log / re-fetch / restart from 0 (restore was already peeked).
+    if (
+      committedLoad &&
+      committedLoad.songId === songId &&
+      Date.now() - committedLoad.at < 8_000
+    ) {
+      loadedSongIdRef.current = songId
+      streamUrlRef.current = committedLoad.src
+      lastSeekTokenRef.current = usePlayerStore.getState().seekToken
+      return
+    }
+
     // Wait for the offline catalogue before picking stream vs download, so a
     // downloaded track never burns a cold network start on launch / resume.
     if (!downloadsReady()) {
@@ -1443,6 +1470,7 @@ export function PlayerBar() {
     const local = localTrackSrc(songId)
     // Downloaded tracks must never open a network stream.
     if (mustPlayLocal(songId) && !local) {
+      clearCommittedLoad(songId)
       loadedSongIdRef.current = null
       streamUrlRef.current = null
       heldBackRef.current = songId
@@ -1471,6 +1499,7 @@ export function PlayerBar() {
       ) {
         return
       }
+      clearCommittedLoad(songId)
       loadedSongIdRef.current = null
       streamUrlRef.current = null
       const st = usePlayerStore.getState()
@@ -1500,9 +1529,10 @@ export function PlayerBar() {
     pendingLocalSeekRef.current = null
 
     // Reload restore: put the needle back where the last session left off.
+    // Peek (don't clear yet) so StrictMode remount can still see the position.
     // Same-song remounts (offline flap, heldBackRetry, WebView recycle) used to
     // ignore prevAt when pendingRestore was empty → audible restart from 0.
-    const resumeAt = consumeRestoredTime(songId)
+    const resumeAt = peekRestoredTime(songId)
     const sameSongReload = Boolean(prevSongId && prevSongId === songId)
     const startAt =
       resumeAt && resumeAt > 3
@@ -1553,6 +1583,8 @@ export function PlayerBar() {
       sameSongReload: sameSongReload || undefined,
     })
     streamUrlRef.current = src
+    committedLoad = { songId, src, at: Date.now() }
+    clearRestoredTime(songId)
     baseOffsetRef.current = offset
     loadTokenRef.current += 1
     trackLoadedAtRef.current = Date.now()
