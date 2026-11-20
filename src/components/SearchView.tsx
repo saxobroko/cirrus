@@ -52,6 +52,60 @@ import {
 
 const MISSING_CAP = 8
 
+/** Cover Art Archive front for a MusicBrainz release-group (tiny → full fade-in). */
+function CaaReleaseGroupCover({
+  mbid,
+  className = '',
+}: {
+  mbid: string
+  className?: string
+}) {
+  const [failed, setFailed] = useState(false)
+  const [loaded, setLoaded] = useState(false)
+  // 250px is enough for 44px thumbs; CAA redirects / front-250 when present
+  const src = `https://coverartarchive.org/release-group/${mbid}/front-250`
+  if (failed) {
+    return (
+      <div
+        className={`search-hit-cover search-missing-cover search-missing-cover--empty ${className}`}
+        aria-hidden
+      />
+    )
+  }
+  return (
+    <div
+      className={`search-hit-cover search-missing-cover ${loaded ? 'is-loaded' : ''} ${className}`}
+    >
+      <img
+        src={src}
+        alt=""
+        loading="lazy"
+        decoding="async"
+        referrerPolicy="no-referrer"
+        onLoad={() => setLoaded(true)}
+        onError={() => setFailed(true)}
+      />
+    </div>
+  )
+}
+
+/** musicdash sub: `has "Track" · Artist · Single · 2024` → song-like title/sub */
+function missingHitLabels(item: AcquireResult): { title: string; sub: string } {
+  const m = /^has "([^"]+)"\s*·\s*(.+)$/.exec(item.sub || '')
+  if (m) {
+    const track = m[1]!
+    const rest = m[2]!
+    const artist = rest.split(' · ')[0] || rest
+    const release = item.title
+    const sub =
+      release && release.toLowerCase() !== track.toLowerCase()
+        ? `${artist} · ${release}`
+        : rest
+    return { title: track, sub }
+  }
+  return { title: item.title, sub: item.sub || '' }
+}
+
 type FilterId = 'all' | 'songs' | 'albums' | 'artists' | 'playlists'
 
 const FILTERS: { id: FilterId; label: string; key: string }[] = [
@@ -757,22 +811,30 @@ export function SearchView({
           <p className="hint search-missing-hint">
             Albums &amp; singles that match this song.
           </p>
-          <ul className="search-missing-list">
+          <div className="search-hit-list search-missing-hits">
             {missingResults.map((item) => {
               const status = missingSent[item.id]
               const done = status === 'sent'
               const busy = status === 'sending'
+              const labels = missingHitLabels(item)
               return (
-                <li
+                <div
                   key={`${item.kind}-${item.id}`}
-                  className="search-missing-row"
+                  className="search-hit search-hit--missing"
                 >
-                  <div className="search-missing-text lb-row--missing">
-                    <strong>{item.title}</strong>
-                    <span>{item.sub}</span>
-                    {item.inLibrary && (
-                      <span className="acq-tag">In Lidarr</span>
-                    )}
+                  <div className="search-hit-main search-hit-main--static">
+                    <CaaReleaseGroupCover mbid={item.id} />
+                    <div className="search-missing-copy">
+                      <div className="search-hit-title">
+                        {highlightMatch(labels.title, q)}
+                        {item.inLibrary && (
+                          <span className="acq-tag">In Lidarr</span>
+                        )}
+                      </div>
+                      <div className="search-hit-sub">
+                        {highlightMatch(labels.sub, q)}
+                      </div>
+                    </div>
                   </div>
                   <button
                     type="button"
@@ -792,10 +854,10 @@ export function SearchView({
                       </>
                     )}
                   </button>
-                </li>
+                </div>
               )
             })}
-          </ul>
+          </div>
           <div className="search-missing-actions">
             <button
               type="button"
