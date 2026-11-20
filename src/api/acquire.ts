@@ -10,6 +10,10 @@ export interface AcquireResult {
   title: string
   sub: string
   inLibrary?: boolean
+  /** Apple CDN ~40px starter (server-enriched) */
+  coverTiny?: string
+  /** Apple CDN ~200px upgrade (server-enriched) */
+  coverFull?: string
 }
 
 export type RequestStatus =

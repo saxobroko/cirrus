@@ -75,6 +75,137 @@ const requestBody = z.object({
   sub: z.string().trim().max(500).default(''),
 })
 
+type DashHit = {
+  kind: string
+  id: string
+  title: string
+  sub: string
+  inLibrary?: boolean
+  coverTiny?: string
+  coverFull?: string
+}
+
+function itunesArtSize(url: string, px: number): string {
+  return url
+    .replace(/\/\d+x\d+bb(\.[a-z]+)$/i, `/${px}x${px}bb$1`)
+    .replace(/\d+x\d+([a-z-]*)\.(jpg|png|webp)/i, `${px}x${px}$1.$2`)
+}
+
+function parseHitIdentity(hit: DashHit): { album: string; artist: string; track: string } {
+  const m = /^has "([^"]+)"\s*·\s*(.+)$/.exec(hit.sub || '')
+  if (m) {
+    return {
+      track: m[1]!,
+      artist: m[2]!.split(' · ')[0] || '',
+      album: hit.title,
+    }
+  }
+  return { album: hit.title, artist: '', track: hit.title }
+}
+
+type CoverPair = { tiny: string; full: string }
+const coverCache = new Map<string, CoverPair>()
+const COVER_CACHE_MAX = 400
+const ENRICH_BUDGET_MS = 700
+
+function coverCacheKey(album: string, artist: string): string {
+  return `${album.trim().toLowerCase()}|${artist.trim().toLowerCase()}`
+}
+
+function rememberCover(key: string, pair: CoverPair) {
+  if (coverCache.size >= COVER_CACHE_MAX) {
+    const first = coverCache.keys().next().value
+    if (first !== undefined) coverCache.delete(first)
+  }
+  coverCache.set(key, pair)
+}
+
+async function lookupItunesCover(
+  album: string,
+  artist: string,
+  track: string,
+): Promise<CoverPair | null> {
+  const cacheKey = coverCacheKey(album, artist || track)
+  const cached = coverCache.get(cacheKey)
+  if (cached) return cached
+
+  const terms = [
+    [artist, album].filter(Boolean).join(' '),
+    [artist, track].filter(Boolean).join(' '),
+  ].filter((t) => t.trim().length > 1)
+  const albumL = album.toLowerCase()
+  const artistL = artist.toLowerCase()
+
+  for (const term of terms) {
+    try {
+      const url =
+        `https://itunes.apple.com/search?` +
+        new URLSearchParams({
+          term,
+          media: 'music',
+          entity: 'album',
+          limit: '5',
+        })
+      const res = await fetch(url, { signal: AbortSignal.timeout(900) })
+      if (!res.ok) continue
+      const data = (await res.json()) as {
+        results?: {
+          collectionName?: string
+          artistName?: string
+          artworkUrl100?: string
+          artworkUrl60?: string
+        }[]
+      }
+      let bestBase = ''
+      let bestScore = -1
+      for (const r of data.results ?? []) {
+        const base = r.artworkUrl100 || r.artworkUrl60
+        if (!base) continue
+        let score = 0
+        const cn = (r.collectionName || '').toLowerCase()
+        const an = (r.artistName || '').toLowerCase()
+        if (albumL && (cn === albumL || cn.includes(albumL))) score += cn === albumL ? 4 : 2
+        if (artistL && (an === artistL || an.includes(artistL))) score += an === artistL ? 4 : 2
+        if (!albumL && !artistL) score = 1
+        if (score > bestScore) {
+          bestScore = score
+          bestBase = base
+        }
+      }
+      if (!bestBase || bestScore < 1) continue
+      const pair: CoverPair = {
+        tiny: itunesArtSize(bestBase, 40),
+        full: itunesArtSize(bestBase, 200),
+      }
+      rememberCover(cacheKey, pair)
+      return pair
+    } catch {
+      /* try next term / give up */
+    }
+  }
+  return null
+}
+
+/**
+ * Attach Apple CDN cover URLs in-process so the phone never does a second
+ * iTunes hop. Hard time budget keeps search snappy; cache hits are free.
+ */
+async function enrichCovers(hits: DashHit[]): Promise<DashHit[]> {
+  const slice = hits.slice(0, 8)
+  const jobs = slice.map(async (hit) => {
+    const { album, artist, track } = parseHitIdentity(hit)
+    const pair = await lookupItunesCover(album, artist, track)
+    if (!pair) return
+    hit.coverTiny = pair.tiny
+    hit.coverFull = pair.full
+  })
+  await Promise.race([
+    Promise.allSettled(jobs),
+    new Promise<void>((resolve) => setTimeout(resolve, ENRICH_BUDGET_MS)),
+  ])
+  return hits
+}
+
 export function registerAcquireRoutes(app: FastifyInstance, { authUser }: Deps) {
   const fail = (reply: { code: (n: number) => { send: (b: unknown) => unknown } }, err: unknown) => {
     const status = err instanceof DashError ? err.status : 502
@@ -135,11 +266,14 @@ export function registerAcquireRoutes(app: FastifyInstance, { authUser }: Deps) 
       const useMb = tryMbFirst && attempt < 3
       try {
         const results = await runSearch(useMb)
-        const list = Array.isArray(results) ? results : []
+        let list = (Array.isArray(results) ? results : []) as DashHit[]
         // Mirror up but index empty/stale → same query on public musicbrainz.org
         if (useMb && list.length === 0 && mb) {
           const publicResults = await runSearch(false)
-          return { results: Array.isArray(publicResults) ? publicResults : [] }
+          list = (Array.isArray(publicResults) ? publicResults : []) as DashHit[]
+        }
+        if (parsed.data.kind === 'song' && list.length) {
+          list = await enrichCovers(list)
         }
         return { results: list }
       } catch (caught) {
@@ -150,8 +284,12 @@ export function registerAcquireRoutes(app: FastifyInstance, { authUser }: Deps) 
           useMb && (/\b503\b/.test(msg) || /\b502\b/.test(msg) || /unavailable/i.test(msg))
         if (mirrorFailed) {
           try {
-            const publicResults = await runSearch(false)
-            return { results: Array.isArray(publicResults) ? publicResults : [] }
+            let publicResults = (await runSearch(false)) as DashHit[]
+            if (!Array.isArray(publicResults)) publicResults = []
+            if (parsed.data.kind === 'song' && publicResults.length) {
+              publicResults = await enrichCovers(publicResults)
+            }
+            return { results: publicResults }
           } catch (pubErr) {
             err = pubErr
           }
@@ -162,8 +300,12 @@ export function registerAcquireRoutes(app: FastifyInstance, { authUser }: Deps) 
         }
         if (upstreamBusy && tryMbFirst && useMb) {
           try {
-            const publicResults = await runSearch(false)
-            return { results: Array.isArray(publicResults) ? publicResults : [] }
+            let publicResults = (await runSearch(false)) as DashHit[]
+            if (!Array.isArray(publicResults)) publicResults = []
+            if (parsed.data.kind === 'song' && publicResults.length) {
+              publicResults = await enrichCovers(publicResults)
+            }
+            return { results: publicResults }
           } catch {
             /* fall through to 503 */
           }

@@ -177,21 +177,38 @@ function MissingHitCover({
   album,
   artist,
   track,
+  coverTiny,
+  coverFull,
   eager = false,
 }: {
   mbid: string
   album: string
   artist: string
   track: string
+  coverTiny?: string
+  coverFull?: string
   eager?: boolean
 }) {
-  const cached = missingCoverCache.get(mbid)
-  const [tiny, setTiny] = useState<string | null>(cached?.tiny ?? null)
-  const [full, setFull] = useState<string | null>(cached?.full ?? null)
-  const [tinyReady, setTinyReady] = useState(Boolean(cached?.tiny))
+  const seeded =
+    coverTiny || coverFull
+      ? { tiny: coverTiny || coverFull!, full: coverFull || coverTiny! }
+      : missingCoverCache.get(mbid)
+  const [tiny, setTiny] = useState<string | null>(seeded?.tiny ?? null)
+  const [full, setFull] = useState<string | null>(seeded?.full ?? null)
+  const [tinyReady, setTinyReady] = useState(false)
   const [fullReady, setFullReady] = useState(false)
 
   useEffect(() => {
+    if (coverTiny || coverFull) {
+      const urls = {
+        tiny: coverTiny || coverFull!,
+        full: coverFull || coverTiny!,
+      }
+      missingCoverCache.set(mbid, urls)
+      setTiny(urls.tiny)
+      setFull(urls.full)
+      return
+    }
     let cancelled = false
     void resolveMissingCover(mbid, album, artist, track).then((urls) => {
       if (cancelled || !urls) return
@@ -201,7 +218,7 @@ function MissingHitCover({
     return () => {
       cancelled = true
     }
-  }, [mbid, album, artist, track])
+  }, [mbid, album, artist, track, coverTiny, coverFull])
 
   return (
     <div
@@ -211,6 +228,9 @@ function MissingHitCover({
     >
       {tiny && (
         <img
+          ref={(el) => {
+            if (el?.complete && el.naturalWidth > 0) setTinyReady(true)
+          }}
           className={`search-missing-cover-layer is-thumb ${tinyReady ? 'is-on' : ''}`}
           src={tiny}
           alt=""
@@ -223,11 +243,15 @@ function MissingHitCover({
       )}
       {full && full !== tiny && (
         <img
+          ref={(el) => {
+            if (el?.complete && el.naturalWidth > 0) setFullReady(true)
+          }}
           className={`search-missing-cover-layer is-full ${fullReady ? 'is-on' : ''}`}
           src={full}
           alt=""
           loading={eager ? 'eager' : 'lazy'}
           decoding="async"
+          {...{ fetchPriority: eager ? 'high' : 'low' }}
           referrerPolicy="no-referrer"
           onLoad={() => setFullReady(true)}
         />
@@ -459,12 +483,25 @@ export function SearchView({
       })
   }, [searchLoading, q, canRequest])
 
-  // Kick off cover resolves as soon as catalogue hits arrive (don't wait for paint)
+  // Warm Apple CDN image cache the moment results land (URLs usually already enriched)
   useEffect(() => {
     if (!missingResults?.length) return
     for (const item of missingResults) {
-      const labels = missingHitLabels(item)
-      void resolveMissingCover(item.id, labels.album, labels.artist, labels.title)
+      const tiny = item.coverTiny || item.coverFull
+      const full = item.coverFull || item.coverTiny
+      if (tiny) {
+        missingCoverCache.set(item.id, {
+          tiny,
+          full: full || tiny,
+        })
+        const img = new Image()
+        img.decoding = 'async'
+        img.referrerPolicy = 'no-referrer'
+        img.src = tiny
+      } else {
+        const labels = missingHitLabels(item)
+        void resolveMissingCover(item.id, labels.album, labels.artist, labels.title)
+      }
     }
   }, [missingResults])
 
@@ -967,6 +1004,8 @@ export function SearchView({
                       album={labels.album}
                       artist={labels.artist}
                       track={labels.title}
+                      coverTiny={item.coverTiny}
+                      coverFull={item.coverFull}
                       eager={i < 4}
                     />
                     <div className="search-missing-copy">
