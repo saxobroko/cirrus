@@ -9,13 +9,13 @@
 
 ## Submission status (2026-10-22)
 
-**1.1.1** is **READY_FOR_SALE**. Shipping **1.1.2 build 14** as the next App Store version.
+**1.1.1** is **READY_FOR_SALE**. **1.1.2 build 14** submitted — **WAITING_FOR_REVIEW** (submission `d134445c-ec47-441a-a827-24f267abd924`).
 
 | # | Item | Status / action |
 |---|------|-----------------|
 | 1 | **GM Xcode / CI** | **Done** — `ios-testflight.yml` on macos-15 with Xcode 26.3 / iOS 26.2 SDK (run `39820617843`). |
 | 2 | **Distribution signing** | Handled by CI automatic signing + ASC API key. |
-| 3 | **App Store Connect app record** | **Cirrus Music** (`6818104137`) — version 1.1.1 **Waiting for Review**. |
+| 3 | **App Store Connect app record** | **Cirrus Music** (`6818104137`) — version 1.1.2 **Waiting for Review** (1.1.1 live). |
 | 4 | **Account deletion (Guideline 5.1.1)** | **Done** — You → Delete account → `DELETE /api/me` (in build 12). |
 | 5 | **Privacy policy URL** | **Done** — `https://cirrus-review.saxobroko.com/privacy`. |
 | 6 | **Pricing + availability** | **Done** — Free (USA base) + available in all territories. |
