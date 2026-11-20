@@ -3,7 +3,11 @@
  */
 import { existsSync, promises as fs } from 'node:fs'
 import { dirname, extname, join, resolve, sep } from 'node:path'
-import { parseFile } from 'music-metadata'
+import {
+  FOLDER_COVER_NAMES,
+  parseAudioFile,
+  tryEmbeddedCover,
+} from './audio-meta.js'
 import {
   COVERS_DIR,
   getLibraryDb,
@@ -245,10 +249,11 @@ async function indexFile(
   songId: string,
 ) {
   const ext = extname(abs).toLowerCase()
-  const meta = await parseFile(abs, {
-    duration: true,
-    skipCovers: false,
-  })
+  // skipCovers + FLAC block-walk fallback — see audio-meta.ts
+  const meta = await parseAudioFile(abs)
+  if (meta.recovered) {
+    console.warn('[cirrus-library] recovered', abs)
+  }
   const common = meta.common
   const format = meta.format
 
@@ -277,34 +282,31 @@ async function indexFile(
   const albumId = idFrom('album', artistName.toLowerCase(), albumName.toLowerCase())
 
   let coverArtId: string | null = null
-  const pic = common.picture?.[0]
-  if (pic?.data) {
-    coverArtId = idFrom('cover', songId)
-    await fs.writeFile(join(COVERS_DIR, `${coverArtId}.bin`), pic.data)
-    await fs.writeFile(
-      join(COVERS_DIR, `${coverArtId}.mime`),
-      pic.format || 'image/jpeg',
-    )
-  } else {
-    const folder = dirname(abs)
-    for (const name of [
-      'cover.jpg',
-      'cover.png',
-      'folder.jpg',
-      'Folder.jpg',
-      'front.jpg',
-    ]) {
-      const p = join(folder, name)
-      if (existsSync(p)) {
-        coverArtId = idFrom('cover-file', p)
-        const data = await fs.readFile(p)
-        await fs.writeFile(join(COVERS_DIR, `${coverArtId}.bin`), data)
-        await fs.writeFile(
-          join(COVERS_DIR, `${coverArtId}.mime`),
-          name.endsWith('.png') ? 'image/png' : 'image/jpeg',
-        )
-        break
-      }
+  // Folder art first (cheap); embedded cover in a separate try so a bad
+  // PICTURE description never drops the whole track from the library.
+  const folder = dirname(abs)
+  for (const name of FOLDER_COVER_NAMES) {
+    const p = join(folder, name)
+    if (existsSync(p)) {
+      coverArtId = idFrom('cover-file', p)
+      const data = await fs.readFile(p)
+      await fs.writeFile(join(COVERS_DIR, `${coverArtId}.bin`), data)
+      await fs.writeFile(
+        join(COVERS_DIR, `${coverArtId}.mime`),
+        name.endsWith('.png') ? 'image/png' : 'image/jpeg',
+      )
+      break
+    }
+  }
+  if (!coverArtId) {
+    const pic = await tryEmbeddedCover(abs)
+    if (pic?.data) {
+      coverArtId = idFrom('cover', songId)
+      await fs.writeFile(join(COVERS_DIR, `${coverArtId}.bin`), pic.data)
+      await fs.writeFile(
+        join(COVERS_DIR, `${coverArtId}.mime`),
+        pic.format || 'image/jpeg',
+      )
     }
   }
 

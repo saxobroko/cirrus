@@ -324,6 +324,9 @@ export async function fetchLrclibLyrics(
   return null
 }
 
+/** Keep Subsonic getLyrics* under the client's overall lyrics budget (~10–15s). */
+const LRCLIB_FETCH_MS = 3_500
+
 async function fetchLrclibFromBase(
   base: string,
   title: string,
@@ -343,6 +346,7 @@ async function fetchLrclibFromBase(
     try {
       const res = await fetch(`${root}/api/get?${params}`, {
         headers: { 'Lrclib-Client': LRCLIB_CLIENT },
+        signal: AbortSignal.timeout(LRCLIB_FETCH_MS),
       })
       if (res.status === 404 || !res.ok) return null
       return (await res.json()) as LrcLibHit
@@ -364,6 +368,7 @@ async function fetchLrclibFromBase(
     try {
       const res = await fetch(`${root}/api/search?${params}`, {
         headers: { 'Lrclib-Client': LRCLIB_CLIENT },
+        signal: AbortSignal.timeout(LRCLIB_FETCH_MS),
       })
       if (!res.ok) return null
       const hits = (await res.json()) as LrcLibHit[]

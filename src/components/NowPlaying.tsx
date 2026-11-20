@@ -1500,7 +1500,7 @@ export function NowPlaying({
         fetchExternal: enrichmentEnabled
           ? (sg, sources) => ensureLyrics(sg, sources)
           : undefined,
-        timeoutMs: 10_000,
+        timeoutMs: 15_000,
         signal: ac.signal,
       }).then((result) => {
         apply(result)

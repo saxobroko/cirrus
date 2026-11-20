@@ -11,9 +11,11 @@
  * With lyricsPreferSynced, the first synced result wins and plain results are
  * held as fallback; otherwise the first provider with any lyrics wins.
  * Bounded by maxAttempts (default: one per enabled provider) and overall
- * timeout (~10s). Empty server stubs (e.g. Cirrus local library) still count
- * as attempts. Confirmed misses are cached so we don't thrash the network on
- * every open; a provider that errored or timed out is retried on the next look.
+ * timeout (~15s). Each provider also has a per-step cap so a hung "server"
+ * call cannot burn the whole budget — we move on to LRCLIB / plain. Empty
+ * server stubs (e.g. Cirrus local library) still count as attempts. Confirmed
+ * misses are cached so we don't thrash the network on every open; a provider
+ * that errored or timed out is retried on the next look.
  */
 
 import type { Song, ServerConfig } from '../api/types'
@@ -219,7 +221,9 @@ function mapStructuredLines(entry: StructuredEntry): LyricLine[] {
 export const LYRICS_UNAVAILABLE_MSG =
   'Unable to find lyrics for this track.'
 
-const DEFAULT_TIMEOUT_MS = 10_000
+const DEFAULT_TIMEOUT_MS = 15_000
+/** Cap any single provider so a slow server still leaves time for LRCLIB. */
+const PER_PROVIDER_TIMEOUT_MS = 5_000
 
 /** In-flight lookups so concurrent callers share one promise */
 const inflight = new Map<string, Promise<LyricsResult>>()
@@ -541,26 +545,34 @@ export async function fetchLyricsBackground(
     /** Providers that errored rather than answering — don't settle on the fallback */
     const failed: string[] = []
 
+    let anyTimedOut = false
+
     for (const step of steps) {
       if (aborted()) return bestUnsynced ?? emptyResult(true)
       if (attempts >= maxAttempts) break
-      if (remaining() <= 0) return bestUnsynced ?? emptyResult(true, true)
+      if (remaining() <= 0) {
+        anyTimedOut = true
+        break
+      }
 
       attempts += 1
       await yieldToMain()
       if (aborted()) return bestUnsynced ?? emptyResult(true)
 
+      const stepMs = Math.min(remaining(), PER_PROVIDER_TIMEOUT_MS)
       const result = await withTimeout(
         step.run().catch((err: unknown) => {
           const why = err instanceof Error ? err.message : String(err)
           failed.push(`${step.id}: ${why.slice(0, 120)}`)
           return 'failed' as const
         }),
-        remaining(),
+        stepMs,
       )
       if (result === 'timeout') {
-        logLyricsOutcome(song, bestUnsynced, 'timeout', [...failed, `${step.id}: timed out`])
-        return bestUnsynced ? { ...bestUnsynced, timedOut: true } : emptyResult(true, true)
+        // Don't abort the whole chain — try the next provider with leftover time.
+        anyTimedOut = true
+        failed.push(`${step.id}: timed out`)
+        continue
       }
       if (result === 'failed') continue
       if (result && result.lines.length) {
@@ -572,13 +584,29 @@ export async function fetchLyricsBackground(
       }
     }
 
-    if (failed.length) {
-      logLyricsOutcome(song, bestUnsynced, 'provider-failed', failed)
-      return bestUnsynced ? { ...bestUnsynced, timedOut: true } : emptyResult(true, true)
+    if (bestUnsynced) {
+      logLyricsOutcome(
+        song,
+        bestUnsynced,
+        anyTimedOut && failed.length ? 'timeout' : 'found',
+        failed.length ? failed : undefined,
+      )
+      return remember(
+        anyTimedOut ? { ...bestUnsynced, timedOut: true } : bestUnsynced,
+      )
     }
-    logLyricsOutcome(song, bestUnsynced, 'no-synced')
+    if (failed.length) {
+      logLyricsOutcome(
+        song,
+        null,
+        anyTimedOut ? 'timeout' : 'provider-failed',
+        failed,
+      )
+      return emptyResult(true, true)
+    }
+    logLyricsOutcome(song, null, 'no-synced')
     if (generation === cacheGeneration) requestGeneration(song)
-    return remember(bestUnsynced ?? emptyResult(true))
+    return remember(emptyResult(true))
   })()
 
   inflight.set(song.id, work)
