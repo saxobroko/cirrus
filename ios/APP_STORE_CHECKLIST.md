@@ -9,7 +9,7 @@
 
 ## Submission status (2026-10-22)
 
-**1.1.1** is **READY_FOR_SALE**. **1.1.2 build 15** submitted — **WAITING_FOR_REVIEW** (submission `d134445c-ec47-441a-a827-24f267abd924`).
+**1.1.1** is **READY_FOR_SALE**. **1.1.2 build 15** submitted — **WAITING_FOR_REVIEW** (submission `95f6bb32-6928-40bf-b7f6-21d4cff208cf`).
 
 | # | Item | Status / action |
 |---|------|-----------------|
