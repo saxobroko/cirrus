@@ -1,20 +1,16 @@
-Cirrus 1.1.2 (13)
+Cirrus 1.1.2 (14)
 
-What changed
-
-Native AVPlayer owns all iOS shell audio (speaker, BT, CarPlay) — no more WebKit on the car route.
-
-No autoplay on launch: session restore preloads paused until you tap play.
-No surprise start when CarPlay connects (only transfers if already playing; ignores the system play pulse).
-Connecting CarPlay stops bedroom AVR / DLNA cast so it doesn’t keep blasting at home.
-Scrubber/progress stays on the live car position when you open the phone; disconnect keeps the right spot.
-
-Also: Capacitor local-file URLs work with AVPlayer; phone↔car handoff no longer double-starts or jumps to 0:00.
+What’s new since 1.1.1
+• MusicBrainz + Cover Art Archive fill search when your library has no/weak hits; covers enrich via Apple CDN thumbs that upgrade in place
+• Per-user queue sync across devices (toggle on Now Playing → Up next)
+• Shuffle actually randomizes and survives reloads; playlist Shuffle fixed
+• FLAC indexing/recovery when tags are odd or files sit under /music/Artist/
+• Cast/device picking no longer blocked by DLNA discovery; CarPlay still owns native AVPlayer audio
+• Search quality: real name/title matches, short-query prefix preference, All-tab preview limits
 
 Things to poke
-• Force-quit, relaunch — should stay paused with the last track ready
-• Play on phone, connect CarPlay — should continue in the car
-• Paused on phone, connect CarPlay — should stay silent until you play from CarPlay or the phone
-• Cast to bedroom AVR, then get in the car / connect CarPlay — AVR should stop
-• Open the phone while CarPlay is playing — progress shouldn’t jump to 0:00; disconnect should resume phone at the same spot
-• Play a downloaded track on CarPlay
+• Empty-library or weak search → MusicBrainz rows + covers
+• Enable queue sync on two devices; change Up next on one
+• Shuffle playlist / toggle shuffle across relaunch
+• Play FLAC; cast then connect CarPlay (AVR should stop)
+• Force-quit relaunch — last track ready, paused

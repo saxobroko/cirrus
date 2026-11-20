@@ -101,6 +101,7 @@ import {
   shouldUseNativeAudioEngine,
   watchNativePlayer,
 } from '../lib/native-stream-player'
+import { isPreviewActive } from '../lib/preview-player'
 import { nativeMediaHeaders } from '../api/subsonic'
 import { getToken } from '../api/account'
 import { getHostAccessHeaders } from '../lib/api-base'
@@ -2048,6 +2049,9 @@ export function PlayerBar() {
     })
 
     const unwatchNative = watchNativePlayer((e) => {
+      // Rate Swipe owns AVPlayer during chorus preview — ignore ticks / ended
+      // so we never advance the queue or flip isPlaying from preview audio.
+      if (isPreviewActive()) return
       const queueSongId =
         usePlayerStore.getState().queue[usePlayerStore.getState().queueIndex]?.id
       const onOurSong = Boolean(e.songId) && e.songId === queueSongId
@@ -2129,6 +2133,7 @@ export function PlayerBar() {
   // Keep native player on the current track — never restart a track native
   // already owns (phone open over a live car stream used to hitch / seek 0).
   useEffect(() => {
+    if (isPreviewActive()) return
     if (!isNativeShell() || !nativeAudioRef.current || casting || !songId) return
     if (!streamUrlRef.current) return
     const cfg = useConfigStore.getState().server
