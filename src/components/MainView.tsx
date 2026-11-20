@@ -11,6 +11,7 @@ import { AlbumGrid } from './AlbumGrid'
 import { AlbumRail, SongRail } from './HorizontalRail'
 import { ForYouPage, ForYouRail } from './ForYouRail'
 import { DailyMixPage, DailyMixesRail, MixPage, MixRail } from './MixRail'
+import { RateSwipePage } from './RateSwipe'
 import { MoreByArtistRow } from './MoreByArtistRow'
 import { SongTable } from './SongTable'
 import { CoverArt } from './CoverArt'
@@ -340,6 +341,7 @@ export function MainView() {
     view === 'genre' ||
     view === 'forYou' ||
     view === 'discover' ||
+    view === 'rateSwipe' ||
     view === 'rediscoverSongs' ||
     view === 'dailyMix' ||
     view === 'libraryTools'
@@ -567,6 +569,10 @@ export function MainView() {
       navigate('genres')
       return
     }
+    if (view === 'rateSwipe') {
+      navigate('discover')
+      return
+    }
     navigate(
       view === 'album'
         ? 'albums'
@@ -610,6 +616,7 @@ export function MainView() {
           view === 'genre' ||
           view === 'forYou' ||
           view === 'discover' ||
+          view === 'rateSwipe' ||
           view === 'rediscoverSongs' ||
           view === 'dailyMix' ||
           view === 'libraryTools') && (
@@ -1581,6 +1588,7 @@ export function MainView() {
 
       {view === 'forYou' && <ForYouPage />}
       {view === 'discover' && <MixPage kind="discover" />}
+      {view === 'rateSwipe' && <RateSwipePage />}
       {view === 'rediscoverSongs' && <MixPage kind="rediscoverSongs" />}
       {view === 'dailyMix' && <DailyMixPage />}
 

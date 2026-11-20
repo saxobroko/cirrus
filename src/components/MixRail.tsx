@@ -329,11 +329,22 @@ export function MixRail({
           <p className="rail-reason">{meta.railReason}</p>
         </div>
         <div className="section-title-actions">
+          {kind === 'discover' && status === 'ok' && shown.length > 0 && (
+            <button
+              type="button"
+              className="glass-round glass-round--accent"
+              aria-label="Swipe rate Discover"
+              title="Swipe rate"
+              onClick={() => navigate('rateSwipe')}
+            >
+              <IconStar size={16} />
+            </button>
+          )}
           {shown.length > 0 && (
             <>
               <button
                 type="button"
-                className="glass-round glass-round--accent"
+                className={`glass-round ${kind === 'discover' ? '' : 'glass-round--accent'}`}
                 aria-label={`Play ${meta.title}`}
                 title="Play all"
                 onClick={() => playQueue(songs, 0, { source: 'manual', sourceLabel: meta.title })}
@@ -466,6 +477,7 @@ export function MixPage({ kind }: { kind: Exclude<MixKind, 'dailyMix'> }) {
   const analysis = useLibraryStore((s) => s.forYouAnalysis)
   const playQueue = usePlayerStore((s) => s.playQueue)
   const appendToQueue = usePlayerStore((s) => s.appendToQueue)
+  const navigate = useLibraryStore((s) => s.navigate)
   const toast = useToastStore((s) => s.show)
   const { openId, toggle, rate } = useQuickRate(meta.title)
 
@@ -521,9 +533,19 @@ export function MixPage({ kind }: { kind: Exclude<MixKind, 'dailyMix'> }) {
               </p>
             )}
           <div className="detail-actions">
+            {kind === 'discover' && (
+              <button
+                type="button"
+                className="btn btn-primary detail-act--play rate-swipe-cta"
+                disabled={status === 'unavailable' || status === 'needsRatings'}
+                onClick={() => navigate('rateSwipe')}
+              >
+                <IconStar size={16} /> <span className="btn-label">Swipe rate</span>
+              </button>
+            )}
             <button
               type="button"
-              className="btn btn-primary detail-act--play"
+              className={`btn ${kind === 'discover' ? 'btn-secondary' : 'btn-primary'} detail-act--play`}
               aria-label="Play"
               disabled={!songs.length}
               onClick={() => play(songs)}

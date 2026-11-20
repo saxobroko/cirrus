@@ -3,13 +3,13 @@
 **Bundle ID:** `io.github.saxonbrooker.cirrus`  
 **Widget:** `io.github.saxonbrooker.cirrus.CirrusWidget`  
 **Team:** `F2AHYWP9BX` (Saxon Brooker — Individual)  
-**Version (repo):** marketing `1.1.2` · build `14` (iPhone only)
+**Version (repo):** marketing `1.1.2` · build `15` (iPhone only)
 
 ---
 
 ## Submission status (2026-10-22)
 
-**1.1.1** is **READY_FOR_SALE**. **1.1.2 build 14** submitted — **WAITING_FOR_REVIEW** (submission `d134445c-ec47-441a-a827-24f267abd924`).
+**1.1.1** is **READY_FOR_SALE**. **1.1.2 build 15** submitted — **WAITING_FOR_REVIEW** (submission `d134445c-ec47-441a-a827-24f267abd924`).
 
 | # | Item | Status / action |
 |---|------|-----------------|

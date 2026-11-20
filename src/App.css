@@ -15120,3 +15120,292 @@ html[data-platform='tvos'] .login-card button {
     min-height: 0;
   }
 }
+
+/* ── Rate Swipe (Tinder-style Discover rating) ── */
+.rate-swipe-page {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-height: calc(100dvh - var(--chrome-bottom, 8rem) - 3rem);
+  padding-bottom: 0.5rem;
+}
+
+.rate-swipe-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.35rem;
+  padding: 0.25rem 0.15rem 0;
+}
+
+.rate-swipe-heading {
+  flex: 1;
+  min-width: 0;
+}
+
+.rate-swipe-heading h1 {
+  margin: 0;
+  font-size: 1.35rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.rate-swipe-heading p {
+  margin: 0.15rem 0 0;
+  font-size: 0.78rem;
+  color: var(--muted, rgba(255, 255, 255, 0.55));
+  line-height: 1.35;
+}
+
+.rate-swipe-stage {
+  position: relative;
+  flex: 1;
+  min-height: 420px;
+  max-height: min(68vh, 640px);
+  touch-action: none;
+  user-select: none;
+  margin: 0.25rem 0;
+}
+
+.rate-swipe-card {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: 20px;
+  overflow: hidden;
+  /* Opaque — translucent --surface-1 lets the next card’s text bleed through */
+  background: #121216;
+  border: 1px solid var(--hairline, rgba(255, 255, 255, 0.08));
+  will-change: transform;
+  isolation: isolate;
+}
+
+.rate-swipe-card.is-back {
+  pointer-events: none;
+  opacity: 0.9;
+  z-index: 1;
+}
+
+.rate-swipe-card.is-back .rate-swipe-art {
+  flex: 1 1 auto;
+  height: 100%;
+  max-height: none;
+}
+
+.rate-swipe-card.is-front {
+  z-index: 2;
+  cursor: grab;
+}
+
+.rate-swipe-card.is-dragging {
+  cursor: grabbing;
+}
+
+.rate-swipe-card.is-reject {
+  box-shadow: inset 0 0 0 2px rgba(110, 160, 220, 0.45);
+}
+
+.rate-swipe-card.is-keep {
+  box-shadow: inset 0 0 0 2px rgba(230, 170, 80, 0.5);
+}
+
+.rate-swipe-art {
+  position: relative;
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  aspect-ratio: 1;
+  max-height: 72%;
+  background: #0e0e10;
+}
+
+.rate-swipe-art img,
+.rate-swipe-art .cover-art,
+.rate-swipe-art > * {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.rate-swipe-meta {
+  flex-shrink: 0;
+  padding: 0.9rem 1rem 1.05rem;
+  background: #121216;
+}
+
+.rate-swipe-title {
+  margin: 0;
+  font-size: 1.2rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rate-swipe-artist,
+.rate-swipe-album {
+  margin: 0.2rem 0 0;
+  font-size: 0.92rem;
+  color: var(--muted, rgba(255, 255, 255, 0.65));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rate-swipe-album {
+  font-size: 0.82rem;
+  opacity: 0.85;
+}
+
+.rate-swipe-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem 0.65rem;
+  margin-top: 0.55rem;
+  font-size: 0.78rem;
+  color: var(--muted, rgba(255, 255, 255, 0.55));
+}
+
+.rate-swipe-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.15rem 0.45rem;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--hairline, rgba(255, 255, 255, 0.1));
+  font-variant-numeric: tabular-nums;
+}
+
+.rate-swipe-tc {
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  opacity: 0.75;
+}
+
+.rate-swipe-overlay {
+  position: absolute;
+  top: 1rem;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.55rem 0.9rem;
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.62);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.rate-swipe-overlay.is-reject {
+  color: #9ec4ef;
+}
+
+.rate-swipe-overlay.is-keep {
+  color: #f0c27a;
+}
+
+.rate-swipe-stars {
+  display: inline-flex;
+  gap: 0.12rem;
+  opacity: 0.45;
+}
+
+.rate-swipe-stars.is-lit {
+  opacity: 1;
+}
+
+.rate-swipe-overlay-label {
+  font-size: 0.85rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.rate-swipe-fallback {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.35rem;
+  padding: 0.15rem 0.1rem 0.35rem;
+}
+
+.rate-swipe-fallback-btn {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.1rem;
+  min-height: 44px;
+  border: 1px solid var(--hairline, rgba(255, 255, 255, 0.1));
+  border-radius: 12px;
+  background: var(--surface-1, rgba(255, 255, 255, 0.04));
+  color: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.rate-swipe-fallback-btn.is-cool {
+  color: #9ec4ef;
+}
+
+.rate-swipe-fallback-btn.is-warm {
+  color: #f0c27a;
+}
+
+.rate-swipe-fallback-btn:disabled {
+  opacity: 0.45;
+}
+
+.rate-swipe-cta {
+  margin-left: 0.35rem;
+}
+
+@media (max-width: 720px) {
+  .rate-swipe-page {
+    min-height: calc(100dvh - var(--chrome-bottom, 7.5rem) - var(--safe-top, 0px) - 2.5rem);
+  }
+
+  .rate-swipe-stage {
+    min-height: 380px;
+    max-height: min(62vh, 560px);
+  }
+
+  .rate-swipe-art {
+    /* Explicit square — WKWebView collapses aspect-ratio + absolute children */
+    width: 100%;
+    height: min(100vw - 2rem, 48vh);
+    max-height: 420px;
+    aspect-ratio: auto;
+    flex: 0 0 auto;
+  }
+
+  .rate-swipe-art .cover-art {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+}
+
+@media (max-height: 740px) {
+  .rate-swipe-heading p {
+    display: none;
+  }
+
+  .rate-swipe-stage {
+    min-height: 320px;
+    max-height: 54vh;
+  }
+
+  .rate-swipe-album {
+    display: none;
+  }
+}

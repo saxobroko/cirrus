@@ -1,6 +1,7 @@
-Cirrus 1.1.2 (14)
+Cirrus 1.1.2 (15)
 
 What’s new since 1.1.1
+• Rate Swipe: swipe to rate while hearing a chorus-style preview
 • MusicBrainz + Cover Art Archive fill search when your library has no/weak hits; covers enrich via Apple CDN thumbs that upgrade in place
 • Per-user queue sync across devices (toggle on Now Playing → Up next)
 • Shuffle actually randomizes and survives reloads; playlist Shuffle fixed

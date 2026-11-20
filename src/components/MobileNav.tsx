@@ -86,6 +86,7 @@ function isSlotActive(
       view === 'home' ||
       view === 'forYou' ||
       view === 'discover' ||
+      view === 'rateSwipe' ||
       view === 'rediscoverSongs' ||
       view === 'dailyMix'
     )

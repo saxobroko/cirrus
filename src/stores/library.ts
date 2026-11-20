@@ -73,6 +73,7 @@ export type ViewId =
   | 'libraryTools'
   | 'forYou'
   | 'discover'
+  | 'rateSwipe'
   | 'rediscoverSongs'
   | 'dailyMix'
   | 'getMusic'

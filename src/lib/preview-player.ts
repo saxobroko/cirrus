@@ -323,11 +323,7 @@ export function prefetchPreview(song: Song | null | undefined) {
   if (!cfg || !song) return
   const quality = usePrefsStore.getState().streamQuality
   const opts = resolveStreamOpts(quality, currentStreamContext(song.id))
-  const start = chorusStartSeconds(song)
   prefetchStream(cfg, song.id, opts)
-  // Warm offset stream connection too (no-store prefetch)
-  prefetchStream(cfg, song.id, { ...opts })
-  void start
 }
 
 /** Pause native briefly if needed when leaving without restore (tests). */
