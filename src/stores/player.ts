@@ -225,11 +225,19 @@ export const usePlayerStore = create<PlayerState>()(
               : shuffleOn
         // Jumping inside the already-playing queue (Up next tap) must not
         // reshuffle — only newly supplied lists get a shuffle pass.
+        // Explicit shuffle:true (playlist/album Shuffle button) must always
+        // reshuffle even when the ordered list already matches the queue —
+        // otherwise Play then Shuffle leaves the queue sequential with only
+        // the shuffle flag flipped.
         const isCurrentQueue =
           songs.length === curQ.length &&
           songs.every((s, i) => s.id === curQ[i]?.id)
+        const explicitShuffle = opts?.shuffle === true
         const shouldShuffle =
-          wantShuffle && !soft && songs.length > 1 && !isCurrentQueue
+          wantShuffle &&
+          !soft &&
+          songs.length > 1 &&
+          (explicitShuffle || !isCurrentQueue)
         const playSongs = shouldShuffle
           ? shuffleQueueFrom(songs, safeIndex)
           : songs

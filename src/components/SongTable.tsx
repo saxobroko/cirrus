@@ -111,8 +111,14 @@ export function SongTable({
       let valB: string | number = 0
 
       if (sortCol === 'num') {
-        valA = a.track ?? 0
-        valB = b.track ?? 0
+        // Playlists use position in the list; albums keep disc track #.
+        if (numberByPosition) {
+          valA = filteredSongs.indexOf(a)
+          valB = filteredSongs.indexOf(b)
+        } else {
+          valA = a.track ?? 0
+          valB = b.track ?? 0
+        }
       } else if (sortCol === 'title') {
         valA = (a.title || '').toLowerCase()
         valB = (b.title || '').toLowerCase()
@@ -128,7 +134,7 @@ export function SongTable({
       if (valA > valB) return sortAsc ? 1 : -1
       return 0
     })
-  }, [filteredSongs, sortCol, sortAsc])
+  }, [filteredSongs, sortCol, sortAsc, numberByPosition])
 
   // Progressive mount: keep play-queue indices against the full list, but only
   // hydrate rows near the viewport. Opening "4 Star - Least Played" (~1800
@@ -227,7 +233,9 @@ export function SongTable({
           <span
             className={`col-num sortable ${sortCol === 'num' ? 'active' : ''}`}
             onClick={() => handleHeaderClick('num')}
-            title="Sort by track number"
+            title={
+              numberByPosition ? 'Sort by list position' : 'Sort by track number'
+            }
           >
             # {sortCol === 'num' ? (sortAsc ? '▲' : '▼') : ''}
           </span>

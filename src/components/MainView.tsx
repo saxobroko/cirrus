@@ -1842,7 +1842,9 @@ export function MainView() {
                       aria-label="Shuffle"
                       onClick={() => {
                         const songs = detailAlbum.song ?? []
-                        if (songs.length) playQueue(songs, 0, { shuffle: true })
+                        if (!songs.length) return
+                        const start = Math.floor(Math.random() * songs.length)
+                        playQueue(songs, start, { shuffle: true })
                       }}
                     >
                       <IconShuffle size={16} /> <span className="btn-label">Shuffle</span>
@@ -1964,8 +1966,10 @@ export function MainView() {
                             /* ignore */
                           }
                         }
-                        if (songs.length) playQueue(songs, 0, { shuffle: true })
-                        else toast('Could not load songs for shuffle')
+                        if (songs.length) {
+                          const start = Math.floor(Math.random() * songs.length)
+                          playQueue(songs, start, { shuffle: true })
+                        } else toast('Could not load songs for shuffle')
                       }}
                     >
                       <IconShuffle size={16} /> <span className="btn-label">Shuffle</span>
@@ -2058,7 +2062,12 @@ export function MainView() {
                       onClick={() => {
                         const songs = detailPlaylist.entry ?? []
                         if (songs.length) {
-                          playQueue(songs, 0, { ...playlistPlayOpts, shuffle: true })
+                          // Random start so Shuffle doesn't always open on #1
+                          const start = Math.floor(Math.random() * songs.length)
+                          playQueue(songs, start, {
+                            ...playlistPlayOpts,
+                            shuffle: true,
+                          })
                         }
                       }}
                     >
@@ -2134,7 +2143,11 @@ export function MainView() {
                   )}
                 </div>
               )}
-              <SongTable songs={detailPlaylist.entry ?? []} playOpts={playlistPlayOpts} />
+              <SongTable
+                songs={detailPlaylist.entry ?? []}
+                playOpts={playlistPlayOpts}
+                numberByPosition
+              />
             </>
           )}
         </section>
