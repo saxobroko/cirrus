@@ -79,6 +79,44 @@ export function goToArtist(server: ServerConfig | null, artistId?: string) {
   void useLibraryStore.getState().loadArtist(server, artistId)
 }
 
+/**
+ * Resolve an artist id from a song when Subsonic/queue payloads omit artistId
+ * (common on some album tracks). Falls back to album.artistId, then name search.
+ */
+export async function resolveArtistId(
+  server: ServerConfig,
+  song: Pick<Song, 'artistId' | 'artist' | 'albumId'>,
+  albumArtistId?: string | null,
+): Promise<string | null> {
+  if (song.artistId) return song.artistId
+  if (albumArtistId) return albumArtistId
+  if (song.albumId) {
+    const album = await getAlbum(server, song.albumId).catch(() => null)
+    if (album?.artistId) return album.artistId
+  }
+  const name = song.artist?.trim()
+  if (!name) return null
+  const { matchArtist } = await import('./listenbrainz-match')
+  const hit = await matchArtist(server, name).catch(() => null)
+  return hit?.id ?? null
+}
+
+/** Navigate to an artist page, resolving id when the song lacks artistId. */
+export async function openArtistPage(
+  server: ServerConfig | null,
+  song: Pick<Song, 'artistId' | 'artist' | 'albumId'>,
+  albumArtistId?: string | null,
+): Promise<boolean> {
+  if (!server) return false
+  const id = await resolveArtistId(server, song, albumArtistId)
+  if (!id) {
+    toast('Artist not found in library')
+    return false
+  }
+  goToArtist(server, id)
+  return true
+}
+
 export function goToPlaylist(server: ServerConfig | null, playlistId?: string) {
   if (!server || !playlistId) return
   void useLibraryStore.getState().loadPlaylist(server, playlistId)

@@ -61,7 +61,7 @@ import {
   addToQueue,
   toggleLike,
   goToAlbum,
-  goToArtist,
+  openArtistPage,
   startRadio,
 } from '../lib/media-actions'
 import { CoverArt } from './CoverArt'
@@ -1415,9 +1415,13 @@ export function NowPlaying({
     if (next) void runTranslate({ force: true })
   }, [lyricsShowTranslation, setLyricsShowTranslation, runTranslate])
 
-  // Load album for Album tab
+  // Prefetch album for Album tab + artistId fallback (many songs omit artistId)
   useEffect(() => {
-    if (tab !== 'album' || !server || !song.albumId) return
+    if (!server || !song.albumId) {
+      setAlbumDetail(null)
+      setAlbumLoading(false)
+      return
+    }
     let cancelled = false
     setAlbumLoading(true)
     void getAlbum(server, song.albumId)
@@ -1433,7 +1437,7 @@ export function NowPlaying({
     return () => {
       cancelled = true
     }
-  }, [tab, server, song.albumId])
+  }, [server, song.albumId])
 
   const songRef = useRef(song)
   songRef.current = song
@@ -1553,6 +1557,18 @@ export function NowPlaying({
   const displayTitle = identity.title || song.title
   const displayArtist = identity.artist || song.artist || 'Unknown artist'
   const coverSource = cached?.cover?.source
+  const canOpenArtist = Boolean(
+    song.artistId ||
+      albumDetail?.artistId ||
+      song.albumId ||
+      (song.artist || identity.artist)?.trim(),
+  )
+
+  const openArtist = useCallback(() => {
+    void openArtistPage(server, song, albumDetail?.artistId).then((ok) => {
+      if (ok) handleClose()
+    })
+  }, [server, song, albumDetail?.artistId, handleClose])
 
   const copyLine = (line: LyricLine) => {
     const stamp =
@@ -2148,9 +2164,34 @@ export function NowPlaying({
                         {explicit && <ExplicitBadge className="explicit-badge--sm" />}
                         <span>{displayTitle}</span>
                       </h2>
-                      <p className="np-meta-artist">{displayArtist}</p>
+                      {canOpenArtist ? (
+                        <button
+                          type="button"
+                          className="np-meta-artist np-meta-link"
+                          onClick={openArtist}
+                          aria-label={`View artist ${displayArtist}`}
+                        >
+                          {displayArtist}
+                        </button>
+                      ) : (
+                        <p className="np-meta-artist">{displayArtist}</p>
+                      )}
                       {albumLine ? (
-                        <p className="np-meta-album">{albumLine}</p>
+                        song.albumId ? (
+                          <button
+                            type="button"
+                            className="np-meta-album np-meta-link"
+                            onClick={() => {
+                              goToAlbum(server, song.albumId)
+                              handleClose()
+                            }}
+                            aria-label={`View album ${albumLine}`}
+                          >
+                            {albumLine}
+                          </button>
+                        ) : (
+                          <p className="np-meta-album">{albumLine}</p>
+                        )
                       ) : null}
                     </div>
                     <div className="np-meta-actions">
@@ -2605,15 +2646,12 @@ export function NowPlaying({
                           </li>
                         ))}
                       </ul>
-                      {song.artistId && (
+                      {canOpenArtist && (
                         <div className="np-artist-trail">
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm"
-                            onClick={() => {
-                              goToArtist(server, song.artistId)
-                              handleClose()
-                            }}
+                            onClick={openArtist}
                           >
                             <IconUsers size={14} /> More from {displayArtist}
                           </button>
@@ -2683,14 +2721,11 @@ export function NowPlaying({
                           <IconDisc size={16} /> Go to album
                         </button>
                       )}
-                      {song.artistId && (
+                      {canOpenArtist && (
                         <button
                           type="button"
                           className="np-action"
-                          onClick={() => {
-                            goToArtist(server, song.artistId)
-                            handleClose()
-                          }}
+                          onClick={openArtist}
                         >
                           <IconUsers size={16} /> Go to artist
                         </button>
@@ -3191,14 +3226,11 @@ export function NowPlaying({
                             <IconDisc size={16} /> Album
                           </button>
                         )}
-                        {song.artistId && (
+                        {canOpenArtist && (
                           <button
                             type="button"
                             className="np-action touch-44"
-                            onClick={() => {
-                              goToArtist(server, song.artistId)
-                              handleClose()
-                            }}
+                            onClick={openArtist}
                           >
                             <IconUsers size={16} /> Artist
                           </button>

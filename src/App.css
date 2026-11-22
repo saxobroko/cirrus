@@ -6400,6 +6400,30 @@ html.reduce-motion .intro-splash--exit {
   color: rgba(255, 255, 255, 0.42);
 }
 
+/* Tappable artist / album under the title — expand hit area without blowing layout */
+button.np-meta-link {
+  display: block;
+  max-width: 100%;
+  padding: 0.35rem 0;
+  margin: -0.17rem 0 -0.17rem;
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-size: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button.np-meta-artist.np-meta-link {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+button.np-meta-link:active {
+  color: rgba(255, 255, 255, 0.95);
+}
+
 .np-meta-actions {
   display: flex;
   gap: 0.45rem;

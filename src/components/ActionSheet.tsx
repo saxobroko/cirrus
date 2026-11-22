@@ -32,6 +32,7 @@ import {
   addToQueue,
   goToAlbum,
   goToArtist,
+  openArtistPage,
   playNext,
   startRadio,
   toggleLike,
@@ -389,13 +390,13 @@ function SongBody({
             })}
           />
         )}
-        {song.artistId && (
+        {(song.artistId || song.albumId || song.artist) && (
           <Item
             icon={<IconUsers size={18} />}
             label="View artist"
             onClick={run(() => {
               leaveNowPlaying()
-              goToArtist(server, song.artistId)
+              void openArtistPage(server, song)
             })}
           />
         )}
