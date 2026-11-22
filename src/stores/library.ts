@@ -25,6 +25,10 @@ import {
   search3,
 } from '../api/subsonic'
 import {
+  getArtistPopularTracks,
+  type PopularTrack,
+} from '../api/artist-popular'
+import {
   getDailyMixes,
   getRecommendations,
   noteRating,
@@ -175,7 +179,10 @@ interface LibraryState {
   rediscoverReason: string | null
   detailAlbum: Album | null
   detailArtist: (Artist & { album?: Album[] }) | null
+  /** Owned popular tracks (for radio seed / play-all) */
   artistTopSongs: Song[]
+  /** Deezer (or local fallback) top tracks including missing */
+  artistPopularTracks: PopularTrack[]
   detailPlaylist: Playlist | null
   detailLoading: boolean
   error: string | null
@@ -550,6 +557,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   detailAlbum: null,
   detailArtist: null,
   artistTopSongs: [],
+  artistPopularTracks: [],
   detailPlaylist: null,
   detailLoading: false,
   error: null,
@@ -846,24 +854,76 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       detailLoading: !current,
       detailArtist: current,
       artistTopSongs: current ? get().artistTopSongs : [],
+      artistPopularTracks: current ? get().artistPopularTracks : [],
       error: null,
       view: 'artist',
       viewParam: id,
     })
     const stillHere = () => get().view === 'artist' && get().viewParam === id
+    const applyPopular = (tracks: PopularTrack[]) => {
+      const owned = tracks.map((t) => t.song).filter((s): s is Song => Boolean(s?.id))
+      set({ artistPopularTracks: tracks, artistTopSongs: owned })
+    }
     const loadTopSongs = (name: string) => {
-      void getTopSongs(config, name, 15)
-        .then((songs) => {
-          if (stillHere()) set({ artistTopSongs: songs })
+      void getArtistPopularTracks(name, 10)
+        .then((res) => {
+          if (!stillHere()) return
+          if (res.tracks.length) {
+            applyPopular(res.tracks)
+            return
+          }
+          // Empty Deezer + empty local — try Subsonic getTopSongs (Navidrome Last.fm etc.)
+          return getTopSongs(config, name, 10).then((songs) => {
+            if (!stillHere()) return
+            set({
+              artistTopSongs: songs,
+              artistPopularTracks: songs.map((song, i) => ({
+                rank: i + 1,
+                title: song.title,
+                album: song.album,
+                artist: song.artist || name,
+                duration: song.duration,
+                song,
+              })),
+            })
+          })
         })
-        .catch(() => {})
+        .catch(() => {
+          void getTopSongs(config, name, 10)
+            .then((songs) => {
+              if (!stillHere()) return
+              set({
+                artistTopSongs: songs,
+                artistPopularTracks: songs.map((song, i) => ({
+                  rank: i + 1,
+                  title: song.title,
+                  album: song.album,
+                  artist: song.artist || name,
+                  duration: song.duration,
+                  song,
+                })),
+              })
+            })
+            .catch(() => {})
+        })
     }
     let shown = Boolean(current)
+    let popularRequested = false
+    const ensurePopular = (name?: string | null) => {
+      if (!name || popularRequested || isOffline()) return
+      if (get().artistPopularTracks.length > 0 && get().detailArtist?.id === id) {
+        popularRequested = true
+        return
+      }
+      popularRequested = true
+      loadTopSongs(name)
+    }
+    if (shown) ensurePopular(current?.name)
     if (!shown) {
       const hit = await peekArtist(config, id)
       if (hit && stillHere()) {
         set({ detailArtist: hit.value, detailLoading: false })
-        if (hit.value.name) loadTopSongs(hit.value.name)
+        ensurePopular(hit.value.name)
         shown = true
       }
     }
@@ -873,7 +933,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       markFetched(`artist:${id}`)
       if (!stillHere()) return
       set({ detailArtist: artist ?? null, detailLoading: false })
-      if (artist?.name && !shown) loadTopSongs(artist.name)
+      ensurePopular(artist?.name)
     } catch (e) {
       if (!stillHere()) return
       set({ detailLoading: false, error: shown ? null : loadError(e) })

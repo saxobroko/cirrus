@@ -15409,3 +15409,107 @@ html[data-platform='tvos'] .login-card button {
     display: none;
   }
 }
+
+/* Artist popular tracks — Deezer hits missing from library */
+.popular-tracks-missing-row {
+  opacity: 0.92;
+  cursor: default;
+}
+
+.popular-tracks-missing-label {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.popular-tracks-ext-cover {
+  width: 40px;
+  height: 40px;
+  border-radius: 6px;
+  object-fit: cover;
+  display: block;
+  background: var(--surface-2, rgba(255, 255, 255, 0.06));
+}
+
+.popular-tracks-ext-cover--empty {
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+}
+
+.popular-tracks-get-wrap.song-row-actions,
+.popular-tracks-missing .song-row-actions {
+  position: static;
+  opacity: 1;
+  background: none;
+  padding-left: 0;
+  justify-content: flex-end;
+}
+
+.popular-tracks-get {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 0.65rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent-strong, var(--accent));
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.popular-tracks-get:disabled {
+  opacity: 0.7;
+}
+
+.popular-tracks-get.is-sent {
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  color: var(--muted);
+}
+
+.popular-tracks-get.is-failed {
+  background: color-mix(in srgb, #ff5c7a 16%, transparent);
+  color: #ff5c7a;
+}
+
+.popular-tracks-get-label {
+  line-height: 1;
+}
+
+.popular-tracks-get-spin {
+  width: 14px;
+  height: 14px;
+  border: 2px solid color-mix(in srgb, currentColor 35%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: popular-tracks-spin 0.7s linear infinite;
+}
+
+@keyframes popular-tracks-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 720px) {
+  /* Keep Get visible — default song-table hides .col-actions on phones */
+  .popular-tracks .popular-tracks-missing-row.with-actions {
+    grid-template-columns: 36px 40px 1fr auto;
+  }
+
+  .popular-tracks .popular-tracks-missing-row .col-actions {
+    display: flex;
+    align-items: center;
+  }
+
+  .popular-tracks .popular-tracks-missing-row .col-album,
+  .popular-tracks .popular-tracks-missing-row .col-dur {
+    display: none;
+  }
+
+  .popular-tracks-get-label {
+    display: none;
+  }
+}

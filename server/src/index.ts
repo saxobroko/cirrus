@@ -32,6 +32,7 @@ import {
 import { registerBeetsRoutes } from './library/beets.js'
 import { getLibraryDb, libraryEnabled, libraryStats } from './library/db.js'
 import { importFromNavidrome } from './library/import-navidrome.js'
+import { getArtistPopularTracks } from './library/popular-tracks.js'
 import { getScanProgress, startLibraryScan } from './library/scanner.js'
 import { registerSubsonicRoutes } from './library/subsonic.js'
 import { translateLyricLines } from './library/translate.js'
@@ -355,6 +356,22 @@ async function main() {
       scan,
       // only admins see full path details
       musicPaths: user && isAdmin(user) ? lib.musicPaths : lib.musicPaths.map(() => '•'),
+    }
+  })
+
+  /** Deezer top tracks for an artist, matched into the local library when possible */
+  app.get('/api/library/artist-popular', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    const q = req.query as { artist?: string; count?: string }
+    const artist = (q.artist || '').trim()
+    if (!artist) return reply.code(400).send({ error: 'artist required' })
+    const count = Math.min(Math.max(Number(q.count) || 10, 1), 25)
+    try {
+      return await getArtistPopularTracks(artist, count)
+    } catch (err) {
+      req.log.warn({ err, artist }, 'artist-popular failed')
+      return reply.code(502).send({ error: 'Could not load popular tracks' })
     }
   })
 

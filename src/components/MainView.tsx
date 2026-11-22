@@ -14,6 +14,7 @@ import { DailyMixPage, DailyMixesRail, MixPage, MixRail } from './MixRail'
 import { RateSwipePage } from './RateSwipe'
 import { MoreByArtistRow } from './MoreByArtistRow'
 import { SongTable } from './SongTable'
+import { PopularTracksList } from './PopularTracksList'
 import { CoverArt } from './CoverArt'
 import { ExplicitBadge } from './ExplicitBadge'
 import { isExplicit } from '../lib/explicit'
@@ -183,6 +184,7 @@ export function MainView() {
     detailAlbum,
     detailArtist,
     artistTopSongs,
+    artistPopularTracks,
     detailPlaylist,
     detailLoading,
     libraryStats,
@@ -2002,10 +2004,10 @@ export function MainView() {
                   </div>
                 </div>
               </div>
-              {artistTopSongs.length > 0 && (
+              {artistPopularTracks.length > 0 && (
                 <>
                   <h3 className="subhead">Popular tracks</h3>
-                  <SongTable songs={artistTopSongs} showCover showAlbum />
+                  <PopularTracksList tracks={artistPopularTracks} />
                 </>
               )}
               <AlbumGrid albums={detailArtist.album ?? []} title="Albums" />
