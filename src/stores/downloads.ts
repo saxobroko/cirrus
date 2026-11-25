@@ -237,6 +237,31 @@ export function localTrackSrc(id: string | null | undefined): string | null {
   return offlineFileSrc(dirs.tracksDir, track.file)
 }
 
+/**
+ * Ensure a track is on disk via the playback-cache downloader (CapacitorHttp,
+ * so CF Access headers work). AVPlayer cannot reliably send those headers on
+ * a live HTTPS stream — that surfaces as "Operation Stopped" with no audio.
+ */
+export async function ensurePlaybackFile(
+  config: ServerConfig,
+  song: Song,
+  timeoutMs = 15_000,
+): Promise<string | null> {
+  const existing = localTrackSrc(song.id)
+  if (existing) return existing
+  if (!offlineSupported()) return null
+  await useDownloadsStore.getState().syncPlaybackCache(config, [song])
+  const start = Date.now()
+  while (Date.now() - start < timeoutMs) {
+    const src = localTrackSrc(song.id)
+    if (src) return src
+    const job = useDownloadsStore.getState().jobs[song.id]
+    if (job?.status === 'failed') return null
+    await new Promise((r) => setTimeout(r, 200))
+  }
+  return localTrackSrc(song.id)
+}
+
 export function isDownloaded(id: string | null | undefined): boolean {
   return Boolean(id && useDownloadsStore.getState().tracks[id])
 }

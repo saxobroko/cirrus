@@ -31,6 +31,7 @@ import { cachedCoverSrc, ensureCoverCached } from '../lib/cover-cache'
 import { isOffline, useNetworkStore } from '../lib/network'
 import {
   downloadsReady,
+  ensurePlaybackFile,
   isDownloaded,
   localTrackSrc,
   markLocalTrackBroken,
@@ -55,7 +56,8 @@ import {
   fetchCoverBlob,
 } from '../lib/cover-theme'
 import { pushWidgetArtwork } from '../lib/now-playing-widget'
-import { isNativeShell } from '../lib/api-base'
+import { getHostAccessHeaders, isNativeShell } from '../lib/api-base'
+import { activeHostLanBase } from '../lib/lan-route'
 import { isTvShell } from '../lib/tv-shell'
 import { EqualizerModal } from './EqualizerModal'
 import {
@@ -104,7 +106,6 @@ import {
 import { isPreviewActive } from '../lib/preview-player'
 import { nativeMediaHeaders } from '../api/subsonic'
 import { getToken } from '../api/account'
-import { getHostAccessHeaders } from '../lib/api-base'
 import {
   IconPlay,
   IconPause,
@@ -1610,17 +1611,57 @@ export function PlayerBar() {
       const resumePos = offset || startAt || 0
       const wantPlay = usePlayerStore.getState().isPlaying
       const loadGen = loadTokenRef.current
-      void nativeStatus().then((st) => {
-        // Stale async after a newer track-load — do not tear down the winner.
+      const needsCfHeaders = Object.keys(getHostAccessHeaders()).length > 0
+      const onLan = Boolean(activeHostLanBase())
+      // AVPlayer drops CF-Access-* headers on HTTPS streams → Operation Stopped
+      // / silence. CapacitorHttp (playback-cache) sends them correctly.
+      const preferCache = !local && needsCfHeaders && !onLan
+      void (async () => {
+        let playSrc = src
+        if (preferCache && songRef.current) {
+          logPlayback('track-cache-wait', {
+            songId,
+            title: songRef.current.title,
+          })
+          const cached = await ensurePlaybackFile(cfg, songRef.current, 15_000)
+          if (loadTokenRef.current !== loadGen || loadedSongIdRef.current !== songId) {
+            return
+          }
+          if (cached) {
+            playSrc = cached
+            streamUrlRef.current = cached
+            committedLoad = { songId, src: cached, at: Date.now() }
+            setHeardPlayback({
+              songId,
+              kind: 'local',
+              localQuality: useDownloadsStore.getState().tracks[songId]?.quality,
+              opts: { maxBitRate: 320, format: 'mp3' },
+            })
+            logPlayback('track-cache-hit', {
+              songId,
+              title: songRef.current?.title,
+              ms: Date.now() - trackLoadedAtRef.current,
+            })
+          } else {
+            logPlayback('track-cache-miss', {
+              songId,
+              title: songRef.current?.title,
+              ms: Date.now() - trackLoadedAtRef.current,
+            })
+          }
+        }
+        const st = await nativeStatus()
         if (loadTokenRef.current !== loadGen || loadedSongIdRef.current !== songId) {
           return
         }
         // Remount while AVPlayer already owns this track — adopt, don't restart.
-        // Only mirror playing→store when native is actually playing (never
-        // force-start from a paused restore).
         if (st.songId === songId && (st.playing || st.position > 1)) {
           nativeHydratedRef.current = true
-          if (st.playing) usePlayerStore.getState().setPlaying(true)
+          if (st.playing || wantPlay) {
+            userPausedNativeRef.current = false
+            if (st.playing) usePlayerStore.getState().setPlaying(true)
+            else if (wantPlay) void nativeResume()
+          }
           const pos = st.position > 0 ? st.position : resumePos
           const dur = st.duration > 0 ? st.duration : metaDur
           if (pos > 0 || st.playing) {
@@ -1629,7 +1670,7 @@ export function PlayerBar() {
               t: pos,
               at: Date.now(),
               dur,
-              playing: st.playing,
+              playing: st.playing || wantPlay,
             }
             if (pos > 0) {
               publishClock(pos)
@@ -1643,16 +1684,17 @@ export function PlayerBar() {
           }
           return
         }
-        // Launch / track change: preload at position, only autoplay if the
-        // store already wants playback (user tapped play, not session restore).
         userPausedNativeRef.current = false
+        const isFile = playSrc.startsWith('file:') || playSrc.includes('/_capacitor_file_/')
         void nativePlay({
-          url: src,
-          headers: {
-            ...getHostAccessHeaders(),
-            ...headers,
-            ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
-          },
+          url: playSrc,
+          headers: isFile
+            ? {}
+            : {
+                ...getHostAccessHeaders(),
+                ...headers,
+                ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
+              },
           songId,
           title: songRef.current?.title,
           artist: songRef.current?.artist,
@@ -1663,7 +1705,7 @@ export function PlayerBar() {
         }).then(() => {
           if (loadTokenRef.current === loadGen) nativeHydratedRef.current = true
         })
-      })
+      })()
       return
     }
 
