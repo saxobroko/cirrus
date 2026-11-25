@@ -210,6 +210,11 @@ export interface PrefsState {
   startTab: StartTab
   /** Open full now-playing when a track starts */
   openNowPlayingOnPlay: boolean
+  /**
+   * Ask before replacing the current queue when tapping a song / Play on
+   * another page (avoids accidental mid-listen queue swaps).
+   */
+  confirmReplaceQueue: boolean
   /** Compact song rows */
   denseLists: boolean
   /** Haptic-style click feedback class on root */
@@ -277,6 +282,7 @@ export interface PrefsState {
   setLosslessOnLan: (v: boolean) => void
   setStartTab: (t: StartTab) => void
   setOpenNowPlayingOnPlay: (v: boolean) => void
+  setConfirmReplaceQueue: (v: boolean) => void
   setDenseLists: (v: boolean) => void
   setLivelyUi: (v: boolean) => void
   setKeepAwake: (v: boolean) => void
@@ -359,6 +365,7 @@ const CLOUD_KEYS = [
   'losslessOnLan',
   'startTab',
   'openNowPlayingOnPlay',
+  'confirmReplaceQueue',
   'denseLists',
   'livelyUi',
   'keepAwake',
@@ -425,6 +432,8 @@ function applyCloudPrefs(prefs: Record<string, unknown>) {
   }
   if (typeof prefs.openNowPlayingOnPlay === 'boolean')
     patch.openNowPlayingOnPlay = prefs.openNowPlayingOnPlay
+  if (typeof prefs.confirmReplaceQueue === 'boolean')
+    patch.confirmReplaceQueue = prefs.confirmReplaceQueue
   if (typeof prefs.denseLists === 'boolean') patch.denseLists = prefs.denseLists
   if (typeof prefs.livelyUi === 'boolean') patch.livelyUi = prefs.livelyUi
   if (typeof prefs.keepAwake === 'boolean') patch.keepAwake = prefs.keepAwake
@@ -519,6 +528,7 @@ export const usePrefsStore = create<PrefsState>()(
       losslessOnLan: true,
       startTab: 'home',
       openNowPlayingOnPlay: false,
+      confirmReplaceQueue: true,
       denseLists: false,
       livelyUi: true,
       keepAwake: false,
@@ -582,6 +592,10 @@ export const usePrefsStore = create<PrefsState>()(
       },
       setOpenNowPlayingOnPlay: (openNowPlayingOnPlay) => {
         set({ openNowPlayingOnPlay })
+        schedulePush()
+      },
+      setConfirmReplaceQueue: (confirmReplaceQueue) => {
+        set({ confirmReplaceQueue })
         schedulePush()
       },
       setDenseLists: (denseLists) => {
@@ -762,6 +776,7 @@ export const usePrefsStore = create<PrefsState>()(
         losslessOnLan: s.losslessOnLan,
         startTab: s.startTab,
         openNowPlayingOnPlay: s.openNowPlayingOnPlay,
+        confirmReplaceQueue: s.confirmReplaceQueue,
         denseLists: s.denseLists,
         livelyUi: s.livelyUi,
         keepAwake: s.keepAwake,

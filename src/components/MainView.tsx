@@ -2837,6 +2837,20 @@ export function MainView() {
 
             <label className="prefs-toggle">
               <div className="prefs-label">
+                <strong>Confirm before replacing queue</strong>
+                <span>
+                  Ask when a song tap or Play would wipe what’s already queued
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                checked={prefs.confirmReplaceQueue !== false}
+                onChange={(e) => prefs.setConfirmReplaceQueue(e.target.checked)}
+              />
+            </label>
+
+            <label className="prefs-toggle">
+              <div className="prefs-label">
                 <strong>Keep screen awake</strong>
                 <span>Prevent sleep while music is playing (supported browsers)</span>
               </div>

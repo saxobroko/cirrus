@@ -388,6 +388,7 @@ async function play(target: PlayTarget): Promise<void> {
       sourceLabel: queueSourceLabel,
       sourceId: queueSourceId,
       autoplay,
+      skipConfirm: true,
     })
     return
   }
@@ -408,6 +409,7 @@ async function play(target: PlayTarget): Promise<void> {
     sourceLabel: list.label,
     sourceId: list.sourceId,
     shuffle: target.shuffle ? true : undefined,
+    skipConfirm: true,
   })
 }
 

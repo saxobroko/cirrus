@@ -135,6 +135,38 @@ function queueFingerprint(s: {
   ].join('|')
 }
 
+/**
+ * While this device is actively playing, never adopt another device's queue.
+ * Two clients both position-pushing (~12s) used to stale-push each other and
+ * yank mid-song (LAN Mac + phone via tunnel is a common case).
+ */
+function deferRemoteWhilePlaying(
+  payload: SyncedQueuePayload,
+  reason: string,
+  remoteTrackId: string | undefined,
+): boolean {
+  const local = usePlayerStore.getState()
+  if (!local.isPlaying || !local.queue.length || local.queueIndex < 0) {
+    return false
+  }
+  const localTrackId = local.queue[local.queueIndex]?.id
+  if (remoteTrackId && localTrackId && remoteTrackId === localTrackId) {
+    // Same track — acknowledge the remote clock but don't seek/jump
+    lastKnownUpdatedAt = payload.updatedAt
+    return true
+  }
+  console.debug(
+    '[cirrus] queue sync deferred (playing)',
+    reason,
+    payload.deviceId,
+    { local: localTrackId, remote: remoteTrackId },
+  )
+  // Acknowledge so we don't keep re-applying; reclaim server with our queue
+  lastKnownUpdatedAt = payload.updatedAt
+  schedulePush()
+  return true
+}
+
 function applyRemote(payload: SyncedQueuePayload, reason: string) {
   if (!payload.queue.length) {
     // Remote cleared — only wipe if we aren't mid-play with a local queue
@@ -156,6 +188,8 @@ function applyRemote(payload: SyncedQueuePayload, reason: string) {
     Math.min(payload.queueIndex, songs.length - 1),
   )
   const song = songs[index]
+  if (deferRemoteWhilePlaying(payload, reason, song?.id)) return
+
   const local = usePlayerStore.getState()
   const sameTrack = local.queue[local.queueIndex]?.id === song?.id
   const startTime = Math.max(0, Number(payload.currentTime) || 0)
@@ -291,7 +325,10 @@ export async function startQueueSync(): Promise<void> {
   })
 
   visibilityHandler = () => {
-    if (document.visibilityState === 'visible') void pullFromServer('visible')
+    if (document.visibilityState !== 'visible') return
+    // Same guard as poll — foregrounding must not steal an active session
+    if (usePlayerStore.getState().isPlaying) return
+    void pullFromServer('visible')
   }
   document.addEventListener('visibilitychange', visibilityHandler)
 

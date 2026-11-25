@@ -40,6 +40,11 @@ export interface PlayQueueOpts {
    * shuffle mode (and reshuffles the new queue if shuffle is on).
    */
   shuffle?: boolean
+  /**
+   * Skip the “replace queue?” confirm (CarPlay, cast, soft reshapes).
+   * User-facing taps go through the prefs gate instead.
+   */
+  skipConfirm?: boolean
 }
 
 /** How many tracks to keep ahead in autoplay / radio mode */
@@ -213,6 +218,29 @@ export const usePlayerStore = create<PlayerState>()(
         // Soft reload: keep position when re-pointing at the same track
         // (e.g. mood controls rebuild the tail without restarting).
         const soft = Boolean(opts?.soft) && sameTrack
+        // Jumping inside the already-playing queue (Up next tap) must not
+        // reshuffle — only newly supplied lists get a shuffle pass.
+        const isCurrentQueue =
+          songs.length === curQ.length &&
+          songs.every((s, i) => s.id === curQ[i]?.id)
+        // Accidental row taps replace the whole queue — ask first when the
+        // pref is on and this isn't an in-queue jump / CarPlay / soft update.
+        if (
+          !opts?.skipConfirm &&
+          !soft &&
+          !isCurrentQueue &&
+          curQ.length > 0 &&
+          queueIndex >= 0 &&
+          usePrefsStore.getState().confirmReplaceQueue !== false
+        ) {
+          const title = nextSong?.title?.trim() || 'this track'
+          if (
+            typeof window !== 'undefined' &&
+            !window.confirm(`Replace queue and play “${title}”?`)
+          ) {
+            return
+          }
+        }
         const isAuto = Boolean(opts?.autoplay)
         // Keep shuffle mode across new queues unless explicitly overridden.
         // Autoplay always runs shuffled; soft updates keep the current flag.
@@ -223,15 +251,10 @@ export const usePlayerStore = create<PlayerState>()(
             : isAuto
               ? true
               : shuffleOn
-        // Jumping inside the already-playing queue (Up next tap) must not
-        // reshuffle — only newly supplied lists get a shuffle pass.
         // Explicit shuffle:true (playlist/album Shuffle button) must always
         // reshuffle even when the ordered list already matches the queue —
         // otherwise Play then Shuffle leaves the queue sequential with only
         // the shuffle flag flipped.
-        const isCurrentQueue =
-          songs.length === curQ.length &&
-          songs.every((s, i) => s.id === curQ[i]?.id)
         const explicitShuffle = opts?.shuffle === true
         const shouldShuffle =
           wantShuffle &&
