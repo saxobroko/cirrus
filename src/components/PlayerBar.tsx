@@ -1816,6 +1816,10 @@ export function PlayerBar() {
       void nativeSeek(0)
       publishClock(0)
       setCurrentTime(0)
+      // Seek must not unmute an intentional pause
+      if (userPausedNativeRef.current || !usePlayerStore.getState().isPlaying) {
+        void nativePause()
+      }
       return
     }
     seekMediaRef.current(audio, 0)
@@ -1844,10 +1848,15 @@ export function PlayerBar() {
         void nativeStatus().then((st) => {
           if (st.songId === songId && (st.playing || st.position > 1)) {
             nativeHydratedRef.current = true
-            userPausedNativeRef.current = false
-            // Prefer live AVPlayer over store — never pause background audio on remount.
-            if (st.playing) usePlayerStore.getState().setPlaying(true)
-            else if (usePlayerStore.getState().isPlaying) void nativeResume()
+            // Prefer live AVPlayer over store — never pause background audio on remount,
+            // but never unmute an intentional UI pause either.
+            if (st.playing && !userPausedNativeRef.current) {
+              usePlayerStore.getState().setPlaying(true)
+            } else if (usePlayerStore.getState().isPlaying) {
+              void nativeResume()
+            } else if (st.playing && userPausedNativeRef.current) {
+              void nativePause()
+            }
             if (st.position > 0) {
               publishClock(st.position)
               setCurrentTime(st.position)
@@ -1964,13 +1973,17 @@ export function PlayerBar() {
         if (st.songId && song && st.songId === song.id) {
           nativeHydratedRef.current = true
           // Mirror live native → store, but never invent a play from a pause.
-          if (st.playing) usePlayerStore.getState().setPlaying(true)
+          if (st.playing && !userPausedNativeRef.current) {
+            usePlayerStore.getState().setPlaying(true)
+          } else if (st.playing && userPausedNativeRef.current) {
+            void nativePause()
+          }
           nativePosRef.current = {
             songId: song.id,
             t: st.position || 0,
             at: Date.now(),
             dur: st.duration || song.duration || 0,
-            playing: st.playing,
+            playing: st.playing && !userPausedNativeRef.current,
           }
           if (st.position > 0) {
             publishClock(st.position)
@@ -2093,7 +2106,13 @@ export function PlayerBar() {
             setUiDuration(e.duration)
             setDuration(e.duration)
           }
-          if (e.playing && !usePlayerStore.getState().isPlaying) {
+          // Never unmute an intentional UI/lock-screen pause from a late tick
+          // (seek-to-0 after queue-sync used to flip play back on).
+          if (
+            e.playing &&
+            !userPausedNativeRef.current &&
+            !usePlayerStore.getState().isPlaying
+          ) {
             usePlayerStore.getState().setPlaying(true)
           }
           // timeupdate equivalent — arm live→cached while locked/backgrounded
@@ -2101,7 +2120,11 @@ export function PlayerBar() {
         }
       } else if (e.state === 'playing') {
         nativeHydratedRef.current = true
-        userPausedNativeRef.current = false
+        if (userPausedNativeRef.current) {
+          // Spurious resume after seek / route blip — stay paused
+          void nativePause()
+          return
+        }
         if (nativePosRef.current && (!e.songId || nativePosRef.current.songId === e.songId)) {
           nativePosRef.current.playing = true
         }
@@ -2151,8 +2174,11 @@ export function PlayerBar() {
     void nativeStatus().then((st) => {
       if (st.songId === song.id) {
         nativeHydratedRef.current = true
-        if (st.playing) usePlayerStore.getState().setPlaying(true)
-        else if (usePlayerStore.getState().isPlaying) {
+        if (st.playing && !userPausedNativeRef.current) {
+          usePlayerStore.getState().setPlaying(true)
+        } else if (st.playing && userPausedNativeRef.current) {
+          void nativePause()
+        } else if (usePlayerStore.getState().isPlaying) {
           void nativeResume()
         }
         nativePosRef.current = {
@@ -2160,7 +2186,9 @@ export function PlayerBar() {
           t: st.position || 0,
           at: Date.now(),
           dur: st.duration || song.duration || 0,
-          playing: st.playing || usePlayerStore.getState().isPlaying,
+          playing:
+            (st.playing || usePlayerStore.getState().isPlaying) &&
+            !userPausedNativeRef.current,
         }
         if (st.position > 0) {
           publishClock(st.position)

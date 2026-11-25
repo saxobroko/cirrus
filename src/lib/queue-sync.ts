@@ -104,6 +104,7 @@ function buildPayload(): SyncedQueuePayload | null {
 function queueFingerprint(s: {
   queue: { id?: string }[]
   queueIndex: number
+  isPlaying?: boolean
   shuffle: boolean
   repeat: RepeatMode
   autoplay: boolean
@@ -126,6 +127,8 @@ function queueFingerprint(s: {
     cur,
     head,
     tail,
+    // Pause/play must push so a sibling device can't overwrite mid-pause
+    s.isPlaying ? '1' : '0',
     s.shuffle,
     s.repeat,
     s.autoplay,
@@ -136,32 +139,44 @@ function queueFingerprint(s: {
 }
 
 /**
- * While this device is actively playing, never adopt another device's queue.
- * Two clients both position-pushing (~12s) used to stale-push each other and
- * yank mid-song (LAN Mac + phone via tunnel is a common case).
+ * Protect a local listen (playing OR paused mid-track) from another device's
+ * queue snapshot. Two clients position-pushing used to stale-apply each other:
+ * pause dropped the old isPlaying guard, seekToken bumped, PlayerBar sought to 0,
+ * then native "playing" ticks unmuted the pause — audible restart ~10–12s later.
  */
-function deferRemoteWhilePlaying(
+function localSessionActive(local: {
+  isPlaying: boolean
+  queue: unknown[]
+  queueIndex: number
+  currentTime: number
+}): boolean {
+  if (!local.queue.length || local.queueIndex < 0) return false
+  if (local.isPlaying) return true
+  // Paused but not idle at the start — user still owns this session
+  return local.currentTime > 1.5
+}
+
+function deferRemoteForLocalSession(
   payload: SyncedQueuePayload,
   reason: string,
   remoteTrackId: string | undefined,
 ): boolean {
   const local = usePlayerStore.getState()
-  if (!local.isPlaying || !local.queue.length || local.queueIndex < 0) {
-    return false
-  }
+  if (!localSessionActive(local)) return false
+
   const localTrackId = local.queue[local.queueIndex]?.id
-  if (remoteTrackId && localTrackId && remoteTrackId === localTrackId) {
-    // Same track — acknowledge the remote clock but don't seek/jump
-    lastKnownUpdatedAt = payload.updatedAt
-    return true
-  }
   console.debug(
-    '[cirrus] queue sync deferred (playing)',
+    '[cirrus] queue sync deferred (local session)',
     reason,
     payload.deviceId,
-    { local: localTrackId, remote: remoteTrackId },
+    {
+      local: localTrackId,
+      remote: remoteTrackId,
+      playing: local.isPlaying,
+      t: Math.round(local.currentTime),
+    },
   )
-  // Acknowledge so we don't keep re-applying; reclaim server with our queue
+  // Acknowledge so we don't loop; reclaim so the other device doesn't keep winning
   lastKnownUpdatedAt = payload.updatedAt
   schedulePush()
   return true
@@ -169,9 +184,9 @@ function deferRemoteWhilePlaying(
 
 function applyRemote(payload: SyncedQueuePayload, reason: string) {
   if (!payload.queue.length) {
-    // Remote cleared — only wipe if we aren't mid-play with a local queue
+    // Remote cleared — only wipe if we aren't mid-listen with a local queue
     const local = usePlayerStore.getState()
-    if (local.isPlaying && local.queue.length) return
+    if (localSessionActive(local)) return
     applying = true
     try {
       usePlayerStore.getState().clearQueue()
@@ -188,7 +203,7 @@ function applyRemote(payload: SyncedQueuePayload, reason: string) {
     Math.min(payload.queueIndex, songs.length - 1),
   )
   const song = songs[index]
-  if (deferRemoteWhilePlaying(payload, reason, song?.id)) return
+  if (deferRemoteForLocalSession(payload, reason, song?.id)) return
 
   const local = usePlayerStore.getState()
   const sameTrack = local.queue[local.queueIndex]?.id === song?.id
@@ -196,12 +211,14 @@ function applyRemote(payload: SyncedQueuePayload, reason: string) {
 
   applying = true
   try {
+    // Never bump seekToken here — that path hard-seeks to 0 in PlayerBar
+    // (prev / re-tap). Sync must not restart the track.
     usePlayerStore.setState({
       queue: songs,
       originalQueue: songs,
       queueIndex: index,
       // Never auto-start on another device — user hits play / casts to AVR
-      isPlaying: sameTrack ? local.isPlaying : false,
+      isPlaying: false,
       currentTime: startTime,
       duration: song?.duration ?? 0,
       shuffle: Boolean(payload.shuffle),
@@ -211,12 +228,8 @@ function applyRemote(payload: SyncedQueuePayload, reason: string) {
       queueSource: parseQueueSource(payload.queueSource),
       queueSourceLabel: payload.queueSourceLabel ?? null,
       queueSourceId: payload.queueSourceId ?? null,
-      seekToken:
-        sameTrack && Math.abs(local.currentTime - startTime) < 2
-          ? local.seekToken
-          : local.seekToken + 1,
     })
-    if (song && (!sameTrack || Math.abs(local.currentTime - startTime) >= 2)) {
+    if (song && startTime > 0.5) {
       setRestoreTime(song.id, startTime)
     }
     lastKnownUpdatedAt = payload.updatedAt
@@ -326,8 +339,8 @@ export async function startQueueSync(): Promise<void> {
 
   visibilityHandler = () => {
     if (document.visibilityState !== 'visible') return
-    // Same guard as poll — foregrounding must not steal an active session
-    if (usePlayerStore.getState().isPlaying) return
+    // Same guard as poll — foregrounding must not steal a local listen
+    if (localSessionActive(usePlayerStore.getState())) return
     void pullFromServer('visible')
   }
   document.addEventListener('visibilitychange', visibilityHandler)
@@ -340,9 +353,8 @@ export async function startQueueSync(): Promise<void> {
   }, POSITION_PUSH_MS)
 
   pullTimer = setInterval(() => {
-    // Don't yank the queue out from under active local playback unless idle
-    const s = usePlayerStore.getState()
-    if (s.isPlaying) return
+    // Idle devices only — playing or paused mid-track keeps the local queue
+    if (localSessionActive(usePlayerStore.getState())) return
     void pullFromServer('poll')
   }, PULL_INTERVAL_MS)
 
