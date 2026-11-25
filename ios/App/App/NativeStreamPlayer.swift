@@ -22,6 +22,9 @@ final class NativeStreamPlayer: NSObject {
     private var mediaHeaders: [String: String] = [:]
     private var outputVolume: Float = 1
     private var pendingPlay = false
+    /// Bumped on every load/tearDown so a cancelled AVPlayerItem's `.failed`
+    /// ("Operation Stopped") is not reported for the replacement item.
+    private var loadEpoch: UInt64 = 0
     /// Resume after an audio session interruption if we were playing.
     private var resumeAfterInterruption = false
     private var interruptionObserver: NSObjectProtocol?
@@ -186,6 +189,8 @@ final class NativeStreamPlayer: NSObject {
 
         self.songId = songId
         self.currentURL = playURL
+        loadEpoch &+= 1
+        let epoch = loadEpoch
 
         let scheme = playURL.scheme ?? "?"
         let host = playURL.host ?? (playURL.isFileURL ? "file" : "?")
@@ -218,6 +223,8 @@ final class NativeStreamPlayer: NSObject {
 
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             guard let self else { return }
+            // Stale item after replaceCurrentItem / a newer load — ignore.
+            guard epoch == self.loadEpoch else { return }
             if item.status == .failed {
                 let msg = item.error?.localizedDescription ?? "Playback failed"
                 let where_ = self.currentURL.map { u in
@@ -541,6 +548,7 @@ final class NativeStreamPlayer: NSObject {
 
     private func tearDownPlayer(keepCommands: Bool) {
         pendingPlay = false
+        loadEpoch &+= 1
         if let endObserver {
             NotificationCenter.default.removeObserver(endObserver)
             self.endObserver = nil

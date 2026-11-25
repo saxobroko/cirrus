@@ -1887,6 +1887,16 @@ export function PlayerBar() {
             void nativeResume()
             return
           }
+          // Track-load effect owns the initial nativePlay for a new songId.
+          // A second play here tore down the in-flight AVPlayerItem →
+          // "Operation Stopped" within ~300ms (Chillinit et al. never audible).
+          if (
+            loadedSongIdRef.current === songId &&
+            streamUrlRef.current &&
+            Date.now() - trackLoadedAtRef.current < 8_000
+          ) {
+            return
+          }
           const cfg = useConfigStore.getState().server
           const song = usePlayerStore.getState().queue[usePlayerStore.getState().queueIndex]
           const url = streamUrlRef.current
@@ -2139,11 +2149,33 @@ export function PlayerBar() {
           usePlayerStore.getState().setPlaying(false)
         }
       } else if (e.state === 'error' && nativeAudioRef.current) {
+        const msg = String(e.message || 'native AVPlayer error')
+        const errSong = typeof e.songId === 'string' ? e.songId : ''
+        const current =
+          usePlayerStore.getState().queue[usePlayerStore.getState().queueIndex]?.id
+        // Item cancelled by a newer play/replace — not a real stream failure.
+        // Recovering here caused a replace→error loop (Chillinit "Operation Stopped").
+        const cancelled =
+          /operation stopped/i.test(msg) ||
+          /cancelled/i.test(msg) ||
+          /canceled/i.test(msg)
+        if (cancelled && errSong && current && errSong !== current) {
+          logPlayback('native-error-stale', { songId: errSong, message: msg })
+          return
+        }
+        if (cancelled && Date.now() - trackLoadedAtRef.current < 1500) {
+          logPlayback('native-error-ignored', {
+            songId: errSong || current,
+            message: msg,
+            msSinceLoad: Date.now() - trackLoadedAtRef.current,
+          })
+          return
+        }
         logPlayback('native-error', {
-          songId: e.songId,
-          message: e.message,
+          songId: errSong || current,
+          message: msg,
         })
-        recoverStreamRef.current(e.message || 'native AVPlayer error')
+        recoverStreamRef.current(msg)
       }
     })
 
