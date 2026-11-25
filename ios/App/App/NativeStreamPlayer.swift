@@ -226,12 +226,24 @@ final class NativeStreamPlayer: NSObject {
             // Stale item after replaceCurrentItem / a newer load — ignore.
             guard epoch == self.loadEpoch else { return }
             if item.status == .failed {
+                let ns = item.error as NSError?
+                // replaceCurrentItem / a newer load cancels the previous asset
+                if ns?.domain == NSURLErrorDomain && ns?.code == NSURLErrorCancelled {
+                    CarPlayDiagnostics.log("player", "cancelled (ignored) songId=\(songId ?? "?")")
+                    return
+                }
                 let msg = item.error?.localizedDescription ?? "Playback failed"
+                let code = ns.map { "\($0.domain):\($0.code)" } ?? "?"
                 let where_ = self.currentURL.map { u in
                     "\(u.scheme ?? "?")://\(u.host ?? (u.isFileURL ? "file" : "?"))"
                 } ?? "?"
-                CarPlayDiagnostics.log("player", "error \(msg) @ \(where_)")
-                self.emit(["state": "error", "message": msg, "songId": songId ?? ""])
+                CarPlayDiagnostics.log("player", "error \(msg) [\(code)] @ \(where_)")
+                self.emit([
+                    "state": "error",
+                    "message": msg,
+                    "songId": songId ?? "",
+                    "code": code,
+                ])
             } else if item.status == .readyToPlay {
                 if self.pendingPlay {
                     self.startPlayback(position: position)

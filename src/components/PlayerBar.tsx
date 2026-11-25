@@ -1941,9 +1941,7 @@ export function PlayerBar() {
     const adoptOrPushNative = (opts?: { onlyIfPlaying?: boolean }) => {
       if (!shouldUseNativeAudioEngine()) return
       muteHtml5()
-      const cfg = useConfigStore.getState().server
       const song = usePlayerStore.getState().queue[usePlayerStore.getState().queueIndex]
-      const url = streamUrlRef.current
       const wantPlay = usePlayerStore.getState().isPlaying
       void nativeStatus().then((st) => {
         // Only adopt when native already owns the queue's current song —
@@ -1974,32 +1972,21 @@ export function PlayerBar() {
           }
           return
         }
+        // Track-load owns starting playback. Adopting here with nativePlay
+        // raced the track-load play and cancelled it (Operation Stopped).
         nativeHydratedRef.current = true
-        if (!cfg || !song || !url) return
-        if (opts?.onlyIfPlaying && !wantPlay) return
-        if (!wantPlay) return
-        const sameNativeSample =
-          nativePosRef.current?.songId === song.id ? nativePosRef.current : null
-        const position = sameNativeSample
-          ? sameNativeSample.t
-          : savedPosRef.current || 0
-        const headers = nativeMediaHeaders(cfg)
-        const artId = song.coverArt || song.albumId
-        void nativePlay({
-          url,
-          headers: {
-            ...getHostAccessHeaders(),
-            ...headers,
-            ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
-          },
-          songId: song.id,
-          title: song.title,
-          artist: song.artist,
-          album: song.album,
-          artworkUrl: artId ? coverArtUrl(cfg, artId, 300) ?? undefined : undefined,
-          position,
-          autoplay: true,
-        })
+        if (
+          opts?.onlyIfPlaying &&
+          wantPlay &&
+          song &&
+          usePlayerStore.getState().isPlaying &&
+          loadedSongIdRef.current === song.id &&
+          st.songId !== song.id &&
+          Date.now() - trackLoadedAtRef.current > 2_000
+        ) {
+          // Native never picked up the track-load after 2s — resume path only
+          void nativeResume()
+        }
       })
     }
 
@@ -2147,7 +2134,11 @@ export function PlayerBar() {
       unwatchRoute()
       unwatchNative()
     }
-  }, [casting, maybeArmLiveHandoff, pauseIntentionally, setCurrentTime, setDuration])
+    // maybeArmLiveHandoff is read via the watchNative closure; listing it as a
+    // dep re-ran adoptOrPushNative on every handoff-callback identity change
+    // and double-started AVPlayer (Operation Stopped).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [casting, pauseIntentionally, setCurrentTime, setDuration])
 
   // Keep native player on the current track — never restart a track native
   // already owns (phone open over a live car stream used to hitch / seek 0).
