@@ -1415,29 +1415,52 @@ export function NowPlaying({
     if (next) void runTranslate({ force: true })
   }, [lyricsShowTranslation, setLyricsShowTranslation, runTranslate])
 
-  // Prefetch album for Album tab + artistId fallback (many songs omit artistId)
+  // Prefetch album for Album tab + artistId fallback (many songs omit artistId).
+  // Heal stale albumId via path-stable getSong after local retag/rescans.
   useEffect(() => {
-    if (!server || !song.albumId) {
+    if (!server) {
       setAlbumDetail(null)
       setAlbumLoading(false)
       return
     }
     let cancelled = false
     setAlbumLoading(true)
-    void getAlbum(server, song.albumId)
-      .then((a) => {
-        if (!cancelled) setAlbumDetail(a ?? null)
-      })
-      .catch(() => {
+    void (async () => {
+      try {
+        let albumId = song.albumId
+        if (albumId) {
+          const a = await getAlbum(server, albumId).catch(() => null)
+          if (cancelled) return
+          if (a) {
+            setAlbumDetail(a)
+            return
+          }
+        }
+        const { getSong } = await import('../api/subsonic')
+        const fresh = await getSong(server, song.id).catch(() => null)
+        if (cancelled) return
+        if (fresh?.albumId && fresh.albumId !== albumId) {
+          usePlayerStore.getState().patchSongInQueue(song.id, {
+            albumId: fresh.albumId,
+            artistId: fresh.artistId ?? song.artistId,
+            album: fresh.album ?? song.album,
+            artist: fresh.artist ?? song.artist,
+            coverArt: fresh.coverArt ?? song.coverArt,
+          })
+          albumId = fresh.albumId
+          const a = await getAlbum(server, albumId).catch(() => null)
+          if (!cancelled) setAlbumDetail(a ?? null)
+          return
+        }
         if (!cancelled) setAlbumDetail(null)
-      })
-      .finally(() => {
+      } finally {
         if (!cancelled) setAlbumLoading(false)
-      })
+      }
+    })()
     return () => {
       cancelled = true
     }
-  }, [server, song.albumId])
+  }, [server, song.id, song.albumId, song.artistId, song.album, song.artist, song.coverArt])
 
   const songRef = useRef(song)
   songRef.current = song
@@ -2561,12 +2584,12 @@ export function NowPlaying({
                     <h3>
                       <IconDisc size={16} /> Album
                     </h3>
-                    {song.albumId && (
+                    {(albumDetail?.id || song.albumId) && (
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm"
                         onClick={() => {
-                          goToAlbum(server, song.albumId)
+                          goToAlbum(server, albumDetail?.id || song.albumId)
                           handleClose()
                         }}
                       >
@@ -2574,10 +2597,16 @@ export function NowPlaying({
                       </button>
                     )}
                   </div>
-                  {!song.albumId ? (
-                    <div className="empty lyrics-empty">No album linked</div>
-                  ) : albumLoading ? (
+                  {albumLoading ? (
                     <div className="loading">Loading album…</div>
+                  ) : !song.albumId && !albumDetail ? (
+                    <div className="empty lyrics-empty">
+                      Album unavailable — try Search if the library was retagged.
+                    </div>
+                  ) : !albumDetail ? (
+                    <div className="empty lyrics-empty">
+                      Album unavailable — link may be out of date after a library scan.
+                    </div>
                   ) : (
                     <>
                       <div className="np-album-hero">

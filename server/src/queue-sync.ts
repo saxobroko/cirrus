@@ -21,6 +21,7 @@ export type SyncedQueueSong = {
   id: string
   title: string
   artist?: string
+  artistId?: string
   album?: string
   albumId?: string
   coverArt?: string
@@ -79,6 +80,7 @@ function slimSong(raw: unknown): SyncedQueueSong | null {
     title: typeof s.title === 'string' && s.title ? s.title : 'Unknown',
   }
   if (typeof s.artist === 'string') song.artist = s.artist
+  if (typeof s.artistId === 'string') song.artistId = s.artistId
   if (typeof s.album === 'string') song.album = s.album
   if (typeof s.albumId === 'string') song.albumId = s.albumId
   if (typeof s.coverArt === 'string') song.coverArt = s.coverArt

@@ -48,6 +48,7 @@ import { useLikedStore } from './liked'
 import { usePrefsStore } from './prefs'
 import { isNetworkError, isOffline } from '../lib/network'
 import { isDirectMode } from '../lib/connection-mode'
+import { healAlbumId, healArtistId } from '../lib/library-heal'
 import { downloadedSongs, useDownloadsStore } from './downloads'
 import {
   entityMatchesQuery,
@@ -805,7 +806,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       view: 'album',
       viewParam: id,
     })
-    const stillHere = () => get().view === 'album' && get().viewParam === id
+    const stillHere = (want = id) => get().view === 'album' && get().viewParam === want
     let shown = Boolean(current)
     if (!shown) {
       const hit = await peekAlbum(config, id)
@@ -820,6 +821,13 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       markFetched(`album:${id}`)
       if (!stillHere()) return
       if (!album) {
+        // Tag-hash album ids drift after retag/rescan — heal from path-stable song ids.
+        const healed = await healAlbumId(config, id)
+        if (healed && stillHere()) {
+          set({ viewParam: healed, detailAlbum: null, detailLoading: true, error: null })
+          return get().loadAlbum(config, healed)
+        }
+        if (!stillHere()) return
         set({
           detailLoading: false,
           error: 'Album not found on the music server.',
@@ -839,6 +847,14 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         return
       }
       const msg = loadError(e)
+      if (isNotFoundError(msg) && !isOffline()) {
+        const healed = await healAlbumId(config, id)
+        if (healed && stillHere()) {
+          set({ viewParam: healed, detailAlbum: null, detailLoading: true, error: null })
+          return get().loadAlbum(config, healed)
+        }
+        if (!stillHere()) return
+      }
       set({
         detailLoading: false,
         error: msg.includes('JSON')
@@ -932,11 +948,52 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       const artist = await getArtist(config, id)
       markFetched(`artist:${id}`)
       if (!stillHere()) return
-      set({ detailArtist: artist ?? null, detailLoading: false })
-      ensurePopular(artist?.name)
+      if (!artist) {
+        const healed = await healArtistId(config, id)
+        if (healed && stillHere()) {
+          set({
+            viewParam: healed,
+            detailArtist: null,
+            artistTopSongs: [],
+            artistPopularTracks: [],
+            detailLoading: true,
+            error: null,
+          })
+          return get().loadArtist(config, healed)
+        }
+        if (!stillHere()) return
+        set({
+          detailArtist: null,
+          detailLoading: false,
+          error: 'Artist not found on the music server.',
+        })
+        return
+      }
+      set({ detailArtist: artist, detailLoading: false, error: null })
+      ensurePopular(artist.name)
     } catch (e) {
       if (!stillHere()) return
-      set({ detailLoading: false, error: shown ? null : loadError(e) })
+      if (shown) {
+        set({ detailLoading: false })
+        return
+      }
+      const msg = loadError(e)
+      if (isNotFoundError(msg) && !isOffline()) {
+        const healed = await healArtistId(config, id)
+        if (healed && stillHere()) {
+          set({
+            viewParam: healed,
+            detailArtist: null,
+            artistTopSongs: [],
+            artistPopularTracks: [],
+            detailLoading: true,
+            error: null,
+          })
+          return get().loadArtist(config, healed)
+        }
+        if (!stillHere()) return
+      }
+      set({ detailLoading: false, error: msg })
     }
   },
 
@@ -1248,4 +1305,9 @@ function loadError(e: unknown): string {
       : "Couldn't reach your music server."
   }
   return e instanceof Error ? e.message : String(e)
+}
+
+function isNotFoundError(msg: string): boolean {
+  const m = msg.toLowerCase()
+  return m.includes('not found') || m.includes('code 70') || m.includes('(70)')
 }

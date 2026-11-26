@@ -645,6 +645,7 @@ async function main() {
       id: z.string().min(1),
       title: z.string(),
       artist: z.string().optional(),
+      artistId: z.string().optional(),
       album: z.string().optional(),
       albumId: z.string().optional(),
       coverArt: z.string().optional(),

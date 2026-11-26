@@ -26,6 +26,7 @@ export type PresenceSong = Pick<
   | 'id'
   | 'title'
   | 'artist'
+  | 'artistId'
   | 'album'
   | 'albumId'
   | 'coverArt'
@@ -142,6 +143,7 @@ export function songToPresence(song: Song | null | undefined): PresenceSong | nu
     id: song.id,
     title: song.title || 'Unknown',
     artist: song.artist,
+    artistId: song.artistId,
     album: song.album,
     albumId: song.albumId,
     coverArt: song.coverArt,

@@ -1795,6 +1795,24 @@ export function MainView() {
           style={washStyle}
         >
           {detailLoading && <div className="loading">Loading…</div>}
+          {!detailLoading && !detailAlbum && (
+            <EmptyState
+              title="Album unavailable"
+              body={
+                error ||
+                'This album link is out of date (library may have been retagged). Search for the album or open it from the song again.'
+              }
+              primary={
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => navigate('search')}
+                >
+                  Search library
+                </button>
+              }
+            />
+          )}
           {detailAlbum && (
             <>
               <div className="detail-hero">
@@ -1919,6 +1937,24 @@ export function MainView() {
       {view === 'artist' && (
         <section className="content-section detail">
           {detailLoading && <div className="loading">Loading…</div>}
+          {!detailLoading && !detailArtist && (
+            <EmptyState
+              title="Artist unavailable"
+              body={
+                error ||
+                'This artist link is out of date (library may have been retagged). Search for the artist or open it from a song again.'
+              }
+              primary={
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => navigate('search')}
+                >
+                  Search library
+                </button>
+              }
+            />
+          )}
           {detailArtist && (
             <>
               <div className="detail-hero">

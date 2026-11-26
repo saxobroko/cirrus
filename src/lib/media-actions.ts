@@ -85,11 +85,21 @@ export function goToArtist(server: ServerConfig | null, artistId?: string) {
  */
 export async function resolveArtistId(
   server: ServerConfig,
-  song: Pick<Song, 'artistId' | 'artist' | 'albumId'>,
+  song: Pick<Song, 'id' | 'artistId' | 'artist' | 'albumId'>,
   albumArtistId?: string | null,
 ): Promise<string | null> {
   if (song.artistId) return song.artistId
   if (albumArtistId) return albumArtistId
+  // Path-stable song id → fresh tags after a local rescan
+  if (song.id) {
+    const { getSong } = await import('../api/subsonic')
+    const fresh = await getSong(server, song.id).catch(() => null)
+    if (fresh?.artistId) return fresh.artistId
+    if (fresh?.albumId) {
+      const album = await getAlbum(server, fresh.albumId).catch(() => null)
+      if (album?.artistId) return album.artistId
+    }
+  }
   if (song.albumId) {
     const album = await getAlbum(server, song.albumId).catch(() => null)
     if (album?.artistId) return album.artistId
@@ -104,7 +114,7 @@ export async function resolveArtistId(
 /** Navigate to an artist page, resolving id when the song lacks artistId. */
 export async function openArtistPage(
   server: ServerConfig | null,
-  song: Pick<Song, 'artistId' | 'artist' | 'albumId'>,
+  song: Pick<Song, 'id' | 'artistId' | 'artist' | 'albumId'>,
   albumArtistId?: string | null,
 ): Promise<boolean> {
   if (!server) return false
