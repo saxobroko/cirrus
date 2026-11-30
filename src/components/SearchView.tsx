@@ -449,10 +449,10 @@ export function SearchView({
       (searchResults.playlist?.length ?? 0) >
     0
 
-  // After library search settles, also check MusicBrainz — even when the library
-  // has weak/same-title hits (e.g. Brantley Gilbert for "Not Like Us").
+  // Kick off MusicBrainz in parallel with library search — don't wait for
+  // Subsonic to finish before starting the catalogue check.
   useEffect(() => {
-    if (searchLoading || !q.trim() || !canRequest) {
+    if (!q.trim() || !canRequest) {
       missingGenRef.current += 1
       setMissingResults(null)
       setMissingLoading(false)
@@ -481,7 +481,7 @@ export function SearchView({
         if (gen !== missingGenRef.current) return
         setMissingLoading(false)
       })
-  }, [searchLoading, q, canRequest])
+  }, [q, canRequest])
 
   // Warm Apple CDN image cache the moment results land (URLs usually already enriched)
   useEffect(() => {

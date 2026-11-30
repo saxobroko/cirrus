@@ -255,21 +255,24 @@ export function registerAcquireRoutes(app: FastifyInstance, { authUser }: Deps) 
     // Optional LAN MusicBrainz mirror (admin setting / CIRRUS_MUSICBRAINZ_URL).
     // Local solr can be empty/warming after restarts — fall back to public MB.
     const mb = parsed.data.kind === 'song' ? musicbrainzBaseUrl() : ''
-    const runSearch = (useMb: boolean) => {
+    const runSearch = (useMb: boolean, timeoutMs: number) => {
       const q = new URLSearchParams(parsed.data)
       if (useMb && mb) q.set('mb', mb)
-      return dash<unknown[]>(`/api/search?${q}`, undefined, 45_000)
+      return dash<unknown[]>(`/api/search?${q}`, undefined, timeoutMs)
     }
-    // Album/Artist go through Lidarr's metadata lookup, which intermittently 503s
+    // Album/Artist go through Lidarr's metadata lookup, which intermittently 503s.
+    // Song search: musicdash fail-fasts a wedged local mirror and falls back to
+    // public MB itself — keep our budget short so the phone never waits 45s.
     const tryMbFirst = Boolean(mb)
+    const songTimeout = parsed.data.kind === 'song' ? 14_000 : 45_000
     for (let attempt = 0; ; attempt++) {
-      const useMb = tryMbFirst && attempt < 3
+      const useMb = tryMbFirst && attempt < 2
       try {
-        const results = await runSearch(useMb)
+        const results = await runSearch(useMb, useMb ? 10_000 : songTimeout)
         let list = (Array.isArray(results) ? results : []) as DashHit[]
-        // Mirror up but index empty/stale → same query on public musicbrainz.org
+        // Mirror empty/stale → same query without ?mb= (public)
         if (useMb && list.length === 0 && mb) {
-          const publicResults = await runSearch(false)
+          const publicResults = await runSearch(false, songTimeout)
           list = (Array.isArray(publicResults) ? publicResults : []) as DashHit[]
         }
         if (parsed.data.kind === 'song' && list.length) {
@@ -281,10 +284,14 @@ export function registerAcquireRoutes(app: FastifyInstance, { authUser }: Deps) 
         const msg = err instanceof Error ? err.message : String(err)
         const upstreamBusy = /\b503\b/.test(msg)
         const mirrorFailed =
-          useMb && (/\b503\b/.test(msg) || /\b502\b/.test(msg) || /unavailable/i.test(msg))
+          useMb &&
+          (/\b503\b/.test(msg) ||
+            /\b502\b/.test(msg) ||
+            /unavailable/i.test(msg) ||
+            /timed out/i.test(msg))
         if (mirrorFailed) {
           try {
-            let publicResults = (await runSearch(false)) as DashHit[]
+            let publicResults = (await runSearch(false, songTimeout)) as DashHit[]
             if (!Array.isArray(publicResults)) publicResults = []
             if (parsed.data.kind === 'song' && publicResults.length) {
               publicResults = await enrichCovers(publicResults)
@@ -294,21 +301,9 @@ export function registerAcquireRoutes(app: FastifyInstance, { authUser }: Deps) 
             err = pubErr
           }
         }
-        if (upstreamBusy && attempt < 2) {
+        if (upstreamBusy && attempt < 1 && parsed.data.kind !== 'song') {
           await new Promise((r) => setTimeout(r, 1500))
           continue
-        }
-        if (upstreamBusy && tryMbFirst && useMb) {
-          try {
-            let publicResults = (await runSearch(false)) as DashHit[]
-            if (!Array.isArray(publicResults)) publicResults = []
-            if (parsed.data.kind === 'song' && publicResults.length) {
-              publicResults = await enrichCovers(publicResults)
-            }
-            return { results: publicResults }
-          } catch {
-            /* fall through to 503 */
-          }
         }
         if (upstreamBusy) {
           const source = parsed.data.kind === 'song' ? 'MusicBrainz' : "Lidarr's catalogue"
