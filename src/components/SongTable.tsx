@@ -25,6 +25,7 @@ import { isExplicit } from '../lib/explicit'
 import { useLongPress } from '../lib/use-long-press'
 import { addToQueue } from '../lib/media-actions'
 import { openActionSheet, prefersSheet } from '../stores/actionSheet'
+import { ArtistCredits } from './ArtistCredits'
 
 type SortColumn = 'num' | 'title' | 'album' | 'duration'
 
@@ -72,7 +73,6 @@ export function SongTable({
   const isLiked = useLikedStore((s) => s.isLiked)
   const toggleLike = useLikedStore((s) => s.toggle)
   const likedIds = useLikedStore((s) => s.ids)
-  const loadArtist = useLibraryStore((s) => s.loadArtist)
   const loadAlbum = useLibraryStore((s) => s.loadAlbum)
   const downloaded = useDownloadsStore((s) => s.tracks)
   const downloadJobs = useDownloadsStore((s) => s.jobs)
@@ -350,21 +350,20 @@ export function SongTable({
                       ) : null}
                     </span>
                     <span className="song-artist">
-                      {song.artistId ? (
-                        <span
-                          className="linkish"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            if (server) void loadArtist(server, song.artistId!)
-                          }}
-                          onKeyDown={() => {}}
-                          role="link"
-                          tabIndex={-1}
-                        >
-                          {identity.artist || song.artist || 'Unknown artist'}
-                        </span>
+                      {identity.artist || song.displayArtist || song.artist ? (
+                        <ArtistCredits
+                          display={
+                            song.displayArtist ||
+                            identity.artist ||
+                            song.artist
+                          }
+                          artists={song.artists}
+                          primaryId={song.artistId}
+                          primaryName={song.artist || identity.artist}
+                          linkClassName="linkish"
+                        />
                       ) : (
-                        identity.artist || song.artist || 'Unknown artist'
+                        'Unknown artist'
                       )}
                     </span>
                     {renderSubtitle && (

@@ -20,11 +20,21 @@ export interface Artist {
   starred?: string
 }
 
+/** OpenSubsonic ArtistID3Ref — credited artist with optional id */
+export interface ArtistRef {
+  id?: string
+  name: string
+}
+
 export interface Album {
   id: string
   name: string
   artist?: string
   artistId?: string
+  /** OpenSubsonic: all album artists */
+  artists?: ArtistRef[]
+  /** OpenSubsonic: single display credit (may include feat. / ×) */
+  displayArtist?: string
   coverArt?: string
   songCount?: number
   duration?: number
@@ -45,6 +55,12 @@ export interface Song {
   albumId?: string
   artist?: string
   artistId?: string
+  /** OpenSubsonic: all track artists */
+  artists?: ArtistRef[]
+  /** OpenSubsonic: single display credit (may include feat. / ×) */
+  displayArtist?: string
+  /** OpenSubsonic: album artists for this track */
+  albumArtists?: ArtistRef[]
   track?: number
   year?: number
   genre?: string

@@ -35,6 +35,8 @@ import {
 import { cleanLyricsText } from './lyrics-junk.js'
 import { insertListens, setPlayingNow } from '../listens.js'
 import { bucketCoverSize, loadCoverBytes } from './cover-art.js'
+import { splitArtistCreditNames } from './artist-credits.js'
+import { idFrom } from './db.js'
 
 function saveSongLyrics(songId: string, stored: StoredLyrics) {
   getLibraryDb()
@@ -232,7 +234,33 @@ async function authSubsonic(
   return null
 }
 
+function artistRefsFromCredit(
+  display: string | null | undefined,
+  primaryId?: string | null,
+): { id?: string; name: string }[] {
+  const names = splitArtistCreditNames(display)
+  if (!names.length && display?.trim()) names.push(display.trim())
+  if (!names.length) return []
+  const db = getLibraryDb()
+  const byId = db.prepare('SELECT id FROM artists WHERE id = ?')
+  const byName = db.prepare(
+    'SELECT id FROM artists WHERE name = ? COLLATE NOCASE LIMIT 1',
+  )
+  return names.map((name, i) => {
+    const hashed = idFrom('artist', name.toLowerCase())
+    const existing =
+      (byId.get(hashed) as { id: string } | undefined)?.id ||
+      (byName.get(name) as { id: string } | undefined)?.id ||
+      (i === 0 && primaryId
+        ? (byId.get(primaryId) as { id: string } | undefined)?.id
+        : undefined)
+    return existing ? { id: existing, name } : { name }
+  })
+}
+
 function songXml(s: SongRow, starred?: string | null) {
+  const displayArtist = s.artist_name || undefined
+  const artists = artistRefsFromCredit(s.artist_name, s.artist_id)
   return {
     id: s.id,
     parent: s.album_id || undefined,
@@ -241,6 +269,8 @@ function songXml(s: SongRow, starred?: string | null) {
     albumId: s.album_id || undefined,
     artist: s.artist_name || undefined,
     artistId: s.artist_id || undefined,
+    displayArtist,
+    artists: artists.length ? artists : undefined,
     track: s.track ?? undefined,
     year: s.year ?? undefined,
     genre: s.genre ?? undefined,
@@ -282,11 +312,15 @@ function replayGainXml(s: SongRow) {
 }
 
 function albumXml(a: AlbumRow, starred?: string | null, songs?: SongRow[]) {
+  const displayArtist = a.artist_name || undefined
+  const artists = artistRefsFromCredit(a.artist_name, a.artist_id)
   const base = {
     id: a.id,
     name: a.name,
     artist: a.artist_name || undefined,
     artistId: a.artist_id || undefined,
+    displayArtist,
+    artists: artists.length ? artists : undefined,
     coverArt: a.cover_art_id || a.id,
     songCount: a.song_count,
     duration: a.duration,

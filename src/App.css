@@ -1153,6 +1153,28 @@ html.swipe-back-settle .rail-song {
   text-decoration-color: var(--accent);
 }
 
+/* Multi-artist credits — each name is its own control; seps stay plain text */
+.artist-credits {
+  display: inline;
+}
+.artist-credits button {
+  display: inline;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  color: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  text-align: inherit;
+}
+.artist-credits-sep {
+  white-space: pre-wrap;
+}
+
 .back-btn {
   display: inline-flex;
   align-items: center;
@@ -6420,6 +6442,21 @@ button.np-meta-artist.np-meta-link {
   color: rgba(255, 255, 255, 0.72);
 }
 
+.np-meta-artist.artist-credits {
+  display: block;
+  max-width: 100%;
+  padding: 0.35rem 0;
+  margin: -0.17rem 0 -0.17rem;
+  color: rgba(255, 255, 255, 0.72);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+button.np-meta-artist-part {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+button.np-meta-artist-part:active,
 button.np-meta-link:active {
   color: rgba(255, 255, 255, 0.95);
 }

@@ -22,6 +22,7 @@ import {
   readSidecarLyrics,
   type StoredLyrics,
 } from './lyrics.js'
+import { splitArtistCreditNames } from './artist-credits.js'
 
 const AUDIO_EXT = new Set([
   '.mp3',
@@ -262,8 +263,14 @@ async function indexFile(
     abs.split(sep).pop()?.replace(extname(abs), '') ||
     'Unknown'
   const albumName = (common.album || '').trim() || 'Unknown Album'
-  const artistName =
+  // Album grouping stays on albumartist (stable album ids). Track display uses ARTIST.
+  const albumArtistName =
     (common.albumartist || common.artist || '').trim() || 'Unknown Artist'
+  const trackArtistDisplay =
+    (common.artist || common.albumartist || '').trim() || albumArtistName
+  const trackCredits = splitArtistCreditNames(trackArtistDisplay)
+  const albumCredits = splitArtistCreditNames(albumArtistName)
+  const primaryTrackArtist = trackCredits[0] || trackArtistDisplay
   const track = common.track?.no ?? null
   const disc = common.disk?.no ?? null
   const year = common.year ?? null
@@ -278,8 +285,13 @@ async function indexFile(
   const rgAlbumGain = finiteOrNull(common.replaygain_album_gain?.dB ?? format.albumGain)
   const rgAlbumPeak = positiveOrNull(common.replaygain_album_peak?.ratio)
 
-  const artistId = idFrom('artist', artistName.toLowerCase())
-  const albumId = idFrom('album', artistName.toLowerCase(), albumName.toLowerCase())
+  const albumArtistId = idFrom('artist', albumArtistName.toLowerCase())
+  const trackArtistId = idFrom('artist', primaryTrackArtist.toLowerCase())
+  const albumId = idFrom(
+    'album',
+    albumArtistName.toLowerCase(),
+    albumName.toLowerCase(),
+  )
 
   let coverArtId: string | null = null
   // Folder art first (cheap); embedded cover in a separate try so a bad
@@ -310,7 +322,7 @@ async function indexFile(
     }
   }
 
-  const hints = { title, artist: common.artist || artistName }
+  const hints = { title, artist: common.artist || trackArtistDisplay }
   const embedded = extractEmbeddedLyrics(common.lyrics, hints)
   const sidecar = await readSidecarLyrics(abs, hints)
   const existingLyrics = getLibraryDb()
@@ -337,13 +349,23 @@ async function indexFile(
   const d = getLibraryDb()
   const now = new Date().toISOString()
 
-  d.prepare(
+  const upsertArtist = d.prepare(
     `INSERT INTO artists(id, name, sort_name, album_count, cover_art_id)
      VALUES(?, ?, ?, 0, ?)
      ON CONFLICT(id) DO UPDATE SET
        name = excluded.name,
        cover_art_id = COALESCE(artists.cover_art_id, excluded.cover_art_id)`,
-  ).run(artistId, artistName, artistName.toLowerCase(), coverArtId)
+  )
+  // Full album-artist string (keeps existing album pages) + each credited name.
+  const artistNamesToUpsert = new Map<string, string>()
+  artistNamesToUpsert.set(albumArtistId, albumArtistName)
+  artistNamesToUpsert.set(trackArtistId, primaryTrackArtist)
+  for (const name of [...albumCredits, ...trackCredits]) {
+    artistNamesToUpsert.set(idFrom('artist', name.toLowerCase()), name)
+  }
+  for (const [id, name] of artistNamesToUpsert) {
+    upsertArtist.run(id, name, name.toLowerCase(), coverArtId)
+  }
 
   d.prepare(
     `INSERT INTO albums(id, name, sort_name, artist_id, artist_name, year, genre, song_count, duration, created, cover_art_id, play_count)
@@ -356,8 +378,8 @@ async function indexFile(
     albumId,
     albumName,
     albumName.toLowerCase(),
-    artistId,
-    artistName,
+    albumArtistId,
+    albumArtistName,
     year,
     genre,
     now,
@@ -395,8 +417,8 @@ async function indexFile(
     title,
     albumId,
     albumName,
-    artistId,
-    artistName,
+    trackArtistId,
+    trackArtistDisplay,
     track,
     disc,
     year,

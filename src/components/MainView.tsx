@@ -13,6 +13,7 @@ import { ForYouPage, ForYouRail } from './ForYouRail'
 import { DailyMixPage, DailyMixesRail, MixPage, MixRail } from './MixRail'
 import { RateSwipePage } from './RateSwipe'
 import { MoreByArtistRow } from './MoreByArtistRow'
+import { ArtistCredits } from './ArtistCredits'
 import { SongTable } from './SongTable'
 import { PopularTracksList } from './PopularTracksList'
 import { CoverArt } from './CoverArt'
@@ -1830,17 +1831,15 @@ export function MainView() {
                   </div>
                   <h1>{detailAlbum.name}</h1>
                   <p className="detail-artist">
-                    {detailAlbum.artistId ? (
-                      <button
-                        type="button"
-                        className="linkish"
-                        onClick={() => loadArtist(server, detailAlbum.artistId!)}
-                      >
-                        {detailAlbum.artist}
-                      </button>
-                    ) : (
-                      detailAlbum.artist
-                    )}
+                    {detailAlbum.artist || detailAlbum.displayArtist ? (
+                      <ArtistCredits
+                        display={detailAlbum.displayArtist || detailAlbum.artist}
+                        artists={detailAlbum.artists}
+                        primaryId={detailAlbum.artistId}
+                        primaryName={detailAlbum.artist}
+                        linkClassName="linkish"
+                      />
+                    ) : null}
                   </p>
                   <p className="detail-meta">
                     {[

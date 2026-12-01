@@ -64,6 +64,7 @@ import {
   openArtistPage,
   startRadio,
 } from '../lib/media-actions'
+import { ArtistCredits } from './ArtistCredits'
 import { CoverArt } from './CoverArt'
 import { ExplicitBadge } from './ExplicitBadge'
 import { PlaylistEditor } from './PlaylistEditor'
@@ -2188,14 +2189,22 @@ export function NowPlaying({
                         <span>{displayTitle}</span>
                       </h2>
                       {canOpenArtist ? (
-                        <button
-                          type="button"
-                          className="np-meta-artist np-meta-link"
-                          onClick={openArtist}
-                          aria-label={`View artist ${displayArtist}`}
-                        >
-                          {displayArtist}
-                        </button>
+                        <ArtistCredits
+                          className="np-meta-artist"
+                          linkClassName="np-meta-artist-part"
+                          display={
+                            song.displayArtist ||
+                            identity.artist ||
+                            song.artist ||
+                            displayArtist
+                          }
+                          artists={song.artists}
+                          primaryId={
+                            song.artistId || albumDetail?.artistId || undefined
+                          }
+                          primaryName={song.artist || identity.artist}
+                          onNavigated={handleClose}
+                        />
                       ) : (
                         <p className="np-meta-artist">{displayArtist}</p>
                       )}

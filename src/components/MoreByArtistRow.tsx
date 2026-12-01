@@ -8,10 +8,6 @@ import { AlbumRail } from './HorizontalRail'
 
 type ArtistWithAlbums = Artist & { album?: Album[] }
 
-type AlbumWithArtists = Album & {
-  artists?: { id?: string; name?: string }[]
-}
-
 const VARIOUS = /^(various artists?|various|va|compilations?)$/i
 const FRESH_MS = 10 * 60 * 1000
 
@@ -44,10 +40,13 @@ export function MoreByArtistRow({ album }: { album: Album }) {
   const detailArtist = useLibraryStore((s) => s.detailArtist) as ArtistWithAlbums | null
 
   const primary = useMemo(() => {
-    const a = album as AlbumWithArtists
-    const first = a.artists?.find((x) => x.id)
-    if (a.artistId) return { id: a.artistId, name: a.artist || first?.name || '' }
-    if (first?.id) return { id: first.id, name: first.name || a.artist || '' }
+    const first = album.artists?.find((x) => x.id)
+    if (album.artistId)
+      return {
+        id: album.artistId,
+        name: album.displayArtist || album.artist || first?.name || '',
+      }
+    if (first?.id) return { id: first.id, name: first.name || album.artist || '' }
     return null
   }, [album])
 
