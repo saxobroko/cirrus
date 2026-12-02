@@ -228,11 +228,14 @@ function rankSearchRow<T>(
   if (main === q) return 0
   if (rest.some((r) => r && (`${r} ${main}` === q || `${main} ${r}` === q))) return 1
   if (main.startsWith(q)) return 2
-  if (tokens.every((t) => main.includes(t))) return 3
-  // Exact token across any field (title+artist spanning queries).
-  if (tokens.every((t) => fieldVals.some((f) => normSearch(f).includes(t)))) return 4
-  // Typo / fuzzy word match.
-  if (tokens.every((t) => fieldVals.some((f) => fieldFuzzyHasToken(f, t)))) return 8
+  // Whole-word / prefix / typo via fieldFuzzyHasToken (not mid-word LIKE noise).
+  if (tokens.every((t) => fieldFuzzyHasToken(main, t))) return 3
+  if (tokens.every((t) => fieldVals.some((f) => fieldFuzzyHasToken(f, t)))) {
+    // Prefer title holding at least one content token.
+    const content = tokens.filter((t) => t.length > 2)
+    if (content.some((t) => fieldFuzzyHasToken(main, t))) return 4
+    return 8
+  }
   return 9
 }
 

@@ -213,11 +213,10 @@ export function matchRank(
   // A word begins with the query ("The Lemons")
   if (wordPrefixMatch(main, q)) return 3
   const tokens = q.split(' ').filter(Boolean)
-  if (tokens.every((t) => main.includes(t))) return 4
+  if (tokens.every((t) => fieldHasToken(main, t))) return 4
   if (rest) {
-    const blob = `${main} ${rest}`
-    if (tokens.every((t) => blob.includes(t))) {
-      return tokens.some((t) => main.includes(t)) ? 5 : 7
+    if (tokens.every((t) => fieldHasToken(main, t) || fieldHasToken(rest, t))) {
+      return tokens.some((t) => fieldHasToken(main, t)) ? 5 : 7
     }
   }
   if (main.includes(q)) return 6

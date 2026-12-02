@@ -106,34 +106,55 @@ export function typoDistance(a: string, b: string): number {
   return prev[n]!
 }
 
+/** Glue words — exact whole-word only ("and" must not fuzzy-match "hand"). */
+const EXACT_ONLY = new Set([
+  'and',
+  'the',
+  'for',
+  'with',
+  'from',
+  'feat',
+  'featuring',
+  'vol',
+  'mix',
+  'remix',
+])
+
 /**
  * Whether a query token is a close enough typo of a library word.
- * Short tokens (≤2) stay exact-only.
+ * Short tokens (≤2) and glue words stay exact-only.
  */
 export function tokenFuzzyOk(queryToken: string, word: string): boolean {
   const t = queryToken.toLowerCase()
   const w = word.toLowerCase()
   if (!t || !w) return false
   if (t === w) return true
-  if (t.length <= 2) return false
+  if (t.length <= 2 || EXACT_ONLY.has(t)) return false
   const d = editDistance(t, w)
   if (t.length === 3) return d <= 1
   return d <= 1 || typoDistance(t, w) <= 2
 }
 
-/** Exact substring (normalized) or fuzzy against a whole word in the field. */
+/** Whole-word / prefix / typo match — avoids "gina" hitting inside "original". */
 export function fieldFuzzyHasToken(field: string | null | undefined, token: string): boolean {
   const t = fuzzyNorm(token)
   if (!t) return false
   const f = fuzzyNorm(field)
   if (!f) return false
-  // Short tokens ("i", "a") must be whole words — not letters inside "him".
-  if (t.length <= 2) return fuzzyWords(f).includes(t)
-  if (f.includes(t)) return true
-  const spacelessF = f.replace(/\s+/g, '')
-  const spacelessT = t.replace(/\s+/g, '')
-  if (spacelessF.includes(spacelessT)) return true
-  return fuzzyWords(f).some((w) => tokenFuzzyOk(t, w))
+  const words = fuzzyWords(f)
+  // Short / glue tokens must be whole words — not letters inside "him"/"hand".
+  if (t.length <= 2 || EXACT_ONLY.has(t)) return words.includes(t)
+  if (words.includes(t)) return true
+  // Prefix on a word ("lem" → "lemons"), not mid-word ("gina" ⊄ "original").
+  if (t.length >= 3 && words.some((w) => w.startsWith(t))) return true
+  if (words.some((w) => tokenFuzzyOk(t, w))) return true
+  // Glued queries ("skywalker" vs "sky walker") for longer tokens only.
+  if (t.length >= 5) {
+    const spacelessF = f.replace(/\s+/g, '')
+    const spacelessT = t.replace(/\s+/g, '')
+    if (spacelessF.includes(spacelessT)) return true
+  }
+  return false
 }
 
 /** Every query token must hit some field (exact or fuzzy). */
