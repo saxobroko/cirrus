@@ -90,24 +90,25 @@ function toHex({ r, g, b }: Rgb): string {
 
 /**
  * Score how useful a pixel is as an accent source.
- * Prefers vivid mid-tones; dumps near-black/white and soft skin/wood hues
- * that otherwise collapse the wash into brownish-gold.
+ * Prefers vivid mid-tones; dumps near-black/white, skin/wood, and dark
+ * brick/leather reds that otherwise collapse the wash into mud.
  */
 function pixelAccentScore(r: number, g: number, b: number): number {
   const { h, s, l } = rgbToHsl(r, g, b)
-  if (l < 0.1 || l > 0.9) return 0
-  if (s < 0.12) return 0
-  // Soft peach / wood / skin band — only keep if extremely vivid
-  const skinBand = h >= 12 && h <= 58
-  if (skinBand && s < 0.62) return s * 0.12
-  const mid = 1 - Math.abs(l - 0.5) * 1.1
-  // Magenta/pink first (signature album accents), then cool blues
+  if (l < 0.12 || l > 0.9) return 0
+  if (s < 0.14) return 0
+  // Peach / wood / skin / car-leather — only keep bright pop oranges/reds
+  const earthBand = h <= 55 || h >= 355
+  if (earthBand && !(s > 0.72 && l > 0.42)) return s * 0.08
+  const mid = 1 - Math.abs(l - 0.52) * 1.05
+  // Magenta/pink first (signature album accents); cool blues lightly demoted
+  // so a large moon doesn’t beat a smaller pink shirt.
   let hueBias = 1
-  if (h >= 300 && h <= 350) hueBias = 1.45
-  else if (h >= 280 && h < 300) hueBias = 1.25
-  else if (h >= 190 && h <= 250) hueBias = 1.1
+  if (h >= 300 && h <= 350) hueBias = 2.35
+  else if (h >= 280 && h < 300) hueBias = 1.55
+  else if (h >= 190 && h <= 250) hueBias = 0.78
   // Ultra-vivid colors punch above their pixel count
-  const pop = 0.65 + s * 0.7
+  const pop = 0.65 + s * 0.75
   return s * s * Math.max(0.15, mid) * hueBias * pop
 }
 
@@ -195,7 +196,7 @@ type HueBucket = {
   g: number
   b: number
   weight: number
-  score: number
+  count: number
 }
 
 /** Pick the strongest chromatic hue cluster (not a single lucky pixel). */
@@ -206,7 +207,7 @@ function paletteFromImageData(data: Uint8ClampedArray, size: number): CoverPalet
     g: 0,
     b: 0,
     weight: 0,
-    score: 0,
+    count: 0,
   }))
   let sumR = 0
   let sumG = 0
@@ -236,20 +237,43 @@ function paletteFromImageData(data: Uint8ClampedArray, size: number): CoverPalet
     bucket.g += g * score
     bucket.b += b * score
     bucket.weight += score
-    bucket.score += score
+    bucket.count += 1
   }
 
   let bestIdx = -1
   let bestScore = 0
   for (let i = 0; i < bins; i++) {
-    const bucket = buckets[i]!
-    if (bucket.weight < 0.01) continue
-    // Prefer buckets that are both vivid and meaningfully present
-    const presence = Math.min(1, bucket.weight / 4)
-    const ranked = bucket.score * (0.55 + 0.45 * presence)
+    // Merge ±2 hue neighbors so a pink shirt cluster isn’t beaten by a
+    // slightly larger single blue-moon bin.
+    const members = [
+      i,
+      (i + 1) % bins,
+      (i + 2) % bins,
+      (i + bins - 1) % bins,
+      (i + bins - 2) % bins,
+    ]
+    let weight = 0
+    let count = 0
+    for (const m of members) {
+      weight += buckets[m]!.weight
+      count += buckets[m]!.count
+    }
+    if (count < 6 || weight < 0.01) continue
+    const avg = weight / count
+    const presence = Math.log2(2 + count)
+    const ranked = avg * avg * presence
     if (ranked > bestScore) {
       bestScore = ranked
-      bestIdx = i
+      // Keep the strongest single bin inside the neighborhood as the hue source
+      let peak = i
+      let peakW = buckets[i]!.weight
+      for (const m of members) {
+        if (buckets[m]!.weight > peakW) {
+          peakW = buckets[m]!.weight
+          peak = m
+        }
+      }
+      bestIdx = peak
     }
   }
 
@@ -294,7 +318,7 @@ function paletteFromImageData(data: Uint8ClampedArray, size: number): CoverPalet
 
 const cache = new Map<string, CoverPalette>()
 /** Bump when scoring changes so in-session caches don’t keep muddy washes. */
-const PALETTE_CACHE_VER = 'v4'
+const PALETTE_CACHE_VER = 'v7'
 
 export async function extractCoverPalette(url: string): Promise<CoverPalette | null> {
   const key = `${PALETTE_CACHE_VER}:${url}`
