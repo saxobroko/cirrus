@@ -18,6 +18,8 @@ export interface CoverPalette {
   glow: string
   /** Hue in degrees (0–360) for --tint-h */
   hue: number
+  /** True when the cover is grayscale / too low-chroma to invent a tint */
+  neutral?: boolean
 }
 
 type Rgb = { r: number; g: number; b: number }
@@ -96,20 +98,41 @@ function toHex({ r, g, b }: Rgb): string {
 function pixelAccentScore(r: number, g: number, b: number): number {
   const { h, s, l } = rgbToHsl(r, g, b)
   if (l < 0.12 || l > 0.9) return 0
-  if (s < 0.14) return 0
+  // Ignore weak chroma — JPEG noise on B&W covers must not invent pink
+  if (s < 0.22) return 0
   // Peach / wood / skin / car-leather — only keep bright pop oranges/reds
   const earthBand = h <= 55 || h >= 355
   if (earthBand && !(s > 0.72 && l > 0.42)) return s * 0.08
   const mid = 1 - Math.abs(l - 0.52) * 1.05
-  // Magenta/pink first (signature album accents); cool blues lightly demoted
-  // so a large moon doesn’t beat a smaller pink shirt.
+  // Mild magenta preference (not so strong it tints grayscale covers)
   let hueBias = 1
-  if (h >= 300 && h <= 350) hueBias = 2.35
-  else if (h >= 280 && h < 300) hueBias = 1.55
-  else if (h >= 190 && h <= 250) hueBias = 0.78
-  // Ultra-vivid colors punch above their pixel count
+  if (h >= 300 && h <= 350) hueBias = 1.35
+  else if (h >= 280 && h < 300) hueBias = 1.2
+  else if (h >= 190 && h <= 250) hueBias = 0.92
   const pop = 0.65 + s * 0.75
   return s * s * Math.max(0.15, mid) * hueBias * pop
+}
+
+/** Neutral stage colours for grayscale / near-gray covers. */
+function neutralPaletteFromAverage(avg: Rgb): CoverPalette {
+  const { l } = rgbToHsl(avg.r, avg.g, avg.b)
+  const washL = clamp(0.16 + l * 0.22, 0.15, 0.3)
+  const wash = hslToRgb(0, 0, washL)
+  const bg = hslToRgb(0, 0, 0.06)
+  const accent = hslToRgb(0, 0, 0.62)
+  const strong = hslToRgb(0, 0, 0.78)
+  const softRgb = hslToRgb(0, 0, 0.55)
+  const glow = hslToRgb(0, 0, 0.55)
+  return {
+    accent: toHex(accent),
+    strong: toHex(strong),
+    soft: `rgba(${softRgb.r}, ${softRgb.g}, ${softRgb.b}, 0.14)`,
+    bg: toHex(bg),
+    wash: toHex(wash),
+    glow: `rgba(${glow.r}, ${glow.g}, ${glow.b}, 0.2)`,
+    hue: 0,
+    neutral: true,
+  }
 }
 
 function hueBin(h: number, bins = 24): number {
@@ -213,6 +236,8 @@ function paletteFromImageData(data: Uint8ClampedArray, size: number): CoverPalet
   let sumG = 0
   let sumB = 0
   let n = 0
+  let satSum = 0
+  let chromaPixels = 0
 
   for (let i = 0; i < data.length; i += 4) {
     const a = data[i + 3]
@@ -223,6 +248,9 @@ function paletteFromImageData(data: Uint8ClampedArray, size: number): CoverPalet
     const r = data[i]
     const g = data[i + 1]
     const b = data[i + 2]
+    const { s } = rgbToHsl(r, g, b)
+    satSum += s
+    if (s >= 0.22) chromaPixels++
     const score = pixelAccentScore(r, g, b) * centerWeight(x, y, size)
     sumR += r
     sumG += g
@@ -238,6 +266,22 @@ function paletteFromImageData(data: Uint8ClampedArray, size: number): CoverPalet
     bucket.b += b * score
     bucket.weight += score
     bucket.count += 1
+  }
+
+  const avgRgb: Rgb =
+    n > 0
+      ? {
+          r: Math.round(sumR / n),
+          g: Math.round(sumG / n),
+          b: Math.round(sumB / n),
+        }
+      : { r: 40, g: 40, b: 44 }
+  const meanSat = n > 0 ? satSum / n : 0
+  const chromaFrac = n > 0 ? chromaPixels / n : 0
+
+  // B&W / near-gray covers: never invent a brand colour from noise
+  if (n === 0 || meanSat < 0.07 || chromaFrac < 0.05) {
+    return neutralPaletteFromAverage(avgRgb)
   }
 
   let bestIdx = -1
@@ -258,7 +302,7 @@ function paletteFromImageData(data: Uint8ClampedArray, size: number): CoverPalet
       weight += buckets[m]!.weight
       count += buckets[m]!.count
     }
-    if (count < 6 || weight < 0.01) continue
+    if (count < 8 || weight < 0.05) continue
     const avg = weight / count
     const presence = Math.log2(2 + count)
     const ranked = avg * avg * presence
@@ -277,33 +321,32 @@ function paletteFromImageData(data: Uint8ClampedArray, size: number): CoverPalet
     }
   }
 
-  let best: Rgb
-  if (bestIdx >= 0) {
-    const bucket = buckets[bestIdx]!
-    best = {
-      r: Math.round(bucket.r / bucket.weight),
-      g: Math.round(bucket.g / bucket.weight),
-      b: Math.round(bucket.b / bucket.weight),
-    }
-  } else if (n > 0) {
-    best = {
-      r: Math.round(sumR / n),
-      g: Math.round(sumG / n),
-      b: Math.round(sumB / n),
-    }
-  } else {
-    best = { r: 108, g: 140, b: 255 }
+  if (bestIdx < 0 || bestScore < 0.04) {
+    return neutralPaletteFromAverage(avgRgb)
+  }
+
+  const bucket = buckets[bestIdx]!
+  const best: Rgb = {
+    r: Math.round(bucket.r / bucket.weight),
+    g: Math.round(bucket.g / bucket.weight),
+    b: Math.round(bucket.b / bucket.weight),
   }
 
   const { h, s } = rgbToHsl(best.r, best.g, best.b)
-  // Boost saturation / tune lightness so accents stay readable on dark UI
-  const accent = hslToRgb(h, clamp(Math.max(s, 0.5), 0.5, 0.88), 0.58)
-  const strong = hslToRgb(h, clamp(Math.max(s, 0.45), 0.45, 0.82), 0.72)
-  const softRgb = hslToRgb(h, clamp(Math.max(s, 0.4), 0.4, 0.75), 0.55)
-  const bg = hslToRgb(h, clamp(s * 0.6, 0.18, 0.5), 0.07)
-  // Matte stage wash — muted but still hue-true (old 0.06–0.22 sat read as mud)
-  const wash = hslToRgb(h, clamp(Math.max(s * 0.72, 0.36), 0.36, 0.58), 0.32)
-  const glow = hslToRgb(h, clamp(Math.max(s, 0.45), 0.45, 0.8), 0.55)
+  // Source colour itself is too gray — don’t floor-sat into a fake accent
+  if (s < 0.22) {
+    return neutralPaletteFromAverage(avgRgb)
+  }
+
+  // Tune lightness for dark UI, but only nudge saturation from what’s in the art
+  const accentSat = clamp(s * 1.12, 0.28, 0.88)
+  const washSat = clamp(s * 0.62, 0.2, 0.52)
+  const accent = hslToRgb(h, accentSat, 0.58)
+  const strong = hslToRgb(h, clamp(s * 1.05, 0.28, 0.82), 0.72)
+  const softRgb = hslToRgb(h, clamp(s * 0.95, 0.25, 0.75), 0.55)
+  const bg = hslToRgb(h, clamp(s * 0.45, 0.12, 0.4), 0.07)
+  const wash = hslToRgb(h, washSat, 0.32)
+  const glow = hslToRgb(h, clamp(s * 1.0, 0.28, 0.8), 0.55)
 
   return {
     accent: toHex(accent),
@@ -318,7 +361,7 @@ function paletteFromImageData(data: Uint8ClampedArray, size: number): CoverPalet
 
 const cache = new Map<string, CoverPalette>()
 /** Bump when scoring changes so in-session caches don’t keep muddy washes. */
-const PALETTE_CACHE_VER = 'v8'
+const PALETTE_CACHE_VER = 'v9'
 
 export async function extractCoverPalette(url: string): Promise<CoverPalette | null> {
   const key = `${PALETTE_CACHE_VER}:${url}`

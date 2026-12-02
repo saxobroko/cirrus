@@ -45,7 +45,10 @@ export function DynamicCoverBg() {
         className="app-dynamic-cover-img"
         alt=""
       />
-      <div className="app-dynamic-cover-tint" />
+      <div
+        className="app-dynamic-cover-tint"
+        data-neutral={palette?.neutral ? '1' : undefined}
+      />
       <div className="app-dynamic-cover-veil" />
     </div>
   )

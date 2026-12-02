@@ -980,6 +980,8 @@ export function NowPlaying({
   const [coverExpanded, setCoverExpanded] = useState(false)
   /** Native-safe cover URL for the blurred stage backdrop (not CoverArt). */
   const [backdropSrc, setBackdropSrc] = useState<string | null>(null)
+  /** Grayscale covers skip chromatic tinting of the blur. */
+  const [backdropNeutral, setBackdropNeutral] = useState(false)
   const [closing, setClosing] = useState(false)
   const [followLyrics, setFollowLyrics] = useState(lyricsFollowPref === 'auto')
   const [lyricsFocus, setLyricsFocus] = useState(false)
@@ -1720,10 +1722,12 @@ export function NowPlaying({
   useEffect(() => {
     if (!server || !coverId) {
       setBackdropSrc(null)
+      setBackdropNeutral(false)
       return
     }
     let cancelled = false
     setBackdropSrc(null)
+    setBackdropNeutral(false)
     void (async () => {
       let url = cachedCoverSrc(coverId, 200)
       if (!url && isNativeShell()) {
@@ -1742,6 +1746,7 @@ export function NowPlaying({
       root.style.setProperty('--np-wash', palette.wash)
       root.style.setProperty('--np-wash-soft', palette.glow)
       root.style.setProperty('--np-accent', palette.accent)
+      setBackdropNeutral(Boolean(palette.neutral))
     })()
     return () => {
       cancelled = true
@@ -2066,7 +2071,10 @@ export function NowPlaying({
             decoding="async"
           />
         )}
-        <div className="np-backdrop-tint" />
+        <div
+          className="np-backdrop-tint"
+          data-neutral={backdropNeutral ? '1' : undefined}
+        />
         {visualizerMode !== 'none' && (
           <AudioVisualizer
             isPlaying={isPlaying}

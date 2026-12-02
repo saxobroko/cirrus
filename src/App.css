@@ -2828,6 +2828,12 @@ html.cover-bg .app-shell {
   pointer-events: none;
 }
 
+.app-dynamic-cover-tint[data-neutral='1'] {
+  mix-blend-mode: normal;
+  opacity: 0.22;
+  background: var(--app-wash, #1c1c1e);
+}
+
 @supports not (mix-blend-mode: color) {
   .app-dynamic-cover-tint {
     mix-blend-mode: normal;
@@ -6304,6 +6310,13 @@ html.reduce-motion .intro-splash--exit {
   mix-blend-mode: color;
   opacity: 0.95;
   pointer-events: none;
+}
+
+/* Grayscale / near-gray covers set a neutral accent — don’t recolor the blur */
+.np-backdrop-tint[data-neutral='1'] {
+  mix-blend-mode: normal;
+  opacity: 0.35;
+  background: var(--np-wash, #1c1c1e);
 }
 
 @supports not (mix-blend-mode: color) {
