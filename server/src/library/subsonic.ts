@@ -38,7 +38,13 @@ import { insertListens, setPlayingNow } from '../listens.js'
 import { bucketCoverSize, loadCoverBytes } from './cover-art.js'
 import { splitArtistCreditNames } from './artist-credits.js'
 import { idFrom } from './db.js'
-import { fieldFuzzyHasToken } from './fuzzy-match.js'
+import {
+  fieldFuzzyHasToken,
+  fuzzyScore,
+  fuzzyWords,
+  isExactOnlyToken,
+  tokenFuzzyOk,
+} from './fuzzy-match.js'
 import { expandSearchToken, scanFuzzyRows } from './word-index.js'
 
 function saveSongLyrics(songId: string, stored: StoredLyrics) {
@@ -217,6 +223,32 @@ function searchWhere(
   return { where, args }
 }
 
+/** How close content tokens are to words in the title (lower = better). */
+function rowTypoScore(
+  fieldVals: (string | null)[],
+  tokens: string[],
+): number {
+  const content = tokens.filter((t) => !isExactOnlyToken(t))
+  if (!content.length) return 0
+  let total = 0
+  for (const t of content) {
+    let best = 40
+    for (const f of fieldVals) {
+      for (const w of fuzzyWords(f)) {
+        if (w === t) {
+          best = 0
+          break
+        }
+        if (!tokenFuzzyOk(t, w)) continue
+        best = Math.min(best, fuzzyScore(t, w))
+      }
+      if (best === 0) break
+    }
+    total += best
+  }
+  return total
+}
+
 function rankSearchRow<T>(
   row: T,
   q: string,
@@ -264,12 +296,16 @@ function runTokenSearch<T>(
       Math.max(count * 10, 200),
     ) as T[]
   return rows
-    .map((row) => ({
-      row,
-      r: rankSearchRow(row, q, tokens, fields),
-      len: normSearch(fields(row)[0]).length,
-    }))
-    .sort((a, b) => a.r - b.r || a.len - b.len)
+    .map((row) => {
+      const fieldVals = fields(row)
+      return {
+        row,
+        r: rankSearchRow(row, q, tokens, fields),
+        typo: rowTypoScore(fieldVals, tokens),
+        len: normSearch(fieldVals[0]).length,
+      }
+    })
+    .sort((a, b) => a.r - b.r || a.typo - b.typo || a.len - b.len)
     .slice(0, count)
     .map((x) => x.row)
 }
@@ -288,12 +324,16 @@ function mergeRanked<T extends { id: string }>(
     }
   }
   return [...byId.values()]
-    .map((row) => ({
-      row,
-      r: rankSearchRow(row, q, tokens, fields),
-      len: normSearch(fields(row)[0]).length,
-    }))
-    .sort((a, b) => a.r - b.r || a.len - b.len)
+    .map((row) => {
+      const fieldVals = fields(row)
+      return {
+        row,
+        r: rankSearchRow(row, q, tokens, fields),
+        typo: rowTypoScore(fieldVals, tokens),
+        len: normSearch(fieldVals[0]).length,
+      }
+    })
+    .sort((a, b) => a.r - b.r || a.typo - b.typo || a.len - b.len)
     .slice(0, count)
     .map((x) => x.row)
 }

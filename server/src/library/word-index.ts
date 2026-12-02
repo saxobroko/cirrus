@@ -6,10 +6,12 @@ import {
   editDistance,
   fieldFuzzyHasToken,
   fuzzyNorm,
+  fuzzyScore,
   fuzzyWords,
   isExactOnlyToken,
+  sharedPrefixLen,
+  suggestionWorthy,
   tokenFuzzyOk,
-  typoDistance,
 } from './fuzzy-match.js'
 
 type WordBuckets = Map<number, string[]>
@@ -88,8 +90,8 @@ export function invalidateWordIndex() {
 }
 
 /**
- * Mild typo synonyms (mostly 1-edit). Always includes the original token.
- * Caps extras so SQL stays small — deep typos use scanFuzzyRows instead.
+ * Mild typo synonyms for SQL. Always includes the original token.
+ * Longer tokens also allow 2-edit stem matches (escatosm→escapism).
  */
 export function expandSearchToken(token: string, limit = 8): string[] {
   const t = token.toLowerCase().trim()
@@ -100,8 +102,8 @@ export function expandSearchToken(token: string, limit = 8): string[] {
   const out: string[] = [t]
   const seen = new Set([t])
   const map = buckets!
-  const minLen = Math.max(3, t.length - 1)
-  const maxLen = t.length + 1
+  const minLen = Math.max(3, t.length - 2)
+  const maxLen = t.length + 2
   type Hit = { w: string; score: number }
   const hits: Hit[] = []
   for (let len = minLen; len <= maxLen; len++) {
@@ -109,12 +111,12 @@ export function expandSearchToken(token: string, limit = 8): string[] {
     if (!list) continue
     for (const w of list) {
       if (seen.has(w)) continue
-      // Only mild typos in SQL expansion — keeps synonym lists small/precise.
       const ed = editDistance(t, w)
-      if (ed > 1) continue
+      // 1-edit always; 2-edit only with a shared stem so Escape≠escatosm.
+      if (ed > 2) continue
+      if (ed === 2 && (t.length < 6 || sharedPrefixLen(t, w) < 3)) continue
       if (!tokenFuzzyOk(t, w)) continue
-      const score = typoDistance(t, w) * 10 + ed
-      hits.push({ w, score })
+      hits.push({ w, score: fuzzyScore(t, w) })
     }
   }
   hits.sort((a, b) => a.score - b.score || a.w.localeCompare(b.w))
@@ -149,9 +151,8 @@ export function bestFuzzyWord(token: string): string | null {
     const list = map.get(len)
     if (!list) continue
     for (const w of list) {
-      if (!tokenFuzzyOk(t, w)) continue
-      const score =
-        typoDistance(t, w) * 10 + editDistance(t, w) + Math.abs(w.length - t.length) * 0.25
+      if (!suggestionWorthy(t, w)) continue
+      const score = fuzzyScore(t, w)
       if (score < bestScore) {
         bestScore = score
         best = w
@@ -195,24 +196,23 @@ export function suggestCorrections(query: string, limit = 3): string[] {
   }
   if (changed) push(corrected.join(' '))
 
-  // Extra single-token alternatives for the longest content token.
-  const content = [...tokens].filter((t) => !isExactOnlyToken(t)).sort((a, b) => b.length - a.length)
+  // Extra alternatives for the longest content token (stem-similar only).
+  const content = [...tokens]
+    .filter((t) => !isExactOnlyToken(t))
+    .sort((a, b) => b.length - a.length)
   const focus = content[0]
-  if (focus) {
+  if (focus && focus.length >= 5) {
     ensureIndex()
     const map = buckets!
     const alts: { w: string; score: number }[] = []
     for (let len = Math.max(3, focus.length - 2); len <= focus.length + 2; len++) {
       for (const w of map.get(len) ?? []) {
-        if (w === focus || !tokenFuzzyOk(focus, w)) continue
-        alts.push({
-          w,
-          score: typoDistance(focus, w) * 10 + editDistance(focus, w),
-        })
+        if (w === focus || !suggestionWorthy(focus, w)) continue
+        alts.push({ w, score: fuzzyScore(focus, w) })
       }
     }
     alts.sort((a, b) => a.score - b.score || a.w.localeCompare(b.w))
-    for (const a of alts.slice(0, 4)) {
+    for (const a of alts.slice(0, 3)) {
       const next = tokens.map((t) => (t === focus ? a.w : t)).join(' ')
       push(next)
       if (out.length >= limit) break

@@ -1,5 +1,12 @@
 import type { Album, Artist, SearchResult, Song } from '../api/types'
-import { fieldFuzzyHasToken, fieldsFuzzyMatchTokens } from './fuzzy-match'
+import {
+  fieldFuzzyHasToken,
+  fieldsFuzzyMatchTokens,
+  fuzzyScore,
+  fuzzyWords,
+  isExactOnlyToken,
+  tokenFuzzyOk,
+} from './fuzzy-match'
 
 /** Treat & as "and", then collapse whitespace so "Sky Walker" ≡ "skywalker". */
 export function spaceless(s: string | null | undefined): string {
@@ -220,8 +227,25 @@ export function matchRank(
     }
   }
   if (main.includes(q)) return 6
-  // Typo-tolerant: below exact contains ranks.
-  if (fieldsFuzzyMatchTokens([primary, secondary], tokens)) return 8
+  // Typo-tolerant: below exact contains ranks; closer typos sort first.
+  if (fieldsFuzzyMatchTokens([primary, secondary], tokens)) {
+    const content = tokens.filter((t) => !isExactOnlyToken(t))
+    let typo = 0
+    for (const t of content) {
+      let best = 40
+      for (const w of fuzzyWords(`${primary || ''} ${secondary || ''}`)) {
+        if (w === t) {
+          best = 0
+          break
+        }
+        if (!tokenFuzzyOk(t, w)) continue
+        best = Math.min(best, fuzzyScore(t, w))
+      }
+      typo += best
+    }
+    // 8.0–8.9 band so Escapism (low typo) beats Escape (high/no match).
+    return 8 + Math.min(0.9, typo / 50)
+  }
   return 99
 }
 
