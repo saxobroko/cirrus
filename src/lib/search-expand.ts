@@ -212,8 +212,15 @@ export function matchRank(
   if (main === q) return 0
   const rest = normMatch(secondary)
   if (rest && (`${rest} ${main}` === q || `${main} ${rest}` === q)) return 1
+  // Dual titles ("Angel Numbers / Ten Toes") — segment equals the query.
+  const segments = main.split(/\s*\/\s*/).map((s) => s.trim()).filter(Boolean)
+  if (segments.some((s) => s === q)) return 2
   // Title/name begins with the query ("Lemons" for "lem")
-  if (main.startsWith(q)) return 2
+  if (main.startsWith(q)) {
+    const restTitle = main.slice(q.length).trim()
+    if (!restTitle || restTitle.startsWith('(') || restTitle.startsWith('[')) return 2
+    return 3
+  }
   // Typed past a full name ("lemons remix" while title is "Lemons") — not
   // q.startsWith(main) alone, which wrongly boosted "Le" for query "Lem".
   if (q.startsWith(`${main} `)) return 2

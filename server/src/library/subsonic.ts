@@ -45,7 +45,7 @@ import {
   isExactOnlyToken,
   tokenFuzzyOk,
 } from './fuzzy-match.js'
-import { expandSearchToken, scanFuzzyRows } from './word-index.js'
+import { expandSearchToken, scanFuzzyRows, suggestCorrections } from './word-index.js'
 
 function saveSongLyrics(songId: string, stored: StoredLyrics) {
   getLibraryDb()
@@ -259,13 +259,22 @@ function rankSearchRow<T>(
   const [main, ...rest] = fieldVals.map(normSearch)
   if (main === q) return 0
   if (rest.some((r) => r && (`${r} ${main}` === q || `${main} ${r}` === q))) return 1
-  if (main.startsWith(q)) return 2
+  // Dual titles ("Angel Numbers / Ten Toes") — segment equals the query.
+  const segments = main.split(/\s*\/\s*/).map((s) => s.trim()).filter(Boolean)
+  if (segments.some((s) => s === q)) return 2
+  // Title starts with the query as a whole phrase; extra words rank worse
+  // so "Ten Toes" / "Ten Toes (Remix)" beat "Ten Toes Down".
+  if (main.startsWith(q)) {
+    const restTitle = main.slice(q.length).trim()
+    if (!restTitle || restTitle.startsWith('(') || restTitle.startsWith('[')) return 2
+    return 3
+  }
   // Whole-word / prefix / typo via fieldFuzzyHasToken (not mid-word LIKE noise).
-  if (tokens.every((t) => fieldFuzzyHasToken(main, t))) return 3
+  if (tokens.every((t) => fieldFuzzyHasToken(main, t))) return 4
   if (tokens.every((t) => fieldVals.some((f) => fieldFuzzyHasToken(f, t)))) {
     // Prefer title holding at least one content token.
     const content = tokens.filter((t) => t.length > 2)
-    if (content.some((t) => fieldFuzzyHasToken(main, t))) return 4
+    if (content.some((t) => fieldFuzzyHasToken(main, t))) return 5
     return 8
   }
   return 9
@@ -356,16 +365,40 @@ function searchRows<T extends { id: string }>(
   const q = normSearch(query)
   const exactGroups = tokens.map((t) => [t])
   const exact = runTokenSearch(table, columns, query, tokens, exactGroups, count, fields)
-  const strong = exact.some((row) => rankSearchRow(row, q, tokens, fields) <= 3)
+  // Ranks 0–4: exact / segment / starts-with / all tokens in title.
+  const strong = exact.some((row) => rankSearchRow(row, q, tokens, fields) <= 4)
   if (strong) return exact
+
+  // Phrase rewrite ("tin toes" → "ten toes") as exact before synonym flood.
+  // Rank against the rewritten query so "… / Ten Toes" beats "Ten Toes Down".
+  const rewritten = suggestCorrections(query, 1)[0]
+  let corrected: T[] = []
+  if (rewritten && normSearch(rewritten) !== q) {
+    const cq = normSearch(rewritten)
+    const cTokens = cq.split(' ').filter(Boolean).slice(0, 12)
+    if (cTokens.length) {
+      corrected = runTokenSearch(
+        table,
+        columns,
+        rewritten,
+        cTokens,
+        cTokens.map((t) => [t]),
+        count,
+        fields,
+      )
+      if (corrected.some((row) => rankSearchRow(row, cq, cTokens, fields) <= 4)) {
+        return mergeRanked([corrected, exact], cq, cTokens, fields, count)
+      }
+    }
+  }
 
   const fuzzyGroups = tokens.map((t) => expandSearchToken(t))
   const mild = fuzzyGroups.some((g) => g.length > 1)
     ? runTokenSearch(table, columns, query, tokens, fuzzyGroups, count, fields)
     : []
-  const mildMerged = mergeRanked([exact, mild], q, tokens, fields, count)
-  // Only skip the full scan when a title-level exact match already exists.
-  if (mildMerged.some((row) => rankSearchRow(row, q, tokens, fields) <= 3)) {
+  const mildMerged = mergeRanked([corrected, exact, mild], q, tokens, fields, count)
+  // Only skip the full scan when a title-level match already exists.
+  if (mildMerged.some((row) => rankSearchRow(row, q, tokens, fields) <= 4)) {
     return mildMerged
   }
 

@@ -1126,8 +1126,13 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       let correctedTo: string | null = null
       let suggestions = await suggestPromise
       let r = mergeSearchResults(remote, gatherLocal(query))
-      // Empty / weak hit → retry with top spellcheck rewrite ("escatism" → "escapism").
-      if (searchResultEmpty(r) && suggestions[0]) {
+      // Empty / weak hit → retry with top spellcheck rewrite
+      // ("escatism" → "escapism", "tin toes" → "ten toes").
+      const bestSongRank = (r.song ?? []).reduce(
+        (best, s) => Math.min(best, matchRank(s.title, query, s.artist)),
+        99,
+      )
+      if (suggestions[0] && (searchResultEmpty(r) || bestSongRank >= 8)) {
         const alt = suggestions[0]!
         const altRemote = await search3(config, alt, count).catch(() => remote)
         const altMerged = mergeSearchResults(altRemote, gatherLocal(alt))

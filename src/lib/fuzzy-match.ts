@@ -156,13 +156,22 @@ export function tokenFuzzyOk(queryToken: string, word: string): boolean {
   if (t.length <= 2 || EXACT_ONLY.has(t)) return false
   if (Math.abs(t.length - w.length) > 2) return false
   const d = editDistance(t, w)
-  if (d <= 1) return true
+  if (d <= 1) {
+    // Short tokens: substitution only (tin→ten). Deleting a letter would
+    // make "tin" match "in" and hit most of the library.
+    if (t.length <= 4) return t.length === w.length
+    return true
+  }
   const td = typoDistance(t, w)
   if (td > 2) return false
-  // Short tokens: only first-letter fat-finger beyond 1 edit (gina→him).
-  // Do NOT accept arbitrary td≤2 — that made "toes" match half the library.
-  if (t.length <= 4) {
-    return adjacent(t[0]!, w[0]!) && Math.abs(t.length - w.length) <= 1
+  // 3-letter tokens: stop at 1-sub (tin→ten). A looser first-letter path
+  // made "tin" match hundreds of neighbors (fan/fab/…) and flooded search.
+  if (t.length <= 3) return false
+  // 4-letter: real first-letter slip only (gina→him), not same-first (toes→the).
+  if (t.length === 4) {
+    const a = t[0]!
+    const b = w[0]!
+    return a !== b && adjacent(a, b) && Math.abs(t.length - w.length) <= 1
   }
   if (sharedPrefixLen(t, w) >= 3) return true
   return adjacent(t[0]!, w[0]!)
