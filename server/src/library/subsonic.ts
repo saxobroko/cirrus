@@ -172,34 +172,13 @@ async function resolveSongLyrics(song: SongRow): Promise<StoredLyrics | null> {
 
 type AuthResult = UserRecord | null
 
-/** Lowercase, treat & as "and", collapse whitespace. */
+/** Lowercase, treat & as "and", collapse whitespace — so "Him and I" hits "Him & I". */
 const normSearch = (s: string | null | undefined) =>
   (s || '')
     .toLowerCase()
     .replace(/&/g, ' and ')
     .replace(/\s+/g, ' ')
     .trim()
-
-/** Drop filler words when real content remains ("Him and I" → him, i). */
-const SEARCH_STOP = new Set([
-  'a',
-  'an',
-  'the',
-  'and',
-  'or',
-  'of',
-  'feat',
-  'ft',
-  'featuring',
-  'with',
-])
-
-function searchTokens(query: string): string[] {
-  const raw = normSearch(query).split(' ').filter(Boolean).slice(0, 12)
-  if (!raw.length) return []
-  const content = raw.filter((t) => !SEARCH_STOP.has(t))
-  return content.length ? content : raw
-}
 
 /**
  * Every word must appear in some column (so "arizona annie" spans artist + title);
@@ -212,7 +191,7 @@ function searchRows<T>(
   count: number,
   fields: (row: T) => (string | null)[],
 ): T[] {
-  const tokens = searchTokens(query)
+  const tokens = normSearch(query).split(' ').filter(Boolean).slice(0, 12)
   if (!tokens.length) return []
   const like = (t: string) => `%${t.replace(/[\\%_]/g, (c) => `\\${c}`)}%`
   // Normalize &→and in SQL so "Him and I" hits title "Him & I".

@@ -1,8 +1,11 @@
 import type { Album, Artist, SearchResult, Song } from '../api/types'
 
-/** Collapse whitespace so "Sky Walker" compares equal to "skywalker". */
+/** Treat & as "and", then collapse whitespace so "Sky Walker" ≡ "skywalker". */
 export function spaceless(s: string | null | undefined): string {
-  return (s || '').toLowerCase().replace(/\s+/g, '')
+  return (s || '')
+    .toLowerCase()
+    .replace(/&/g, 'and')
+    .replace(/\s+/g, '')
 }
 
 /**
@@ -63,11 +66,9 @@ export function matchesSpacelessTokens(
   item: { name?: string; title?: string; artist?: string; album?: string },
   query: string,
 ): boolean {
-  const tokens = query
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .map((t) => t.replace(/\s+/g, ''))
+  const tokens = normMatch(query)
+    .split(' ')
+    .map((t) => spaceless(t))
     .filter(Boolean)
   if (!tokens.length) return false
   const fields = fieldsOf(item).map(spaceless)
@@ -76,8 +77,13 @@ export function matchesSpacelessTokens(
 
 export type SearchEntityKind = 'artist' | 'album' | 'song' | 'playlist'
 
+/** Lowercase, treat & as "and", collapse whitespace — mirrors server searchRows. */
 const normMatch = (s: string | null | undefined) =>
-  (s || '').toLowerCase().replace(/\s+/g, ' ').trim()
+  (s || '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/\s+/g, ' ')
+    .trim()
 
 /** True when any whitespace/punct-separated word starts with `q`. */
 function wordPrefixMatch(main: string, q: string): boolean {

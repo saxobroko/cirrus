@@ -7,6 +7,7 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { DATA_DIR, ensureDataDir } from '../db.js'
+import { splitArtistCreditNames } from './artist-credits.js'
 
 export const MUSIC_PATHS = (process.env.CIRRUS_MUSIC_PATH || '/music')
   .split(/[:;]/)
@@ -297,10 +298,56 @@ export function songsForAlbum(albumId: string): SongRow[] {
 }
 
 export function albumsForArtist(artistId: string): AlbumRow[] {
-  return getLibraryDb()
+  const d = getLibraryDb()
+  const owned = d
     .prepare(
       `SELECT * FROM albums WHERE artist_id = ?
        ORDER BY COALESCE(year, 9999), sort_name`,
     )
     .all(artistId) as AlbumRow[]
+
+  const artist = getArtistById(artistId)
+  if (!artist?.name?.trim()) return owned
+
+  // Also surface albums where this artist is only on the track credit
+  // (e.g. Halsey on "G‐Eazy & Halsey" while albumartist stays G‐Eazy).
+  const escapeLike = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`)
+  const candidates = d
+    .prepare(
+      `SELECT DISTINCT a.*
+       FROM albums a
+       JOIN songs s ON s.album_id = a.id
+       WHERE (a.artist_id IS NULL OR a.artist_id != ?)
+         AND (
+           s.artist_id = ?
+           OR s.artist_name LIKE ? ESCAPE '\\'
+         )`,
+    )
+    .all(artistId, artistId, `%${escapeLike(artist.name)}%`) as AlbumRow[]
+
+  if (!candidates.length) return owned
+
+  const nameKey = artist.name.trim().toLowerCase()
+  const featured: AlbumRow[] = []
+  for (const album of candidates) {
+    const songs = songsForAlbum(album.id)
+    const creditsThisArtist = songs.some((s) => {
+      if (s.artist_id === artistId) return true
+      return splitArtistCreditNames(s.artist_name).some(
+        (n) => n.trim().toLowerCase() === nameKey,
+      )
+    })
+    if (creditsThisArtist) featured.push(album)
+  }
+
+  if (!featured.length) return owned
+
+  const byId = new Map<string, AlbumRow>()
+  for (const a of [...owned, ...featured]) byId.set(a.id, a)
+  return [...byId.values()].sort((a, b) => {
+    const ya = a.year ?? 9999
+    const yb = b.year ?? 9999
+    if (ya !== yb) return ya - yb
+    return a.sort_name.localeCompare(b.sort_name)
+  })
 }
