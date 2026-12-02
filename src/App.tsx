@@ -7,7 +7,7 @@ import { useLibraryStore, type ViewId } from './stores/library'
 import { useEnrichmentStore } from './stores/enrichment'
 import {
   applyAccent,
-  applyCoverBlur,
+  applyCoverBackdrop,
   usePrefsStore,
 } from './stores/prefs'
 import { ping } from './api/subsonic'
@@ -166,6 +166,7 @@ export default function App() {
   const reduceMotion = usePrefsStore((s) => s.reduceMotion)
   const livelyUi = usePrefsStore((s) => s.livelyUi)
   const coverBlur = usePrefsStore((s) => s.coverBlur)
+  const coverZoom = usePrefsStore((s) => s.coverZoom)
   const denseLists = usePrefsStore((s) => s.denseLists)
   const enrichmentEnabled = usePrefsStore((s) => s.enrichmentEnabled)
   const warmLibrary = useLibraryStore((s) => s.warmLibrary)
@@ -284,8 +285,8 @@ export default function App() {
   }, [reduceMotion, livelyUi, denseLists])
 
   useEffect(() => {
-    applyCoverBlur(coverBlur)
-  }, [coverBlur])
+    applyCoverBackdrop(coverBlur, coverZoom)
+  }, [coverBlur, coverZoom])
 
   useEffect(() => {
     useEnrichmentStore.getState().setEnabled(enrichmentEnabled)

@@ -224,6 +224,11 @@ export interface PrefsState {
    * 0 = sharp cover wash; ~60 matches the previous default.
    */
   coverBlur: number
+  /**
+   * How zoomed the backdrop cover is, as a viewport multiple (100–250).
+   * 150 ≈ previous app wash (`150vw`/`150vh`); higher = tighter crop.
+   */
+  coverZoom: number
   /** Keep screen awake while playing (Wake Lock) */
   keepAwake: boolean
   /** Show queue panel when a track is playing (desktop) */
@@ -291,6 +296,7 @@ export interface PrefsState {
   setDenseLists: (v: boolean) => void
   setLivelyUi: (v: boolean) => void
   setCoverBlur: (v: number) => void
+  setCoverZoom: (v: number) => void
   setKeepAwake: (v: boolean) => void
   setShowQueueHint: (v: boolean) => void
   setLyricsFollow: (v: LyricsFollow) => void
@@ -375,6 +381,7 @@ const CLOUD_KEYS = [
   'denseLists',
   'livelyUi',
   'coverBlur',
+  'coverZoom',
   'keepAwake',
   'showQueueHint',
   'lyricsFollow',
@@ -444,6 +451,7 @@ function applyCloudPrefs(prefs: Record<string, unknown>) {
   if (typeof prefs.denseLists === 'boolean') patch.denseLists = prefs.denseLists
   if (typeof prefs.livelyUi === 'boolean') patch.livelyUi = prefs.livelyUi
   if (typeof prefs.coverBlur === 'number') patch.coverBlur = clampCoverBlur(prefs.coverBlur)
+  if (typeof prefs.coverZoom === 'number') patch.coverZoom = clampCoverZoom(prefs.coverZoom)
   if (typeof prefs.keepAwake === 'boolean') patch.keepAwake = prefs.keepAwake
   if (typeof prefs.losslessOnLan === 'boolean') patch.losslessOnLan = prefs.losslessOnLan
   if (typeof prefs.showQueueHint === 'boolean')
@@ -499,10 +507,17 @@ function clampDb(v: number): number {
   return Number.isFinite(v) ? Math.max(-15, Math.min(15, v)) : 0
 }
 
-/** Cover backdrop blur in px — soft floor keeps wash readable at 0. */
+/** Cover backdrop blur in px. */
 export function clampCoverBlur(v: number): number {
   if (!Number.isFinite(v)) return 60
   return Math.max(0, Math.min(100, Math.round(v)))
+}
+
+/** Cover backdrop zoom as a viewport % (100 = fill, 150 = default crop). */
+export function clampCoverZoom(v: number): number {
+  if (!Number.isFinite(v)) return 150
+  // Snap to 5s so the slider and cloud prefs stay tidy
+  return Math.max(100, Math.min(250, Math.round(v / 5) * 5))
 }
 
 function mergeHomeSections(incoming: HomeSectionConfig[]): HomeSectionConfig[] {
@@ -546,6 +561,7 @@ export const usePrefsStore = create<PrefsState>()(
       denseLists: false,
       livelyUi: true,
       coverBlur: 60,
+      coverZoom: 150,
       keepAwake: false,
       showQueueHint: true,
       lyricsFollow: 'auto',
@@ -623,6 +639,10 @@ export const usePrefsStore = create<PrefsState>()(
       },
       setCoverBlur: (coverBlur) => {
         set({ coverBlur: clampCoverBlur(coverBlur) })
+        schedulePush()
+      },
+      setCoverZoom: (coverZoom) => {
+        set({ coverZoom: clampCoverZoom(coverZoom) })
         schedulePush()
       },
       setKeepAwake: (keepAwake) => {
@@ -799,6 +819,7 @@ export const usePrefsStore = create<PrefsState>()(
         denseLists: s.denseLists,
         livelyUi: s.livelyUi,
         coverBlur: s.coverBlur,
+        coverZoom: s.coverZoom,
         keepAwake: s.keepAwake,
         showQueueHint: s.showQueueHint,
         lyricsFollow: s.lyricsFollow,
@@ -833,13 +854,56 @@ export function applyAccent(accent: AccentId) {
   root.dataset.accent = accent
 }
 
-/** Apply cover backdrop blur CSS vars (app wash + Now Playing). */
+/**
+ * Apply cover backdrop CSS vars (blur, zoom, opacity).
+ * Avoids `blur(0)` — WKWebView often composites that as a white sheet —
+ * and darkens the wash when blur is low so light covers don't blow out.
+ */
 export function applyCoverBlur(px: number) {
-  const blur = clampCoverBlur(px)
+  applyCoverBackdrop(px, usePrefsStore.getState().coverZoom)
+}
+
+export function applyCoverZoom(zoom: number) {
+  applyCoverBackdrop(usePrefsStore.getState().coverBlur, zoom)
+}
+
+export function applyCoverBackdrop(blurPx: number, zoomPct: number) {
+  const blur = clampCoverBlur(blurPx)
+  const zoom = clampCoverZoom(zoomPct)
+  const npBlur = Math.round(blur * 0.8)
+  const npZoom = Math.round(zoom * (160 / 150))
+  // Keep the classic look at default blur (60). Only darken when blur is
+  // very low — sharp light covers can otherwise blow out to a white sheet.
+  const low = Math.max(0, (25 - blur) / 25) // 1 at 0px, 0 at ≥25px
+  const coverOpacity = (0.4 - 0.22 * low).toFixed(3)
+  const npOpacity = (0.85 - 0.3 * low).toFixed(3)
+  const veilBoost = (0.45 * low).toFixed(3)
+
   const root = document.documentElement
   root.style.setProperty('--cover-blur', `${blur}px`)
-  // NP historically sat ~80% of the app wash blur
-  root.style.setProperty('--np-cover-blur', `${Math.round(blur * 0.8)}px`)
+  root.style.setProperty('--np-cover-blur', `${npBlur}px`)
+  // Omit blur() entirely at 0 — `blur(0px)` whites out large layers on iOS
+  root.style.setProperty(
+    '--cover-blur-filter',
+    blur > 0 ? `blur(${blur}px) saturate(1.25)` : 'saturate(1.25)',
+  )
+  root.style.setProperty(
+    '--np-cover-blur-filter',
+    npBlur > 0
+      ? `blur(${npBlur}px) saturate(1.55) brightness(0.85)`
+      : 'saturate(1.55) brightness(0.72)',
+  )
+  root.style.setProperty(
+    '--np-cover-blur-filter-calm',
+    npBlur > 0
+      ? `blur(${Math.max(1, Math.round(npBlur * 0.67))}px) saturate(1.35) brightness(0.8)`
+      : 'saturate(1.35) brightness(0.7)',
+  )
+  root.style.setProperty('--cover-zoom', String(zoom))
+  root.style.setProperty('--np-cover-zoom', String(npZoom))
+  root.style.setProperty('--cover-img-opacity', coverOpacity)
+  root.style.setProperty('--np-cover-img-opacity', npOpacity)
+  root.style.setProperty('--cover-veil-extra', veilBoost)
 }
 
 export function streamMaxBitRate(quality: StreamQuality): number | undefined {

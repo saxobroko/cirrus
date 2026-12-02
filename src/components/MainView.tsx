@@ -2636,6 +2636,28 @@ export function MainView() {
               </div>
             </div>
 
+            <div className={`prefs-row prefs-row--stack ${!prefs.livelyUi ? 'prefs-row--dim' : ''}`}>
+              <div className="prefs-label">
+                <strong>Background zoom</strong>
+                <span>
+                  How tightly the cover is cropped in the wash — higher zooms in
+                </span>
+              </div>
+              <div className="prefs-slider-row">
+                <input
+                  type="range"
+                  className="prefs-slider"
+                  min={100}
+                  max={250}
+                  step={5}
+                  value={prefs.coverZoom}
+                  aria-valuetext={`${prefs.coverZoom} percent`}
+                  onChange={(e) => prefs.setCoverZoom(Number(e.target.value))}
+                />
+                <span className="prefs-slider-value">{prefs.coverZoom}%</span>
+              </div>
+            </div>
+
             <label className="prefs-toggle">
               <div className="prefs-label">
                 <strong>Reduce motion</strong>

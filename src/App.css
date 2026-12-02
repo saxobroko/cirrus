@@ -2802,25 +2802,34 @@ html.cover-bg .app-shell {
   position: absolute;
   left: 50%;
   top: 38%;
-  width: max(150vw, 150vh);
-  height: max(150vw, 150vh);
+  width: max(
+    calc(var(--cover-zoom, 150) * 1vw),
+    calc(var(--cover-zoom, 150) * 1vh)
+  );
+  height: max(
+    calc(var(--cover-zoom, 150) * 1vw),
+    calc(var(--cover-zoom, 150) * 1vh)
+  );
   max-width: none;
   margin: 0;
   transform: translate(-50%, -50%);
   object-fit: cover;
-  filter: blur(var(--cover-blur, 60px)) saturate(1.25);
-  opacity: 0.4;
+  /* Prefer --cover-blur-filter (omits blur(0) on iOS); fall back for older builds */
+  filter: var(--cover-blur-filter, blur(var(--cover-blur, 60px)) saturate(1.25));
+  opacity: var(--cover-img-opacity, 0.4);
 }
 
 .app-dynamic-cover-veil {
   position: absolute;
   inset: 0;
-  /* Keep the bottom readable without crushing the wash to pure black */
+  /* Keep the bottom readable without crushing the wash to pure black.
+     --cover-veil-extra darkens further when blur is low so sharp light
+     covers don't blow out to a white screen. */
   background: linear-gradient(
     180deg,
-    rgba(0, 0, 0, 0.1) 0%,
-    rgba(0, 0, 0, 0.18) 50%,
-    rgba(0, 0, 0, 0.28) 100%
+    rgba(0, 0, 0, calc(0.1 + var(--cover-veil-extra, 0) * 0.35)) 0%,
+    rgba(0, 0, 0, calc(0.18 + var(--cover-veil-extra, 0) * 0.45)) 50%,
+    rgba(0, 0, 0, calc(0.28 + var(--cover-veil-extra, 0) * 0.5)) 100%
   );
 }
 
@@ -6240,19 +6249,31 @@ html.reduce-motion .intro-splash--exit {
   position: absolute;
   left: 50%;
   top: 40%;
-  width: max(160vw, 160vh);
-  height: max(160vw, 160vh);
+  width: max(
+    calc(var(--np-cover-zoom, 160) * 1vw),
+    calc(var(--np-cover-zoom, 160) * 1vh)
+  );
+  height: max(
+    calc(var(--np-cover-zoom, 160) * 1vw),
+    calc(var(--np-cover-zoom, 160) * 1vh)
+  );
   max-width: none;
   margin: 0;
   transform: translate(-50%, -50%);
   object-fit: cover;
-  filter: blur(var(--np-cover-blur, 48px)) saturate(1.55) brightness(0.85);
-  opacity: 0.85;
+  filter: var(
+    --np-cover-blur-filter,
+    blur(var(--np-cover-blur, 48px)) saturate(1.55) brightness(0.85)
+  );
+  opacity: var(--np-cover-img-opacity, 0.85);
   will-change: transform, filter;
 }
 
 .reduce-motion .np-backdrop-img {
-  filter: blur(calc(var(--np-cover-blur, 48px) * 0.67)) saturate(1.35) brightness(0.8);
+  filter: var(
+    --np-cover-blur-filter-calm,
+    blur(calc(var(--np-cover-blur, 48px) * 0.67)) saturate(1.35) brightness(0.8)
+  );
   opacity: 0.7;
 }
 
@@ -8945,11 +8966,14 @@ button.np-meta-link:active {
   position: absolute;
   left: 50%;
   top: 42%;
-  width: min(160vw, 980px);
-  height: min(160vw, 980px);
+  width: min(calc(var(--np-cover-zoom, 160) * 1vw), 980px);
+  height: min(calc(var(--np-cover-zoom, 160) * 1vw), 980px);
   transform: translate(-50%, -50%) scale(1.15);
   object-fit: cover;
-  filter: blur(var(--np-cover-blur, 48px)) saturate(1.55) brightness(0.72);
+  filter: var(
+    --np-cover-blur-filter,
+    blur(var(--np-cover-blur, 48px)) saturate(1.55) brightness(0.72)
+  );
   opacity: 1;
 }
 

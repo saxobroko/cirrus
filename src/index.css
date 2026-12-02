@@ -64,6 +64,18 @@
      Registered below so track changes crossfade instead of snapping. */
   --tint-h: 0;
 
+  /* Cover backdrop wash (overridden by prefs.applyCoverBackdrop) */
+  --cover-blur: 60px;
+  --np-cover-blur: 48px;
+  --cover-blur-filter: blur(60px) saturate(1.25);
+  --np-cover-blur-filter: blur(48px) saturate(1.55) brightness(0.85);
+  --np-cover-blur-filter-calm: blur(32px) saturate(1.35) brightness(0.8);
+  --cover-zoom: 150;
+  --np-cover-zoom: 160;
+  --cover-img-opacity: 0.4;
+  --np-cover-img-opacity: 0.85;
+  --cover-veil-extra: 0;
+
   font-family: var(--font);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
