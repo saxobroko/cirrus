@@ -145,6 +145,15 @@ const SLEEP_OPTIONS: SleepMinutes[] = [0, 5, 15, 30, 45, 60, 90]
 
 const REPLAY_GAIN_DB_STEPS = Array.from({ length: 31 }, (_, i) => 15 - i)
 
+type SettingsTabId = 'account' | 'look' | 'playback' | 'device'
+
+const SETTINGS_TABS: { id: SettingsTabId; label: string }[] = [
+  { id: 'account', label: 'Account' },
+  { id: 'look', label: 'Look' },
+  { id: 'playback', label: 'Playback' },
+  { id: 'device', label: 'Device' },
+]
+
 function formatDb(db: number): string {
   return `${db > 0 ? '+' : ''}${db} dB`
 }
@@ -369,6 +378,7 @@ export function MainView() {
   const [accountErr, setAccountErr] = useState<string | null>(null)
   const [accountBusy, setAccountBusy] = useState(false)
   const [navSlotsOpen, setNavSlotsOpen] = useState(false)
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId>('account')
   const youName =
     prefs.displayName?.trim() || user?.displayName || user?.username || ''
   const youInitial = youName ? Array.from(youName)[0].toUpperCase() : ''
@@ -2229,6 +2239,23 @@ export function MainView() {
             </div>
           </div>
 
+          <nav className="settings-tabs" role="tablist" aria-label="Settings">
+            {SETTINGS_TABS.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={settingsTab === tab.id}
+                className={`settings-tab ${settingsTab === tab.id ? 'on' : ''}`}
+                onClick={() => setSettingsTab(tab.id)}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </nav>
+
+          {settingsTab === 'account' && (
+          <>
           {!direct && user?.isAdmin && <AdminPanel />}
 
           {!direct && (
@@ -2417,7 +2444,10 @@ export function MainView() {
             {accountMsg && <div className="alert alert-success">{accountMsg}</div>}
             {accountErr && <div className="alert alert-error">{accountErr}</div>}
           </div>
+          </>
+          )}
 
+          {settingsTab === 'look' && (
           <div className="prefs-card">
             <div className="prefs-card-head">
               <IconSparkles size={16} />
@@ -2583,6 +2613,29 @@ export function MainView() {
               />
             </label>
 
+            <div className={`prefs-row prefs-row--stack ${!prefs.livelyUi ? 'prefs-row--dim' : ''}`}>
+              <div className="prefs-label">
+                <strong>Background blur</strong>
+                <span>
+                  Softness of the cover wash behind pages and Now Playing
+                  {prefs.livelyUi ? '' : ' (turn on Lively UI to see it on every page)'}
+                </span>
+              </div>
+              <div className="prefs-slider-row">
+                <input
+                  type="range"
+                  className="prefs-slider"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={prefs.coverBlur}
+                  aria-valuetext={`${prefs.coverBlur} pixels`}
+                  onChange={(e) => prefs.setCoverBlur(Number(e.target.value))}
+                />
+                <span className="prefs-slider-value">{prefs.coverBlur}px</span>
+              </div>
+            </div>
+
             <label className="prefs-toggle">
               <div className="prefs-label">
                 <strong>Reduce motion</strong>
@@ -2607,7 +2660,9 @@ export function MainView() {
               />
             </label>
           </div>
+          )}
 
+          {settingsTab === 'playback' && (
           <div className="prefs-card">
             <div className="prefs-card-head">
               <IconRadio size={16} />
@@ -3001,7 +3056,10 @@ export function MainView() {
               </select>
             </div>
           </div>
+          )}
 
+          {settingsTab === 'device' && (
+          <>
           <OfflineSettingsCard />
 
           <CarPlayDiagnosticsCard />
@@ -3026,8 +3084,7 @@ export function MainView() {
                   clearEnrichmentCache()
                   clearLyricsSessionCache()
                   clearTranslationCache()
-                  setAccountMsg('Cleared cover & lyrics cache')
-                  setAccountErr(null)
+                  toast('Cleared cover & lyrics cache')
                 }}
               >
                 Clear covers & lyrics cache
@@ -3037,8 +3094,7 @@ export function MainView() {
                 className="btn btn-secondary btn-sm"
                 onClick={() => {
                   clearHistory()
-                  setAccountMsg('Cleared listening history on this device')
-                  setAccountErr(null)
+                  toast('Cleared listening history on this device')
                 }}
               >
                 Clear jump-back-in history
@@ -3063,7 +3119,11 @@ export function MainView() {
               </button>
             </div>
           </div>
+          </>
+          )}
 
+          {settingsTab === 'account' && (
+          <>
           {!direct && (
             <div className="prefs-card">
               <div className="prefs-card-head">
@@ -3119,6 +3179,8 @@ export function MainView() {
             </div>
             <Setup initial={server} asPage={false} onDone={() => navigate('home')} />
           </div>
+          </>
+          )}
         </section>
       )}
 

@@ -219,6 +219,11 @@ export interface PrefsState {
   denseLists: boolean
   /** Haptic-style click feedback class on root */
   livelyUi: boolean
+  /**
+   * Blur radius (px) for the Lively UI / dynamic cover backdrop.
+   * 0 = sharp cover wash; ~60 matches the previous default.
+   */
+  coverBlur: number
   /** Keep screen awake while playing (Wake Lock) */
   keepAwake: boolean
   /** Show queue panel when a track is playing (desktop) */
@@ -285,6 +290,7 @@ export interface PrefsState {
   setConfirmReplaceQueue: (v: boolean) => void
   setDenseLists: (v: boolean) => void
   setLivelyUi: (v: boolean) => void
+  setCoverBlur: (v: number) => void
   setKeepAwake: (v: boolean) => void
   setShowQueueHint: (v: boolean) => void
   setLyricsFollow: (v: LyricsFollow) => void
@@ -368,6 +374,7 @@ const CLOUD_KEYS = [
   'confirmReplaceQueue',
   'denseLists',
   'livelyUi',
+  'coverBlur',
   'keepAwake',
   'showQueueHint',
   'lyricsFollow',
@@ -436,6 +443,7 @@ function applyCloudPrefs(prefs: Record<string, unknown>) {
     patch.confirmReplaceQueue = prefs.confirmReplaceQueue
   if (typeof prefs.denseLists === 'boolean') patch.denseLists = prefs.denseLists
   if (typeof prefs.livelyUi === 'boolean') patch.livelyUi = prefs.livelyUi
+  if (typeof prefs.coverBlur === 'number') patch.coverBlur = clampCoverBlur(prefs.coverBlur)
   if (typeof prefs.keepAwake === 'boolean') patch.keepAwake = prefs.keepAwake
   if (typeof prefs.losslessOnLan === 'boolean') patch.losslessOnLan = prefs.losslessOnLan
   if (typeof prefs.showQueueHint === 'boolean')
@@ -491,6 +499,12 @@ function clampDb(v: number): number {
   return Number.isFinite(v) ? Math.max(-15, Math.min(15, v)) : 0
 }
 
+/** Cover backdrop blur in px — soft floor keeps wash readable at 0. */
+export function clampCoverBlur(v: number): number {
+  if (!Number.isFinite(v)) return 60
+  return Math.max(0, Math.min(100, Math.round(v)))
+}
+
 function mergeHomeSections(incoming: HomeSectionConfig[]): HomeSectionConfig[] {
   const byId = new Map(
     incoming
@@ -531,6 +545,7 @@ export const usePrefsStore = create<PrefsState>()(
       confirmReplaceQueue: true,
       denseLists: false,
       livelyUi: true,
+      coverBlur: 60,
       keepAwake: false,
       showQueueHint: true,
       lyricsFollow: 'auto',
@@ -604,6 +619,10 @@ export const usePrefsStore = create<PrefsState>()(
       },
       setLivelyUi: (livelyUi) => {
         set({ livelyUi })
+        schedulePush()
+      },
+      setCoverBlur: (coverBlur) => {
+        set({ coverBlur: clampCoverBlur(coverBlur) })
         schedulePush()
       },
       setKeepAwake: (keepAwake) => {
@@ -779,6 +798,7 @@ export const usePrefsStore = create<PrefsState>()(
         confirmReplaceQueue: s.confirmReplaceQueue,
         denseLists: s.denseLists,
         livelyUi: s.livelyUi,
+        coverBlur: s.coverBlur,
         keepAwake: s.keepAwake,
         showQueueHint: s.showQueueHint,
         lyricsFollow: s.lyricsFollow,
@@ -811,6 +831,15 @@ export function applyAccent(accent: AccentId) {
   root.style.setProperty('--accent-strong', p.strong)
   root.style.setProperty('--accent-soft', p.soft)
   root.dataset.accent = accent
+}
+
+/** Apply cover backdrop blur CSS vars (app wash + Now Playing). */
+export function applyCoverBlur(px: number) {
+  const blur = clampCoverBlur(px)
+  const root = document.documentElement
+  root.style.setProperty('--cover-blur', `${blur}px`)
+  // NP historically sat ~80% of the app wash blur
+  root.style.setProperty('--np-cover-blur', `${Math.round(blur * 0.8)}px`)
 }
 
 export function streamMaxBitRate(quality: StreamQuality): number | undefined {

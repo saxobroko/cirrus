@@ -2808,7 +2808,7 @@ html.cover-bg .app-shell {
   margin: 0;
   transform: translate(-50%, -50%);
   object-fit: cover;
-  filter: blur(60px) saturate(1.25);
+  filter: blur(var(--cover-blur, 60px)) saturate(1.25);
   opacity: 0.4;
 }
 
@@ -3366,6 +3366,88 @@ html.cover-bg .app-shell {
   margin: 0.2rem 0 0;
   color: var(--text-muted);
   font-size: 0.88rem;
+}
+
+.settings-tabs {
+  display: flex;
+  gap: 0.3rem;
+  padding: 0.2rem;
+  margin: 0.15rem 0 0.35rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
+  border: 1px solid var(--border);
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  position: sticky;
+  top: calc(var(--main-header-h, 3.5rem) + 0.25rem);
+  z-index: 5;
+  backdrop-filter: blur(14px) saturate(1.2);
+  -webkit-backdrop-filter: blur(14px) saturate(1.2);
+}
+
+.settings-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.settings-tab {
+  flex: 1 1 0;
+  min-width: 4.4rem;
+  min-height: 40px;
+  padding: 0.45rem 0.7rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    color var(--dur-fast) var(--ease-out),
+    background var(--dur-fast) var(--ease-out);
+}
+
+.settings-tab.on {
+  background: color-mix(in srgb, var(--accent) 22%, var(--bg-panel));
+  color: var(--text);
+  box-shadow: 0 1px 0 color-mix(in srgb, #fff 8%, transparent);
+}
+
+.settings-tab:active {
+  transform: scale(0.98);
+}
+
+.prefs-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  margin-top: 0.35rem;
+}
+
+.prefs-slider {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.prefs-slider-value {
+  flex: 0 0 auto;
+  min-width: 3.1rem;
+  text-align: right;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.prefs-row--dim {
+  opacity: 0.72;
 }
 
 .prefs-card {
@@ -6164,13 +6246,13 @@ html.reduce-motion .intro-splash--exit {
   margin: 0;
   transform: translate(-50%, -50%);
   object-fit: cover;
-  filter: blur(48px) saturate(1.55) brightness(0.85);
+  filter: blur(var(--np-cover-blur, 48px)) saturate(1.55) brightness(0.85);
   opacity: 0.85;
   will-change: transform, filter;
 }
 
 .reduce-motion .np-backdrop-img {
-  filter: blur(32px) saturate(1.35) brightness(0.8);
+  filter: blur(calc(var(--np-cover-blur, 48px) * 0.67)) saturate(1.35) brightness(0.8);
   opacity: 0.7;
 }
 
@@ -8867,7 +8949,7 @@ button.np-meta-link:active {
   height: min(160vw, 980px);
   transform: translate(-50%, -50%) scale(1.15);
   object-fit: cover;
-  filter: blur(48px) saturate(1.55) brightness(0.72);
+  filter: blur(var(--np-cover-blur, 48px)) saturate(1.55) brightness(0.72);
   opacity: 1;
 }
 
@@ -14355,6 +14437,22 @@ button.np-meta-link:active {
     color: var(--text-2);
     font-size: 0.82rem;
     text-wrap: balance;
+  }
+
+  .settings-tabs {
+    margin: 0.85rem 1rem 0.35rem;
+    padding: 0.25rem;
+    background: var(--surface-1);
+    border-color: var(--hairline);
+  }
+
+  .settings-tab {
+    min-height: 44px;
+    font-size: 0.8rem;
+  }
+
+  .prefs-slider-row {
+    padding: 0.15rem 0 0.55rem;
   }
 
   .prefs-card {
