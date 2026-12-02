@@ -88,11 +88,27 @@ function toHex({ r, g, b }: Rgb): string {
   return `#${[r, g, b].map((v) => clamp(v, 0, 255).toString(16).padStart(2, '0')).join('')}`
 }
 
-function saturationScore(r: number, g: number, b: number): number {
-  const { s, l } = rgbToHsl(r, g, b)
-  // Prefer vivid mid-tones; dump near-black / near-white
-  if (l < 0.08 || l > 0.92) return 0
-  return s * (1 - Math.abs(l - 0.45) * 1.4)
+/**
+ * Score how useful a pixel is as an accent source.
+ * Prefers vivid mid-tones; dumps near-black/white and soft skin/wood hues
+ * that otherwise collapse the wash into brownish-gold.
+ */
+function pixelAccentScore(r: number, g: number, b: number): number {
+  const { h, s, l } = rgbToHsl(r, g, b)
+  if (l < 0.1 || l > 0.9) return 0
+  if (s < 0.12) return 0
+  // Soft peach / wood / skin band — only keep if extremely vivid
+  const skinBand = h >= 12 && h <= 58
+  if (skinBand && s < 0.62) return s * 0.15
+  const mid = 1 - Math.abs(l - 0.48) * 1.25
+  // Slight preference for magenta / pink / cool blues (common album accents)
+  const cool =
+    (h >= 280 && h <= 345) || (h >= 175 && h <= 255) ? 1.2 : 1
+  return s * s * Math.max(0.15, mid) * cool
+}
+
+function hueBin(h: number, bins = 24): number {
+  return Math.floor((((h % 360) + 360) % 360) / (360 / bins)) % bins
 }
 
 /** Fetch cover bytes (native uses CapacitorHttp so CF Access headers work). */
@@ -162,9 +178,24 @@ export async function coverBlobToDataUrl(blob: Blob): Promise<string> {
   })
 }
 
-/** Pick the most vivid pixel cluster from a tiny sample grid */
+type HueBucket = {
+  r: number
+  g: number
+  b: number
+  weight: number
+  score: number
+}
+
+/** Pick the strongest chromatic hue cluster (not a single lucky pixel). */
 function paletteFromImageData(data: Uint8ClampedArray): CoverPalette {
-  let best = { r: 108, g: 140, b: 255, score: 0 }
+  const bins = 24
+  const buckets: HueBucket[] = Array.from({ length: bins }, () => ({
+    r: 0,
+    g: 0,
+    b: 0,
+    weight: 0,
+    score: 0,
+  }))
   let sumR = 0
   let sumG = 0
   let sumB = 0
@@ -176,33 +207,64 @@ function paletteFromImageData(data: Uint8ClampedArray): CoverPalette {
     const r = data[i]
     const g = data[i + 1]
     const b = data[i + 2]
-    const score = saturationScore(r, g, b)
+    const score = pixelAccentScore(r, g, b)
     sumR += r
     sumG += g
     sumB += b
     n++
-    if (score > best.score) best = { r, g, b, score }
+    if (score <= 0) continue
+    const { h } = rgbToHsl(r, g, b)
+    const bin = hueBin(h, bins)
+    const bucket = buckets[bin]!
+    // Weight by score so vivid pixels dominate the bucket average
+    bucket.r += r * score
+    bucket.g += g * score
+    bucket.b += b * score
+    bucket.weight += score
+    bucket.score += score
   }
 
-  // Fallback to average if nothing vivid
-  if (best.score < 0.05 && n > 0) {
+  let bestIdx = -1
+  let bestScore = 0
+  for (let i = 0; i < bins; i++) {
+    const bucket = buckets[i]!
+    if (bucket.weight < 0.01) continue
+    // Prefer buckets that are both vivid and meaningfully present
+    const presence = Math.min(1, bucket.weight / 4)
+    const ranked = bucket.score * (0.55 + 0.45 * presence)
+    if (ranked > bestScore) {
+      bestScore = ranked
+      bestIdx = i
+    }
+  }
+
+  let best: Rgb
+  if (bestIdx >= 0) {
+    const bucket = buckets[bestIdx]!
+    best = {
+      r: Math.round(bucket.r / bucket.weight),
+      g: Math.round(bucket.g / bucket.weight),
+      b: Math.round(bucket.b / bucket.weight),
+    }
+  } else if (n > 0) {
     best = {
       r: Math.round(sumR / n),
       g: Math.round(sumG / n),
       b: Math.round(sumB / n),
-      score: 1,
     }
+  } else {
+    best = { r: 108, g: 140, b: 255 }
   }
 
   const { h, s } = rgbToHsl(best.r, best.g, best.b)
   // Boost saturation / tune lightness so accents stay readable on dark UI
-  const accent = hslToRgb(h, clamp(s, 0.45, 0.85), 0.58)
-  const strong = hslToRgb(h, clamp(s, 0.4, 0.8), 0.72)
-  const softRgb = hslToRgb(h, clamp(s, 0.35, 0.7), 0.55)
-  const bg = hslToRgb(h, clamp(s * 0.55, 0.15, 0.45), 0.06)
-  // Flat matte stage colour — mid lightness, desaturated (not near-black)
-  const wash = hslToRgb(h, clamp(s * 0.28, 0.06, 0.22), 0.4)
-  const glow = hslToRgb(h, clamp(s, 0.4, 0.75), 0.55)
+  const accent = hslToRgb(h, clamp(Math.max(s, 0.5), 0.5, 0.88), 0.58)
+  const strong = hslToRgb(h, clamp(Math.max(s, 0.45), 0.45, 0.82), 0.72)
+  const softRgb = hslToRgb(h, clamp(Math.max(s, 0.4), 0.4, 0.75), 0.55)
+  const bg = hslToRgb(h, clamp(s * 0.6, 0.18, 0.5), 0.07)
+  // Matte stage wash — muted but still hue-true (old 0.06–0.22 sat read as mud)
+  const wash = hslToRgb(h, clamp(Math.max(s * 0.48, 0.2), 0.2, 0.42), 0.36)
+  const glow = hslToRgb(h, clamp(Math.max(s, 0.45), 0.45, 0.8), 0.55)
 
   return {
     accent: toHex(accent),
@@ -216,14 +278,17 @@ function paletteFromImageData(data: Uint8ClampedArray): CoverPalette {
 }
 
 const cache = new Map<string, CoverPalette>()
+/** Bump when scoring changes so in-session caches don’t keep muddy washes. */
+const PALETTE_CACHE_VER = 'v2'
 
 export async function extractCoverPalette(url: string): Promise<CoverPalette | null> {
-  const hit = cache.get(url)
+  const key = `${PALETTE_CACHE_VER}:${url}`
+  const hit = cache.get(key)
   if (hit) return hit
   try {
     const blob = await fetchCoverBlob(url)
     const bitmap = await createImageBitmap(blob)
-    const size = 48
+    const size = 64
     const canvas = document.createElement('canvas')
     canvas.width = size
     canvas.height = size
@@ -236,7 +301,7 @@ export async function extractCoverPalette(url: string): Promise<CoverPalette | n
     bitmap.close()
     const { data } = ctx.getImageData(0, 0, size, size)
     const palette = paletteFromImageData(data)
-    cache.set(url, palette)
+    cache.set(key, palette)
     // Bound cache size
     if (cache.size > 40) {
       const first = cache.keys().next().value
