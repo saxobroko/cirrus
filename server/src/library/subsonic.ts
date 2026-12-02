@@ -38,6 +38,8 @@ import { insertListens, setPlayingNow } from '../listens.js'
 import { bucketCoverSize, loadCoverBytes } from './cover-art.js'
 import { splitArtistCreditNames } from './artist-credits.js'
 import { idFrom } from './db.js'
+import { fieldFuzzyHasToken } from './fuzzy-match.js'
+import { expandSearchToken, scanFuzzyRows } from './word-index.js'
 
 function saveSongLyrics(songId: string, stored: StoredLyrics) {
   getLibraryDb()
@@ -180,38 +182,70 @@ const normSearch = (s: string | null | undefined) =>
     .replace(/\s+/g, ' ')
     .trim()
 
-/**
- * Every word must appear in some column (so "arizona annie" spans artist + title);
- * exact and prefix matches on the first column rank first.
- */
-function searchRows<T>(
-  table: 'artists' | 'albums' | 'songs',
+function likePattern(t: string) {
+  return `%${t.replace(/[\\%_]/g, (c) => `\\${c}`)}%`
+}
+
+function searchWhere(
   columns: string[],
-  query: string,
-  count: number,
-  fields: (row: T) => (string | null)[],
-): T[] {
-  const tokens = normSearch(query).split(' ').filter(Boolean).slice(0, 12)
-  if (!tokens.length) return []
-  const like = (t: string) => `%${t.replace(/[\\%_]/g, (c) => `\\${c}`)}%`
-  // Normalize &→and in SQL so "Him and I" hits title "Him & I".
+  tokenGroups: string[][],
+): { where: string; args: string[] } {
   const colNorm = (c: string) => `replace(lower(${c}), '&', ' and ')`
   const colSpaceless = (c: string) =>
     `replace(replace(lower(${c}), '&', 'and'), ' ', '')`
-  const where = tokens
-    .map(
-      () =>
-        `(${columns
-          .map(
-            (c) =>
-              `${colNorm(c)} LIKE ? ESCAPE '\\' OR ${colSpaceless(c)} LIKE ? ESCAPE '\\'`,
-          )
-          .join(' OR ')})`,
-    )
+  const where = tokenGroups
+    .map((syns) => {
+      const synClause = syns
+        .map(
+          () =>
+            `(${columns
+              .map(
+                (c) =>
+                  `${colNorm(c)} LIKE ? ESCAPE '\\' OR ${colSpaceless(c)} LIKE ? ESCAPE '\\'`,
+              )
+              .join(' OR ')})`,
+        )
+        .join(' OR ')
+      return `(${synClause})`
+    })
     .join(' AND ')
-  const args = tokens.flatMap((t) =>
-    columns.flatMap(() => [like(t), like(t.replace(/\s+/g, ''))]),
+  const args = tokenGroups.flatMap((syns) =>
+    syns.flatMap((t) =>
+      columns.flatMap(() => [likePattern(t), likePattern(t.replace(/\s+/g, ''))]),
+    ),
   )
+  return { where, args }
+}
+
+function rankSearchRow<T>(
+  row: T,
+  q: string,
+  tokens: string[],
+  fields: (row: T) => (string | null)[],
+): number {
+  const fieldVals = fields(row)
+  const [main, ...rest] = fieldVals.map(normSearch)
+  if (main === q) return 0
+  if (rest.some((r) => r && (`${r} ${main}` === q || `${main} ${r}` === q))) return 1
+  if (main.startsWith(q)) return 2
+  if (tokens.every((t) => main.includes(t))) return 3
+  // Exact token across any field (title+artist spanning queries).
+  if (tokens.every((t) => fieldVals.some((f) => normSearch(f).includes(t)))) return 4
+  // Typo / fuzzy word match.
+  if (tokens.every((t) => fieldVals.some((f) => fieldFuzzyHasToken(f, t)))) return 8
+  return 9
+}
+
+function runTokenSearch<T>(
+  table: 'artists' | 'albums' | 'songs',
+  columns: string[],
+  query: string,
+  tokens: string[],
+  tokenGroups: string[][],
+  count: number,
+  fields: (row: T) => (string | null)[],
+): T[] {
+  const { where, args } = searchWhere(columns, tokenGroups)
   const q = normSearch(query)
   const primary = columns[0]
   const rows = getLibraryDb()
@@ -226,19 +260,75 @@ function searchRows<T>(
       `${query.trim().replace(/[\\%_]/g, (c) => `\\${c}`)}%`,
       Math.max(count * 10, 200),
     ) as T[]
-  const rank = (row: T) => {
-    const [main, ...rest] = fields(row).map(normSearch)
-    if (main === q) return 0
-    if (rest.some((r) => r && (`${r} ${main}` === q || `${main} ${r}` === q))) return 1
-    if (main.startsWith(q)) return 2
-    if (tokens.every((t) => main.includes(t))) return 3
-    return 4
-  }
   return rows
-    .map((row) => ({ row, r: rank(row), len: normSearch(fields(row)[0]).length }))
+    .map((row) => ({
+      row,
+      r: rankSearchRow(row, q, tokens, fields),
+      len: normSearch(fields(row)[0]).length,
+    }))
     .sort((a, b) => a.r - b.r || a.len - b.len)
     .slice(0, count)
     .map((x) => x.row)
+}
+
+function mergeRanked<T extends { id: string }>(
+  parts: T[][],
+  q: string,
+  tokens: string[],
+  fields: (row: T) => (string | null)[],
+  count: number,
+): T[] {
+  const byId = new Map<string, T>()
+  for (const part of parts) {
+    for (const row of part) {
+      if (!byId.has(row.id)) byId.set(row.id, row)
+    }
+  }
+  return [...byId.values()]
+    .map((row) => ({
+      row,
+      r: rankSearchRow(row, q, tokens, fields),
+      len: normSearch(fields(row)[0]).length,
+    }))
+    .sort((a, b) => a.r - b.r || a.len - b.len)
+    .slice(0, count)
+    .map((x) => x.row)
+}
+
+/**
+ * Every word must appear in some column (so "arizona annie" spans artist + title);
+ * exact and prefix matches on the first column rank first.
+ * Weak exact hits → mild SQL synonyms, then in-memory keyboard-fuzzy scan.
+ */
+function searchRows<T extends { id: string }>(
+  table: 'artists' | 'albums' | 'songs',
+  columns: string[],
+  query: string,
+  count: number,
+  fields: (row: T) => (string | null)[],
+): T[] {
+  const tokens = normSearch(query).split(' ').filter(Boolean).slice(0, 12)
+  if (!tokens.length) return []
+
+  const q = normSearch(query)
+  const exactGroups = tokens.map((t) => [t])
+  const exact = runTokenSearch(table, columns, query, tokens, exactGroups, count, fields)
+  const strong = exact.some((row) => rankSearchRow(row, q, tokens, fields) <= 3)
+  if (strong) return exact
+
+  const fuzzyGroups = tokens.map((t) => expandSearchToken(t))
+  const mild = fuzzyGroups.some((g) => g.length > 1)
+    ? runTokenSearch(table, columns, query, tokens, fuzzyGroups, count, fields)
+    : []
+  const mildMerged = mergeRanked([exact, mild], q, tokens, fields, count)
+  // Only skip the full scan when a title-level exact match already exists.
+  if (mildMerged.some((row) => rankSearchRow(row, q, tokens, fields) <= 3)) {
+    return mildMerged
+  }
+
+  // Deep typos ("gina and i" → "Him & I"): scan cached rows with typoDistance.
+  const scanned = scanFuzzyRows(table, tokens, fields, count)
+  return mergeRanked([mildMerged, scanned], q, tokens, fields, count)
 }
 
 function ok(extra: Record<string, unknown> = {}) {

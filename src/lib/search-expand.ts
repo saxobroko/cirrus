@@ -1,4 +1,5 @@
 import type { Album, Artist, SearchResult, Song } from '../api/types'
+import { fieldFuzzyHasToken, fieldsFuzzyMatchTokens } from './fuzzy-match'
 
 /** Treat & as "and", then collapse whitespace so "Sky Walker" ≡ "skywalker". */
 export function spaceless(s: string | null | undefined): string {
@@ -61,18 +62,21 @@ function fieldsOf(item: {
   return [item.name, item.title, item.artist, item.album]
 }
 
-/** Every query token must appear (spaceless) in some field — mirrors local searchRows. */
+/** Every query token must appear (exact/spaceless or fuzzy) — mirrors local searchRows. */
 export function matchesSpacelessTokens(
   item: { name?: string; title?: string; artist?: string; album?: string },
   query: string,
 ): boolean {
-  const tokens = normMatch(query)
-    .split(' ')
-    .map((t) => spaceless(t))
-    .filter(Boolean)
+  const tokens = normMatch(query).split(' ').filter(Boolean)
   if (!tokens.length) return false
-  const fields = fieldsOf(item).map(spaceless)
-  return tokens.every((t) => fields.some((f) => f.includes(t)))
+  const fields = fieldsOf(item)
+  const spacelessFields = fields.map(spaceless)
+  const exact = tokens.every((t) => {
+    const st = spaceless(t)
+    return spacelessFields.some((f) => f.includes(st))
+  })
+  if (exact) return true
+  return fieldsFuzzyMatchTokens(fields, tokens)
 }
 
 export type SearchEntityKind = 'artist' | 'album' | 'song' | 'playlist'
@@ -91,10 +95,7 @@ function wordPrefixMatch(main: string, q: string): boolean {
 }
 
 function fieldHasToken(field: string, token: string): boolean {
-  const f = normMatch(field)
-  const t = normMatch(token)
-  if (!f || !t) return false
-  return f.includes(t) || spaceless(f).includes(spaceless(t))
+  return fieldFuzzyHasToken(field, token)
 }
 
 /**
@@ -220,6 +221,8 @@ export function matchRank(
     }
   }
   if (main.includes(q)) return 6
+  // Typo-tolerant: below exact contains ranks.
+  if (fieldsFuzzyMatchTokens([primary, secondary], tokens)) return 8
   return 99
 }
 

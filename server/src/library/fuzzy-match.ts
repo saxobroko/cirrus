@@ -1,0 +1,146 @@
+/**
+ * Typo-tolerant token matching for library search.
+ * Keyboard-adjacent substitutions cost 0.5 so "gina"≈"him" without
+ * accepting arbitrary 3-edit nonsense.
+ */
+
+const QWERTY_ROWS = ['qwertyuiop', 'asdfghjkl', 'zxcvbnm']
+
+const NEIGHBORS: Record<string, Set<string>> = (() => {
+  const map: Record<string, Set<string>> = {}
+  const ensure = (c: string) => {
+    if (!map[c]) map[c] = new Set()
+    return map[c]!
+  }
+  for (const row of QWERTY_ROWS) {
+    for (let i = 0; i < row.length; i++) {
+      const c = row[i]!
+      const set = ensure(c)
+      if (i > 0) set.add(row[i - 1]!)
+      if (i + 1 < row.length) set.add(row[i + 1]!)
+    }
+  }
+  for (let r = 0; r < QWERTY_ROWS.length - 1; r++) {
+    const a = QWERTY_ROWS[r]!
+    const b = QWERTY_ROWS[r + 1]!
+    const n = Math.min(a.length, b.length)
+    for (let i = 0; i < n; i++) {
+      ensure(a[i]!).add(b[i]!)
+      ensure(b[i]!).add(a[i]!)
+      if (i + 1 < a.length) {
+        ensure(a[i + 1]!).add(b[i]!)
+        ensure(b[i]!).add(a[i + 1]!)
+      }
+    }
+  }
+  return map
+})()
+
+function adjacent(a: string, b: string): boolean {
+  if (a === b) return true
+  return NEIGHBORS[a]?.has(b) ?? false
+}
+
+/** Lowercase, &→and, collapse spaces — same idea as search norm. */
+export function fuzzyNorm(s: string | null | undefined): string {
+  return (s || '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** Alphabetic/numeric words from normalized text. */
+export function fuzzyWords(s: string | null | undefined): string[] {
+  const n = fuzzyNorm(s)
+  if (!n) return []
+  return n.split(/[^a-z0-9]+/).filter(Boolean)
+}
+
+export function editDistance(a: string, b: string): number {
+  if (a === b) return 0
+  const m = a.length
+  const n = b.length
+  if (!m) return n
+  if (!n) return m
+  if (Math.abs(m - n) > 3) return Math.abs(m - n)
+  const prev = new Array<number>(n + 1)
+  const cur = new Array<number>(n + 1)
+  for (let j = 0; j <= n; j++) prev[j] = j
+  for (let i = 1; i <= m; i++) {
+    cur[0] = i
+    const ca = a[i - 1]!
+    for (let j = 1; j <= n; j++) {
+      const cb = b[j - 1]!
+      const cost = ca === cb ? 0 : 1
+      cur[j] = Math.min(prev[j]! + 1, cur[j - 1]! + 1, prev[j - 1]! + cost)
+    }
+    for (let j = 0; j <= n; j++) prev[j] = cur[j]!
+  }
+  return prev[n]!
+}
+
+/** Edit distance with adjacent-key substitutions costing 0.5. */
+export function typoDistance(a: string, b: string): number {
+  if (a === b) return 0
+  const m = a.length
+  const n = b.length
+  if (!m) return n
+  if (!n) return m
+  if (Math.abs(m - n) > 3) return Math.abs(m - n)
+  const prev = new Array<number>(n + 1)
+  const cur = new Array<number>(n + 1)
+  for (let j = 0; j <= n; j++) prev[j] = j
+  for (let i = 1; i <= m; i++) {
+    cur[0] = i
+    const ca = a[i - 1]!
+    for (let j = 1; j <= n; j++) {
+      const cb = b[j - 1]!
+      let sub = 1
+      if (ca === cb) sub = 0
+      else if (adjacent(ca, cb)) sub = 0.5
+      cur[j] = Math.min(prev[j]! + 1, cur[j - 1]! + 1, prev[j - 1]! + sub)
+    }
+    for (let j = 0; j <= n; j++) prev[j] = cur[j]!
+  }
+  return prev[n]!
+}
+
+/**
+ * Whether a query token is a close enough typo of a library word.
+ * Short tokens (≤2) stay exact-only.
+ */
+export function tokenFuzzyOk(queryToken: string, word: string): boolean {
+  const t = queryToken.toLowerCase()
+  const w = word.toLowerCase()
+  if (!t || !w) return false
+  if (t === w) return true
+  if (t.length <= 2) return false
+  const d = editDistance(t, w)
+  if (t.length === 3) return d <= 1
+  return d <= 1 || typoDistance(t, w) <= 2
+}
+
+/** Exact substring (normalized) or fuzzy against a whole word in the field. */
+export function fieldFuzzyHasToken(field: string | null | undefined, token: string): boolean {
+  const t = fuzzyNorm(token)
+  if (!t) return false
+  const f = fuzzyNorm(field)
+  if (!f) return false
+  // Short tokens ("i", "a") must be whole words — not letters inside "him".
+  if (t.length <= 2) return fuzzyWords(f).includes(t)
+  if (f.includes(t)) return true
+  const spacelessF = f.replace(/\s+/g, '')
+  const spacelessT = t.replace(/\s+/g, '')
+  if (spacelessF.includes(spacelessT)) return true
+  return fuzzyWords(f).some((w) => tokenFuzzyOk(t, w))
+}
+
+/** Every query token must hit some field (exact or fuzzy). */
+export function fieldsFuzzyMatchTokens(
+  fields: (string | null | undefined)[],
+  tokens: string[],
+): boolean {
+  if (!tokens.length) return false
+  return tokens.every((t) => fields.some((f) => fieldFuzzyHasToken(f, t)))
+}
