@@ -82,12 +82,12 @@ export function chorusStartSeconds(song: Song): number {
   return 0
 }
 
-function streamHeaders() {
+function streamHeaders(songId?: string | null) {
   const cfg = useConfigStore.getState().server
   if (!cfg) return {}
   return {
     ...getHostAccessHeaders(),
-    ...nativeMediaHeaders(cfg),
+    ...nativeMediaHeaders(cfg, songId),
     ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
   }
 }
@@ -165,7 +165,7 @@ async function restoreMain(snap: PreviewSnapshot) {
     const artId = song.coverArt || song.albumId
     await nativePlay({
       url,
-      headers: streamHeaders(),
+      headers: streamHeaders(song.id),
       songId: song.id,
       title: song.title,
       artist: song.artist,
@@ -275,7 +275,7 @@ export async function playPreview(song: Song): Promise<void> {
     const artId = song.coverArt || song.albumId
     await nativePlay({
       url,
-      headers: streamHeaders(),
+      headers: streamHeaders(song.id),
       songId: song.id,
       title: song.title,
       artist: song.artist,
@@ -330,7 +330,7 @@ export function prefetchPreview(song: Song | null | undefined) {
   try {
     void fetch(url, {
       method: 'GET',
-      headers: { Range: 'bytes=0-1', ...streamHeaders() },
+      headers: { Range: 'bytes=0-1', ...streamHeaders(song.id) },
       cache: 'no-store',
       mode: 'cors',
       credentials: 'omit',

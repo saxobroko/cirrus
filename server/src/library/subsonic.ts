@@ -3,6 +3,7 @@
  * Mounted at /rest/* — power the existing SPA without Navidrome.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import { spawn, spawnSync } from 'node:child_process'
 import { createReadStream, existsSync, promises as fs, statSync } from 'node:fs'
 import { join } from 'node:path'
 import bcrypt from 'bcryptjs'
@@ -44,6 +45,89 @@ function saveSongLyrics(songId: string, stored: StoredLyrics) {
       `UPDATE songs SET lyrics = ?, lyrics_synced = ?, lyrics_source = ? WHERE id = ?`,
     )
     .run(stored.text, stored.synced ? 1 : 0, stored.source, songId)
+}
+
+let ffmpegOk: boolean | null = null
+function ffmpegAvailable(): boolean {
+  if (ffmpegOk == null) {
+    try {
+      ffmpegOk = spawnSync('ffmpeg', ['-version'], { timeout: 5000 }).status === 0
+    } catch {
+      ffmpegOk = false
+    }
+  }
+  return ffmpegOk
+}
+
+/** MP3 already under the bitrate cap can pass through without re-encode. */
+function canPassthroughMp3(song: SongRow, maxBitRate: number): boolean {
+  const suffix = (song.suffix || '').toLowerCase()
+  const ctype = (song.content_type || '').toLowerCase()
+  const isMp3 = suffix === 'mp3' || ctype.includes('mpeg') || ctype.includes('mp3')
+  if (!isMp3) return false
+  if (!maxBitRate || maxBitRate <= 0) return true
+  const br = song.bit_rate || 0
+  return br > 0 && br <= maxBitRate + 32
+}
+
+function transcodeToMp3(
+  req: FastifyRequest,
+  reply: FastifyReply,
+  path: string,
+  maxBitRate: number,
+  timeOffset: number,
+  songId: string,
+) {
+  const bitrate = Math.max(64, Math.min(320, maxBitRate > 0 ? maxBitRate : 320))
+  const args = [
+    '-nostdin',
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    ...(timeOffset > 0 ? ['-ss', String(timeOffset)] : []),
+    '-i',
+    path,
+    '-vn',
+    '-map_metadata',
+    '-1',
+    '-codec:a',
+    'libmp3lame',
+    '-b:a',
+    `${bitrate}k`,
+    '-f',
+    'mp3',
+    'pipe:1',
+  ]
+  const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] })
+  let stderr = ''
+  proc.stderr?.on('data', (c: Buffer) => {
+    if (stderr.length < 2000) stderr += c.toString()
+  })
+  const kill = () => {
+    try {
+      proc.kill('SIGKILL')
+    } catch {
+      /* already dead */
+    }
+  }
+  req.raw.on('close', kill)
+  reply.raw.on('close', kill)
+  proc.on('error', (err) => {
+    console.warn('[cirrus-library] ffmpeg spawn failed', err)
+    kill()
+  })
+  proc.on('close', (code) => {
+    if (code && code !== 0) {
+      console.warn('[cirrus-library] ffmpeg exit', code, path, stderr.trim().slice(-200))
+    }
+  })
+  reply.header('Content-Type', 'audio/mpeg')
+  reply.header('Content-Disposition', `inline; filename="${songId}.mp3"`)
+  reply.header('Cache-Control', 'private, no-store')
+  reply.header('Accept-Ranges', 'none')
+  reply.header('X-Accel-Buffering', 'no')
+  // No Content-Length — live encode; clients use song duration for the seek bar.
+  return reply.send(proc.stdout)
 }
 
 async function resolveSongLyrics(song: SongRow): Promise<StoredLyrics | null> {
@@ -88,8 +172,34 @@ async function resolveSongLyrics(song: SongRow): Promise<StoredLyrics | null> {
 
 type AuthResult = UserRecord | null
 
+/** Lowercase, treat & as "and", collapse whitespace. */
 const normSearch = (s: string | null | undefined) =>
-  (s || '').toLowerCase().replace(/\s+/g, ' ').trim()
+  (s || '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+/** Drop filler words when real content remains ("Him and I" → him, i). */
+const SEARCH_STOP = new Set([
+  'a',
+  'an',
+  'the',
+  'and',
+  'or',
+  'of',
+  'feat',
+  'ft',
+  'featuring',
+  'with',
+])
+
+function searchTokens(query: string): string[] {
+  const raw = normSearch(query).split(' ').filter(Boolean).slice(0, 12)
+  if (!raw.length) return []
+  const content = raw.filter((t) => !SEARCH_STOP.has(t))
+  return content.length ? content : raw
+}
 
 /**
  * Every word must appear in some column (so "arizona annie" spans artist + title);
@@ -102,19 +212,27 @@ function searchRows<T>(
   count: number,
   fields: (row: T) => (string | null)[],
 ): T[] {
-  const tokens = normSearch(query).split(' ').filter(Boolean).slice(0, 12)
+  const tokens = searchTokens(query)
   if (!tokens.length) return []
   const like = (t: string) => `%${t.replace(/[\\%_]/g, (c) => `\\${c}`)}%`
-  // Spaceless copy too, so "arizona" finds "A R I Z O N A"
+  // Normalize &→and in SQL so "Him and I" hits title "Him & I".
+  const colNorm = (c: string) => `replace(lower(${c}), '&', ' and ')`
+  const colSpaceless = (c: string) =>
+    `replace(replace(lower(${c}), '&', 'and'), ' ', '')`
   const where = tokens
     .map(
       () =>
         `(${columns
-          .map((c) => `${c} LIKE ? ESCAPE '\\' OR replace(${c}, ' ', '') LIKE ? ESCAPE '\\'`)
+          .map(
+            (c) =>
+              `${colNorm(c)} LIKE ? ESCAPE '\\' OR ${colSpaceless(c)} LIKE ? ESCAPE '\\'`,
+          )
           .join(' OR ')})`,
     )
     .join(' AND ')
-  const args = tokens.flatMap((t) => columns.flatMap(() => [like(t), like(t)]))
+  const args = tokens.flatMap((t) =>
+    columns.flatMap(() => [like(t), like(t.replace(/\s+/g, ''))]),
+  )
   const q = normSearch(query)
   const primary = columns[0]
   const rows = getLibraryDb()
@@ -1025,6 +1143,29 @@ export function registerSubsonicRoutes(
           if (!isPathUnderMusicRoots(song.path) || !existsSync(song.path)) {
             return reply.code(404).send(fail(70, 'File missing'))
           }
+
+          const format = String(params.format || 'raw').toLowerCase()
+          const maxBitRate = Number(params.maxBitRate) || 0
+          const timeOffset = Math.max(0, Number(params.timeOffset) || 0)
+          const wantMp3 =
+            format === 'mp3' ||
+            (maxBitRate > 0 && format !== 'raw' && format !== 'aac')
+          // iOS asks for mp3-320 on cellular; FLAC/Opus must be transcoded.
+          if (
+            wantMp3 &&
+            !canPassthroughMp3(song, maxBitRate) &&
+            ffmpegAvailable()
+          ) {
+            return transcodeToMp3(
+              req,
+              reply,
+              song.path,
+              maxBitRate,
+              timeOffset,
+              song.id,
+            )
+          }
+
           const st = statSync(song.path)
           const total = st.size
           const ctype = song.content_type || 'application/octet-stream'
@@ -1046,6 +1187,8 @@ export function registerSubsonicRoutes(
             highWaterMark: 256 * 1024,
           }
 
+          // Byte-range seek into the original file; timeOffset only applies to
+          // live transcodes (raw files ignore it — client seeks after load).
           const range = req.headers.range
           if (range) {
             const m = /bytes=(\d+)-(\d*)/.exec(range)

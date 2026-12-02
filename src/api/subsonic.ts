@@ -10,7 +10,7 @@ import type {
   Song,
   SubsonicResponse,
 } from './types'
-import { isLocalLibrary } from './types'
+import { isCirrusLibraryMediaId, isLocalLibrary } from './types'
 import {
   buildCloudflareHeaders,
   shouldUseServerProxy,
@@ -132,15 +132,24 @@ function usesProxy(config: ServerConfig): boolean {
   )
 }
 
+/** Media that must hit Cirrus `/rest` (local mode, or a library entity id). */
+function viaCirrusLibrary(
+  config: ServerConfig,
+  mediaId?: string | null,
+): boolean {
+  return isLocalLibrary(config) || isCirrusLibraryMediaId(mediaId)
+}
+
 /** Cloudflare headers for requests that go straight to the music server */
 export function musicDirectHeaders(config: ServerConfig): Record<string, string> {
   if (isLocalLibrary(config) || activeMusicLanUrl(config) || usesProxy(config)) return {}
   return buildCloudflareHeaders(config.cloudflare)
 }
 
-function baseUrl(config: ServerConfig): string {
-  // Built-in Cirrus library — hit /rest on this Cirrus host (no Navidrome)
-  if (isLocalLibrary(config)) {
+function baseUrl(config: ServerConfig, mediaId?: string | null): string {
+  // Built-in Cirrus library — hit /rest on this Cirrus host (no Navidrome).
+  // Also used for library entity ids while the account still points at Navidrome.
+  if (viaCirrusLibrary(config, mediaId)) {
     return localOrigin()
   }
   const lan = activeMusicLanUrl(config)
@@ -154,17 +163,21 @@ function baseUrl(config: ServerConfig): string {
   return config.url.replace(/\/+$/, '')
 }
 
-function needsAccessToken(config: ServerConfig): boolean {
-  return isLocalLibrary(config) || usesProxy(config)
+function needsAccessToken(config: ServerConfig, mediaId?: string | null): boolean {
+  return viaCirrusLibrary(config, mediaId) || usesProxy(config)
 }
 
 /**
  * GET a Subsonic URL with the right headers for the current route. If a LAN
  * route fails at the network level, drop to WAN and retry once.
  */
-async function musicGet(config: ServerConfig, makeUrl: () => string): Promise<Response> {
-  const local = isLocalLibrary(config)
-  const viaCirrus = local || usesProxy(config)
+async function musicGet(
+  config: ServerConfig,
+  makeUrl: () => string,
+  mediaId?: string | null,
+): Promise<Response> {
+  const library = viaCirrusLibrary(config, mediaId)
+  const viaCirrus = library || usesProxy(config)
   const onLan = viaCirrus ? Boolean(activeHostLanBase()) : Boolean(activeMusicLanUrl(config))
 
   const headers: Record<string, string> = {}
@@ -184,7 +197,7 @@ async function musicGet(config: ServerConfig, makeUrl: () => string): Promise<Re
   } catch (err) {
     if (!onLan) throw err
     reportLanFailure(viaCirrus ? 'host' : 'music')
-    return musicGet(config, makeUrl)
+    return musicGet(config, makeUrl, mediaId)
   }
 }
 
@@ -194,7 +207,9 @@ function buildUrl(
   params: Record<string, string | number | boolean | undefined> = {},
   opts?: { stableAuth?: boolean },
 ): string {
-  const root = baseUrl(config).replace(/\/+$/, '')
+  const mediaId = typeof params.id === 'string' ? params.id : null
+  const library = viaCirrusLibrary(config, mediaId)
+  const root = baseUrl(config, mediaId).replace(/\/+$/, '')
   let origin = root
   if (!origin) {
     origin =
@@ -204,12 +219,18 @@ function buildUrl(
   }
   // proxy base already ends with /api/proxy; local/external root is host
   const url = new URL(`${origin}/rest/${endpoint}`)
-  const auth = opts?.stableAuth ? mediaAuthParams(config) : authParams(config)
+  // Library media authenticates with Cirrus bearer/access_token — Navidrome
+  // u/t/s on those URLs is useless and can confuse older clients.
+  const auth = library
+    ? { v: API_VERSION, c: CLIENT_NAME, ...(opts?.stableAuth ? {} : { f: 'json' }) }
+    : opts?.stableAuth
+      ? mediaAuthParams(config)
+      : authParams(config)
   const all = { ...auth, ...params }
   for (const [k, v] of Object.entries(all)) {
     if (v !== undefined && v !== '') url.searchParams.set(k, String(v))
   }
-  if (needsAccessToken(config)) {
+  if (needsAccessToken(config, mediaId)) {
     const token = getToken()
     if (token) url.searchParams.set('access_token', token)
   }
@@ -326,9 +347,10 @@ export async function subsonicFetch<T>(
     throw new OfflineError()
   }
 
+  const mediaId = typeof params.id === 'string' ? params.id : null
   let res: Response
   try {
-    res = await musicGet(config, () => buildUrl(config, endpoint, params))
+    res = await musicGet(config, () => buildUrl(config, endpoint, params), mediaId)
   } catch (err) {
     if (isNetworkError(err)) {
       if (endpoint !== 'ping.view') reportNetworkFailure()
@@ -868,9 +890,15 @@ export function downloadUrl(config: ServerConfig, id: string): string {
  * Headers a native request (outside the web view) needs on the current route:
  * Cirrus bearer + host Access when going through Cirrus, music-server Access
  * headers when talking to Navidrome directly.
+ *
+ * Pass `mediaId` when known so library tracks still get Cirrus auth while the
+ * account music server is external Navidrome.
  */
-export function nativeMediaHeaders(config: ServerConfig): Record<string, string> {
-  if (needsAccessToken(config)) {
+export function nativeMediaHeaders(
+  config: ServerConfig,
+  mediaId?: string | null,
+): Record<string, string> {
+  if (needsAccessToken(config, mediaId)) {
     const headers: Record<string, string> = { ...getHostAccessHeaders() }
     const token = getToken()
     if (token) headers.Authorization = `Bearer ${token}`

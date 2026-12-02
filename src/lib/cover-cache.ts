@@ -242,7 +242,7 @@ export function ensureCoverCached(
       await OfflineMedia.cacheCover({
         file,
         url,
-        headers: nativeMediaHeaders(config),
+        headers: nativeMediaHeaders(config, id),
         pinned: want,
       })
       ;(want ? pinned : cached).add(file)

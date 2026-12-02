@@ -114,7 +114,7 @@ enum NativeSubsonicClient {
         DispatchQueue.main.async {
             NativeStreamPlayer.shared.play(
                 url: url,
-                headers: requestHeaders(session),
+                headers: requestHeaders(session, mediaId: snap.songId),
                 songId: snap.songId,
                 title: snap.title,
                 artist: snap.artist,
@@ -414,7 +414,7 @@ enum NativeSubsonicClient {
         let song = songs[start]
         let urlStr = streamUrl(session, id: song.id)
         guard let url = URL(string: urlStr) else { throw Failure("Bad stream URL") }
-        let headers = requestHeaders(session)
+        let headers = requestHeaders(session, mediaId: song.id)
         let art = song.coverArt.flatMap { coverUrl(session, id: $0) }
             ?? song.albumId.flatMap { coverUrl(session, id: $0) }
 
@@ -611,9 +611,67 @@ enum NativeSubsonicClient {
         return items
     }
 
-    static func streamUrl(_ session: CarPlaySession, id: String) -> String {
-        let url = try? restUrl(
+    /// Cirrus library entity ids are 16 lowercase hex (sha1 prefix). Navidrome ids are longer mixed-case.
+    private static func isCirrusLibraryMediaId(_ id: String) -> Bool {
+        id.count == 16 && id.range(of: "^[a-f0-9]{16}$", options: .regularExpression) != nil
+    }
+
+    /// Cirrus host roots (no `/api/proxy`) for built-in library media while Navidrome is the music server.
+    private static func cirrusLibraryRoots(_ session: CarPlaySession) -> [String] {
+        var roots: [String] = []
+        func add(_ raw: String?) {
+            guard var s = raw?.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
+                  !s.isEmpty else { return }
+            if s.hasSuffix("/api/proxy") {
+                s = String(s.dropLast("/api/proxy".count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            }
+            guard !s.isEmpty, !roots.contains(s) else { return }
+            roots.append(s)
+        }
+        add(session.apiBase)
+        add(session.apiBaseLan)
+        return roots
+    }
+
+    private static func restUrlForMedia(
+        _ session: CarPlaySession,
+        id: String,
+        endpoint: String,
+        params: [String: String],
+        stableAuth: Bool
+    ) throws -> URL {
+        if isCirrusLibraryMediaId(id) {
+            let roots = cirrusLibraryRoots(session)
+            guard let root = roots.first else { throw Failure("No Cirrus URL saved for library track") }
+            guard var components = URLComponents(string: "\(root)/rest/\(endpoint)") else {
+                throw Failure("Bad Cirrus URL: \(root)")
+            }
+            var items: [URLQueryItem] = [
+                URLQueryItem(name: "v", value: apiVersion),
+                URLQueryItem(name: "c", value: clientName),
+            ]
+            for (k, v) in params {
+                items.append(URLQueryItem(name: k, value: v))
+            }
+            if let token = session.accessToken, !token.isEmpty {
+                items.append(URLQueryItem(name: "access_token", value: token))
+            }
+            components.queryItems = items
+            guard let url = components.url else { throw Failure("Bad URL") }
+            return url
+        }
+        return try restUrl(
             session,
+            endpoint: endpoint,
+            params: params,
+            stableAuth: stableAuth
+        )
+    }
+
+    static func streamUrl(_ session: CarPlaySession, id: String) -> String {
+        let url = try? restUrlForMedia(
+            session,
+            id: id,
             endpoint: "stream.view",
             params: ["id": id, "maxBitRate": "320", "format": "mp3"],
             stableAuth: true
@@ -622,8 +680,9 @@ enum NativeSubsonicClient {
     }
 
     static func coverUrl(_ session: CarPlaySession, id: String) -> String {
-        let url = try? restUrl(
+        let url = try? restUrlForMedia(
             session,
+            id: id,
             endpoint: "getCoverArt.view",
             params: ["id": id, "size": "200"],
             stableAuth: true
@@ -631,9 +690,10 @@ enum NativeSubsonicClient {
         return url?.absoluteString ?? ""
     }
 
-    static func requestHeaders(_ session: CarPlaySession) -> [String: String] {
+    static func requestHeaders(_ session: CarPlaySession, mediaId: String? = nil) -> [String: String] {
         var headers = session.hostHeaders
-        if session.useProxy || session.kind == "local" {
+        let library = mediaId.map(isCirrusLibraryMediaId) ?? false
+        if session.useProxy || session.kind == "local" || library {
             if let token = session.accessToken, !token.isEmpty {
                 headers["Authorization"] = "Bearer \(token)"
             }
@@ -753,7 +813,7 @@ final class NativeCarPlayQueue {
         let art = song.coverArt.flatMap { NativeSubsonicClient.coverUrl(session, id: $0) }
         NativeStreamPlayer.shared.play(
             url: url,
-            headers: NativeSubsonicClient.requestHeaders(session),
+            headers: NativeSubsonicClient.requestHeaders(session, mediaId: song.id),
             songId: song.id,
             title: song.title,
             artist: song.artist,

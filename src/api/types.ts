@@ -210,6 +210,16 @@ export function isLocalLibrary(config: ServerConfig | null | undefined): boolean
   return config.kind === 'local' || config.url === LOCAL_LIBRARY_URL
 }
 
+/**
+ * Cirrus library entity ids are sha1 prefixes: 16 lowercase hex chars
+ * (`idFrom` / `newId` in server/library/db). Navidrome ids are longer mixed-case
+ * base62. Used so library tracks/covers still hit Cirrus `/rest` when the
+ * account's music server is external Navidrome.
+ */
+export function isCirrusLibraryMediaId(id: string | null | undefined): boolean {
+  return typeof id === 'string' && /^[a-f0-9]{16}$/.test(id)
+}
+
 export const defaultCloudflareConfig = (): CloudflareConfig => ({
   mode: 'none',
   clientId: '',

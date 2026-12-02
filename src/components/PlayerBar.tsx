@@ -639,9 +639,10 @@ export function PlayerBar() {
   const nativeHandoffHeaders = useCallback(() => {
     const cfg = useConfigStore.getState().server
     if (!cfg) return {}
+    const id = loadedSongIdRef.current
     return {
       ...getHostAccessHeaders(),
-      ...nativeMediaHeaders(cfg),
+      ...nativeMediaHeaders(cfg, id),
       ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
     }
   }, [])
@@ -1244,7 +1245,7 @@ export function PlayerBar() {
           url,
           headers: {
             ...getHostAccessHeaders(),
-            ...nativeMediaHeaders(cfg),
+            ...nativeMediaHeaders(cfg, songId),
             ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
           },
           position: t,
@@ -1606,7 +1607,7 @@ export function PlayerBar() {
         setUiDuration(metaDur)
         setDuration(metaDur)
       }
-      const headers = nativeMediaHeaders(cfg)
+      const headers = nativeMediaHeaders(cfg, songId)
       const artId = songRef.current?.coverArt || songRef.current?.albumId
       const resumePos = offset || startAt || 0
       const wantPlay = usePlayerStore.getState().isPlaying

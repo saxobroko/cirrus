@@ -510,7 +510,6 @@ export const useDownloadsStore = create<DownloadsState>()(
         if (!offlineSupported() || !songs.length) return
         await get().init()
         const { quality, wifiOnly } = get()
-        const headers = nativeMediaHeaders(config)
         const tracks = { ...get().tracks }
         const jobs = { ...get().jobs }
         const items: DownloadItem[] = []
@@ -526,6 +525,7 @@ export const useDownloadsStore = create<DownloadsState>()(
           }
           const { url, ext } = offlineTrackSource(config, song, quality)
           const file = `${safeFileStem(song.id)}.${ext}`
+          const headers = nativeMediaHeaders(config, song.id)
           jobs[song.id] = {
             song,
             file,
@@ -721,7 +721,7 @@ export const useDownloadsStore = create<DownloadsState>()(
             const { url, ext } = offlineTrackSource(config, track.song, target)
             const file = `${safeFileStem(id)}.up.${ext}`
             pendingUpgrades.set(id, { oldFile: track.file, quality: target, via: 'server' })
-            const headers = nativeMediaHeaders(config)
+            const headers = nativeMediaHeaders(config, id)
             try {
               await OfflineMedia.download({
                 items: [{ id, file, url, headers, wifiOnly }],
@@ -810,14 +810,13 @@ export const useDownloadsStore = create<DownloadsState>()(
           persistDownloadsNow()
           const config = useConfigStore.getState().server
           if (!config || !offlineSupported()) return
-          const headers = nativeMediaHeaders(config)
           const items: DownloadItem[] = Object.values(get().jobs)
             .filter((j) => j.status === 'queued')
             .map((j) => ({
               id: j.song.id,
               file: j.file,
               url: offlineTrackSource(config, j.song, j.quality).url,
-              headers,
+              headers: nativeMediaHeaders(config, j.song.id),
               wifiOnly: j.refs.includes(PLAYBACK_CACHE_REF) ? false : wifiOnly,
             }))
           for (let i = 0; i < items.length; i += ENQUEUE_CHUNK) {
@@ -1097,7 +1096,6 @@ export const useDownloadsStore = create<DownloadsState>()(
                 await trimPlaybackCache(want)
 
                 // Fetch missing as mp3-320 — allow cellular for the ahead window
-                const headers = nativeMediaHeaders(config)
                 const items: DownloadItem[] = []
                 const jobsNext = { ...get().jobs }
                 for (const song of playable) {
@@ -1106,6 +1104,7 @@ export const useDownloadsStore = create<DownloadsState>()(
                   if (existing && existing.status !== 'failed') continue
                   const { url, ext } = offlineTrackSource(config, song, 'mp3-320')
                   const file = `${safeFileStem(song.id)}.${ext}`
+                  const headers = nativeMediaHeaders(config, song.id)
                   jobsNext[song.id] = {
                     song,
                     file,
