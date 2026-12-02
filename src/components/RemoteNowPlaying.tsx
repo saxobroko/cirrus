@@ -1465,6 +1465,7 @@ export function RemoteNowPlaying({
             alt=""
           />
         )}
+        <div className="np-backdrop-tint" />
         <div className="np-backdrop-veil" />
       </div>
 

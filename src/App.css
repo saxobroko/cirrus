@@ -2819,6 +2819,22 @@ html.cover-bg .app-shell {
   opacity: var(--cover-img-opacity, 0.4);
 }
 
+.app-dynamic-cover-tint {
+  position: absolute;
+  inset: 0;
+  background: var(--app-tint, var(--app-wash, var(--accent, #6c8cff)));
+  mix-blend-mode: color;
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+@supports not (mix-blend-mode: color) {
+  .app-dynamic-cover-tint {
+    mix-blend-mode: normal;
+    opacity: 0.28;
+  }
+}
+
 .app-dynamic-cover-veil {
   position: absolute;
   inset: 0;
@@ -6277,14 +6293,35 @@ html.reduce-motion .intro-splash--exit {
   opacity: 0.7;
 }
 
+/*
+  Recolor the blurred photo toward the extracted accent so skin/wood crops
+  don’t read as brownish-gold when the cover’s real accent is pink/blue.
+*/
+.np-backdrop-tint {
+  position: absolute;
+  inset: 0;
+  background: var(--np-accent, var(--np-wash, #6e655e));
+  mix-blend-mode: color;
+  opacity: 0.78;
+  pointer-events: none;
+}
+
+@supports not (mix-blend-mode: color) {
+  .np-backdrop-tint {
+    mix-blend-mode: normal;
+    opacity: 0.42;
+    background: var(--np-wash, #6e655e);
+  }
+}
+
 .np-backdrop-veil {
   position: absolute;
   inset: 0;
   background: linear-gradient(
     180deg,
-    color-mix(in srgb, var(--np-wash, #6e655e) 28%, transparent) 0%,
-    color-mix(in srgb, var(--np-wash, #6e655e) 55%, rgba(0, 0, 0, 0.25)) 45%,
-    color-mix(in srgb, var(--np-wash, #6e655e) 78%, #000) 100%
+    color-mix(in srgb, var(--np-wash, #6e655e) 42%, transparent) 0%,
+    color-mix(in srgb, var(--np-wash, #6e655e) 62%, rgba(0, 0, 0, 0.22)) 45%,
+    color-mix(in srgb, var(--np-wash, #6e655e) 82%, #000) 100%
   );
 }
 

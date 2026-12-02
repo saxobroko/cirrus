@@ -2066,6 +2066,7 @@ export function NowPlaying({
             decoding="async"
           />
         )}
+        <div className="np-backdrop-tint" />
         {visualizerMode !== 'none' && (
           <AudioVisualizer
             isPlaying={isPlaying}

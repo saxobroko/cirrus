@@ -21,42 +21,40 @@ async function loadCoverPalette(
   return extractCoverPalette(url)
 }
 
-/** Mid-tone tint for album/playlist detail heroes. */
-export function useCoverWash(coverId: string | null | undefined): string | null {
+function useCoverPaletteState(coverId: string | null | undefined) {
   const server = useConfigStore((s) => s.server)
-  const [wash, setWash] = useState<{ id: string; color: string } | null>(null)
+  const [palette, setPalette] = useState<{ id: string; value: CoverPalette } | null>(
+    null,
+  )
 
   useEffect(() => {
     if (!coverId || !server) return
     let cancelled = false
     void (async () => {
-      const palette = await loadCoverPalette(coverId, server)
-      if (!cancelled && palette) setWash({ id: coverId, color: palette.wash })
+      const next = await loadCoverPalette(coverId, server)
+      if (!cancelled && next) setPalette({ id: coverId, value: next })
     })()
     return () => {
       cancelled = true
     }
   }, [coverId, server])
 
-  return wash && wash.id === coverId ? wash.color : null
+  return palette && palette.id === coverId ? palette.value : null
+}
+
+/** Mid-tone tint for album/playlist detail heroes. */
+export function useCoverWash(coverId: string | null | undefined): string | null {
+  return useCoverPaletteState(coverId)?.wash ?? null
+}
+
+/** Full cover palette (wash + accent) for backdrop tinting. */
+export function useCoverPalette(
+  coverId: string | null | undefined,
+): CoverPalette | null {
+  return useCoverPaletteState(coverId)
 }
 
 /** Dark cover-derived base for app chrome over the blurred home/NP wash. */
 export function useCoverBg(coverId: string | null | undefined): string | null {
-  const server = useConfigStore((s) => s.server)
-  const [bg, setBg] = useState<{ id: string; color: string } | null>(null)
-
-  useEffect(() => {
-    if (!coverId || !server) return
-    let cancelled = false
-    void (async () => {
-      const palette = await loadCoverPalette(coverId, server)
-      if (!cancelled && palette) setBg({ id: coverId, color: palette.bg })
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [coverId, server])
-
-  return bg && bg.id === coverId ? bg.color : null
+  return useCoverPaletteState(coverId)?.bg ?? null
 }
