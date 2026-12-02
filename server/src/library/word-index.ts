@@ -5,6 +5,7 @@ import { getLibraryDb, metaGet, type AlbumRow, type ArtistRow, type SongRow } fr
 import {
   editDistance,
   fieldFuzzyHasToken,
+  fuzzyNorm,
   fuzzyWords,
   isExactOnlyToken,
   tokenFuzzyOk,
@@ -124,6 +125,101 @@ export function expandSearchToken(token: string, limit = 8): string[] {
     out.push(h.w)
   }
   return out
+}
+
+function wordExistsExact(token: string): boolean {
+  ensureIndex()
+  const t = token.toLowerCase()
+  return Boolean(buckets?.get(t.length)?.includes(t))
+}
+
+/** Closest dictionary word for a typo token, or null. */
+export function bestFuzzyWord(token: string): string | null {
+  const t = token.toLowerCase().trim()
+  if (!t || isExactOnlyToken(t)) return null
+  ensureIndex()
+  if (wordExistsExact(t)) return t
+
+  const map = buckets!
+  const minLen = Math.max(3, t.length - 2)
+  const maxLen = t.length + 2
+  let best: string | null = null
+  let bestScore = Infinity
+  for (let len = minLen; len <= maxLen; len++) {
+    const list = map.get(len)
+    if (!list) continue
+    for (const w of list) {
+      if (!tokenFuzzyOk(t, w)) continue
+      const score =
+        typoDistance(t, w) * 10 + editDistance(t, w) + Math.abs(w.length - t.length) * 0.25
+      if (score < bestScore) {
+        bestScore = score
+        best = w
+      }
+    }
+  }
+  return best && best !== t ? best : null
+}
+
+/**
+ * Spellcheck-style query rewrites from the library dictionary
+ * ("escatism" → "escapism").
+ */
+export function suggestCorrections(query: string, limit = 3): string[] {
+  const tokens = fuzzyNorm(query).split(' ').filter(Boolean)
+  if (!tokens.length) return []
+
+  const out: string[] = []
+  const seen = new Set<string>()
+  const push = (s: string) => {
+    const key = s.toLowerCase()
+    if (!s.trim() || key === fuzzyNorm(query) || seen.has(key)) return
+    seen.add(key)
+    out.push(s)
+  }
+
+  const corrected: string[] = []
+  let changed = false
+  for (const t of tokens) {
+    if (isExactOnlyToken(t) || wordExistsExact(t)) {
+      corrected.push(t)
+      continue
+    }
+    const best = bestFuzzyWord(t)
+    if (best) {
+      corrected.push(best)
+      changed = true
+    } else {
+      corrected.push(t)
+    }
+  }
+  if (changed) push(corrected.join(' '))
+
+  // Extra single-token alternatives for the longest content token.
+  const content = [...tokens].filter((t) => !isExactOnlyToken(t)).sort((a, b) => b.length - a.length)
+  const focus = content[0]
+  if (focus) {
+    ensureIndex()
+    const map = buckets!
+    const alts: { w: string; score: number }[] = []
+    for (let len = Math.max(3, focus.length - 2); len <= focus.length + 2; len++) {
+      for (const w of map.get(len) ?? []) {
+        if (w === focus || !tokenFuzzyOk(focus, w)) continue
+        alts.push({
+          w,
+          score: typoDistance(focus, w) * 10 + editDistance(focus, w),
+        })
+      }
+    }
+    alts.sort((a, b) => a.score - b.score || a.w.localeCompare(b.w))
+    for (const a of alts.slice(0, 4)) {
+      const next = tokens.map((t) => (t === focus ? a.w : t)).join(' ')
+      push(next)
+      if (out.length >= limit) break
+    }
+  }
+
+  return out.slice(0, limit)
 }
 
 /**

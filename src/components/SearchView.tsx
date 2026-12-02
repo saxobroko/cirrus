@@ -286,6 +286,8 @@ export function SearchView({
   const server = useConfigStore((s) => s.server)
   const searchQuery = useLibraryStore((s) => s.searchQuery)
   const searchResults = useLibraryStore((s) => s.searchResults)
+  const searchSuggestions = useLibraryStore((s) => s.searchSuggestions)
+  const searchCorrectedQuery = useLibraryStore((s) => s.searchCorrectedQuery)
   const searchLoading = useLibraryStore((s) => s.searchLoading)
   const search = useLibraryStore((s) => s.search)
   const navigate = useLibraryStore((s) => s.navigate)
@@ -606,6 +608,12 @@ export function SearchView({
     )
   }
 
+  const applySuggestion = (term: string) => {
+    onQueryChange(term)
+    pushSearch(term)
+    if (server) void search(server, term)
+  }
+
   return (
     <section className="content-section search-power">
       <div className="section-title-row">
@@ -613,6 +621,45 @@ export function SearchView({
           Results for “{q}”
         </h2>
       </div>
+
+      {!searchLoading && searchCorrectedQuery && (
+        <p className="hint search-did-you-mean" role="status">
+          Did you mean{' '}
+          <button
+            type="button"
+            className="search-did-you-mean-link"
+            onClick={() => applySuggestion(searchCorrectedQuery)}
+          >
+            {searchCorrectedQuery}
+          </button>
+          ? Showing those results.
+        </p>
+      )}
+
+      {!searchLoading &&
+        !searchCorrectedQuery &&
+        searchSuggestions.length > 0 &&
+        searchSuggestions.some(
+          (s) => s.toLowerCase() !== q.trim().toLowerCase(),
+        ) && (
+          <div className="search-did-you-mean" role="status">
+            <span className="search-did-you-mean-label">Did you mean</span>
+            <div className="chip-row">
+              {searchSuggestions
+                .filter((s) => s.toLowerCase() !== q.trim().toLowerCase())
+                .map((term) => (
+                  <button
+                    key={term}
+                    type="button"
+                    className="library-chip on-soft"
+                    onClick={() => applySuggestion(term)}
+                  >
+                    {term}
+                  </button>
+                ))}
+            </div>
+          </div>
+        )}
 
       <div className="search-filters" role="tablist" aria-label="Result type">
         {FILTERS.map((f) => {
@@ -942,9 +989,30 @@ export function SearchView({
 
       {!searchLoading && !hasResults && !(missingResults && missingResults.length > 0) && (
         <div className="search-empty-block">
+          {searchSuggestions.length > 0 && (
+            <div className="search-did-you-mean search-did-you-mean--empty" role="status">
+              <span className="search-did-you-mean-label">Did you mean</span>
+              <div className="chip-row">
+                {searchSuggestions.map((term) => (
+                  <button
+                    key={term}
+                    type="button"
+                    className="library-chip on"
+                    onClick={() => applySuggestion(term)}
+                  >
+                    {term}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           <EmptyState
             title="No results"
-            body={`Nothing matched “${q}”. Try a different spelling or browse the library.`}
+            body={
+              searchSuggestions.length
+                ? `Nothing matched “${q}” exactly. Try a suggestion above, or browse the library.`
+                : `Nothing matched “${q}”. Try a different spelling or browse the library.`
+            }
             icon={<IconSearch size={28} />}
             primary={
               canRequest && !missingLoading ? (

@@ -55,8 +55,10 @@ import {
   matchRank,
   matchesSpacelessTokens,
   mergeSearchResults,
+  searchResultEmpty,
   sortSearchHitsByMatch,
 } from '../lib/search-expand'
+import { fetchLibrarySuggest } from '../api/library-suggest'
 
 export type ViewId =
   | 'home'
@@ -170,6 +172,10 @@ interface LibraryState {
     song: Song[]
     playlist: Playlist[]
   }
+  /** Spellcheck rewrites from the library dictionary ("escatism" → "escapism") */
+  searchSuggestions: string[]
+  /** When set, results were auto-filled from this corrected query */
+  searchCorrectedQuery: string | null
   searchLoading: boolean
   /** Discovery mixes for home */
   becauseSongs: Song[]
@@ -548,6 +554,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   starred: { album: [], artist: [], song: [] },
   searchQuery: '',
   searchResults: { album: [], artist: [], song: [], playlist: [] },
+  searchSuggestions: [],
+  searchCorrectedQuery: null,
   searchLoading: false,
   becauseSongs: [],
   becauseReason: null,
@@ -1078,12 +1086,16 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     set({
       searchQuery: query,
       searchLoading: true,
+      searchSuggestions: [],
+      searchCorrectedQuery: null,
       view: 'search',
       error: null,
     })
     if (!query.trim()) {
       set({
         searchResults: { album: [], artist: [], song: [], playlist: [] },
+        searchSuggestions: [],
+        searchCorrectedQuery: null,
         searchLoading: false,
       })
       return
@@ -1097,52 +1109,68 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       // under other lem* hits inside a 40-cap, or surface fuzzy "Le …" noise.
       const qLen = query.trim().length
       const count = qLen <= 3 ? 100 : 40
-      const remote = await search3(config, query, count)
+      const suggestPromise = fetchLibrarySuggest(query)
+      let remote = await search3(config, query, count)
       const st = get()
-      const localSongs = [
-        ...useHistoryStore.getState().recentSongs,
-        ...useLikedStore.getState().songs,
-        ...downloadedSongs(),
-      ].filter((s) => entityMatchesQuery('song', s, query))
-      const localAlbums = st.albums.filter((a) => entityMatchesQuery('album', a, query))
-      const localArtists = st.artists.filter((a) => entityMatchesQuery('artist', a, query))
-      const r = mergeSearchResults(remote, {
-        song: localSongs,
-        album: localAlbums,
-        artist: localArtists,
-      })
+      const gatherLocal = (q: string) => {
+        const localSongs = [
+          ...useHistoryStore.getState().recentSongs,
+          ...useLikedStore.getState().songs,
+          ...downloadedSongs(),
+        ].filter((s) => entityMatchesQuery('song', s, q))
+        const localAlbums = st.albums.filter((a) => entityMatchesQuery('album', a, q))
+        const localArtists = st.artists.filter((a) => entityMatchesQuery('artist', a, q))
+        return { song: localSongs, album: localAlbums, artist: localArtists }
+      }
+      let matchQuery = query
+      let correctedTo: string | null = null
+      let suggestions = await suggestPromise
+      let r = mergeSearchResults(remote, gatherLocal(query))
+      // Empty / weak hit → retry with top spellcheck rewrite ("escatism" → "escapism").
+      if (searchResultEmpty(r) && suggestions[0]) {
+        const alt = suggestions[0]!
+        const altRemote = await search3(config, alt, count).catch(() => remote)
+        const altMerged = mergeSearchResults(altRemote, gatherLocal(alt))
+        if (!searchResultEmpty(altMerged)) {
+          r = altMerged
+          matchQuery = alt
+          correctedTo = alt
+        }
+      }
       const playlistHits = (st.playlists.length
         ? st.playlists
         : await getPlaylists(config).catch(() => [] as Playlist[])
       )
-        .filter((p) => entityMatchesQuery('playlist', p, query))
+        .filter((p) => entityMatchesQuery('playlist', p, matchQuery))
         .slice(0, 20)
       const playlists = (r.playlist?.length ? r.playlist : playlistHits).filter((p) =>
-        entityMatchesQuery('playlist', p, query),
+        entityMatchesQuery('playlist', p, matchQuery),
       )
       set({
         searchResults: {
           album: sortSearchHitsByMatch(
             r.album ?? [],
-            (a) => matchRank(a.name, query, a.artist),
+            (a) => matchRank(a.name, matchQuery, a.artist),
             (a) => a.playCount ?? a.songCount ?? 0,
           ),
           artist: sortSearchHitsByMatch(
             r.artist ?? [],
-            (a) => matchRank(a.name, query),
+            (a) => matchRank(a.name, matchQuery),
             (a) => a.albumCount ?? 0,
           ),
           song: sortSearchHitsByMatch(
             r.song ?? [],
-            (s) => matchRank(s.title, query, s.artist),
+            (s) => matchRank(s.title, matchQuery, s.artist),
             (s) => s.playCount ?? 0,
           ),
           playlist: sortSearchHitsByMatch(
             playlists,
-            (p) => matchRank(p.name, query),
+            (p) => matchRank(p.name, matchQuery),
             (p) => p.songCount ?? 0,
           ),
         },
+        searchSuggestions: suggestions,
+        searchCorrectedQuery: correctedTo,
         searchLoading: false,
       })
     } catch (e) {
@@ -1174,6 +1202,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
               (p) => p.songCount ?? 0,
             ),
           },
+          searchSuggestions: [],
+          searchCorrectedQuery: null,
           searchLoading: false,
           error: null,
         })

@@ -31,6 +31,7 @@ import {
 } from './db.js'
 import { registerBeetsRoutes } from './library/beets.js'
 import { getLibraryDb, libraryEnabled, libraryStats } from './library/db.js'
+import { suggestCorrections } from './library/word-index.js'
 import { importFromNavidrome } from './library/import-navidrome.js'
 import { getArtistPopularTracks } from './library/popular-tracks.js'
 import { getScanProgress, startLibraryScan } from './library/scanner.js'
@@ -372,6 +373,21 @@ async function main() {
     } catch (err) {
       req.log.warn({ err, artist }, 'artist-popular failed')
       return reply.code(502).send({ error: 'Could not load popular tracks' })
+    }
+  })
+
+  /** Spellcheck-style "did you mean" from the local library dictionary */
+  app.get('/api/library/suggest', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    if (!libraryEnabled()) return { suggestions: [] as string[] }
+    const q = ((req.query as { q?: string }).q || '').trim()
+    if (!q) return { suggestions: [] as string[] }
+    try {
+      return { suggestions: suggestCorrections(q, 3) }
+    } catch (err) {
+      req.log.warn({ err, q }, 'library suggest failed')
+      return { suggestions: [] as string[] }
     }
   })
 
