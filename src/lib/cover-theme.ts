@@ -302,7 +302,7 @@ function paletteFromImageData(data: Uint8ClampedArray, size: number): CoverPalet
   const softRgb = hslToRgb(h, clamp(Math.max(s, 0.4), 0.4, 0.75), 0.55)
   const bg = hslToRgb(h, clamp(s * 0.6, 0.18, 0.5), 0.07)
   // Matte stage wash — muted but still hue-true (old 0.06–0.22 sat read as mud)
-  const wash = hslToRgb(h, clamp(Math.max(s * 0.58, 0.28), 0.28, 0.52), 0.34)
+  const wash = hslToRgb(h, clamp(Math.max(s * 0.72, 0.36), 0.36, 0.58), 0.32)
   const glow = hslToRgb(h, clamp(Math.max(s, 0.45), 0.45, 0.8), 0.55)
 
   return {
@@ -318,7 +318,7 @@ function paletteFromImageData(data: Uint8ClampedArray, size: number): CoverPalet
 
 const cache = new Map<string, CoverPalette>()
 /** Bump when scoring changes so in-session caches don’t keep muddy washes. */
-const PALETTE_CACHE_VER = 'v7'
+const PALETTE_CACHE_VER = 'v8'
 
 export async function extractCoverPalette(url: string): Promise<CoverPalette | null> {
   const key = `${PALETTE_CACHE_VER}:${url}`

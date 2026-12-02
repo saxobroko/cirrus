@@ -6302,7 +6302,7 @@ html.reduce-motion .intro-splash--exit {
   inset: 0;
   background: var(--np-accent, var(--np-wash, #6e655e));
   mix-blend-mode: color;
-  opacity: 0.88;
+  opacity: 0.95;
   pointer-events: none;
 }
 
