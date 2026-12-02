@@ -122,6 +122,11 @@ const EXACT_ONLY = new Set([
   'remix',
 ])
 
+export function isExactOnlyToken(token: string): boolean {
+  const t = token.toLowerCase()
+  return t.length <= 2 || EXACT_ONLY.has(t)
+}
+
 /**
  * Whether a query token is a close enough typo of a library word.
  * Short tokens (≤2) and glue words stay exact-only.

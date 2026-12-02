@@ -4,8 +4,9 @@
 import { getLibraryDb, metaGet, type AlbumRow, type ArtistRow, type SongRow } from './db.js'
 import {
   editDistance,
-  fieldsFuzzyMatchTokens,
+  fieldFuzzyHasToken,
   fuzzyWords,
+  isExactOnlyToken,
   tokenFuzzyOk,
   typoDistance,
 } from './fuzzy-match.js'
@@ -140,13 +141,27 @@ export function scanFuzzyRows<T extends { id: string }>(
     table === 'songs' ? songCache : table === 'albums' ? albumCache : artistCache
   if (!cache?.length || !tokens.length) return []
 
+  const gateTokens = tokens.filter((t) => isExactOnlyToken(t))
+  const fuzzyTokens = tokens.filter((t) => !isExactOnlyToken(t))
+
   const hits: T[] = []
   for (const row of cache) {
     const typed = row as T
-    if (!fieldsFuzzyMatchTokens(fields(typed), tokens)) continue
+    const fieldVals = fields(typed)
+    // Cheap gate: short/glue tokens must already be whole words somewhere.
+    if (gateTokens.length) {
+      const words = new Set(fieldVals.flatMap((f) => fuzzyWords(f)))
+      if (!gateTokens.every((t) => words.has(t.toLowerCase()))) continue
+    }
+    if (!fuzzyTokens.every((t) => fieldVals.some((f) => fieldFuzzyHasToken(f, t)))) {
+      continue
+    }
+    // Re-check gates via field helper when there were no fuzzy tokens.
+    if (!fuzzyTokens.length) {
+      if (!gateTokens.every((t) => fieldVals.some((f) => fieldFuzzyHasToken(f, t)))) continue
+    }
     hits.push(typed)
   }
-  // Caller re-ranks; do not truncate here or deep typos get buried mid-scan.
   void limit
   return hits
 }
