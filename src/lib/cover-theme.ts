@@ -99,16 +99,28 @@ function pixelAccentScore(r: number, g: number, b: number): number {
   if (s < 0.12) return 0
   // Soft peach / wood / skin band — only keep if extremely vivid
   const skinBand = h >= 12 && h <= 58
-  if (skinBand && s < 0.62) return s * 0.15
-  const mid = 1 - Math.abs(l - 0.48) * 1.25
-  // Slight preference for magenta / pink / cool blues (common album accents)
-  const cool =
-    (h >= 280 && h <= 345) || (h >= 175 && h <= 255) ? 1.2 : 1
-  return s * s * Math.max(0.15, mid) * cool
+  if (skinBand && s < 0.62) return s * 0.12
+  const mid = 1 - Math.abs(l - 0.5) * 1.1
+  // Magenta/pink first (signature album accents), then cool blues
+  let hueBias = 1
+  if (h >= 300 && h <= 350) hueBias = 1.45
+  else if (h >= 280 && h < 300) hueBias = 1.25
+  else if (h >= 190 && h <= 250) hueBias = 1.1
+  // Ultra-vivid colors punch above their pixel count
+  const pop = 0.65 + s * 0.7
+  return s * s * Math.max(0.15, mid) * hueBias * pop
 }
 
 function hueBin(h: number, bins = 24): number {
   return Math.floor((((h % 360) + 360) % 360) / (360 / bins)) % bins
+}
+
+/** Weight center of the cover more — subject colors beat edge backgrounds. */
+function centerWeight(x: number, y: number, size: number): number {
+  const cx = (x + 0.5) / size - 0.5
+  const cy = (y + 0.5) / size - 0.5
+  const d = Math.sqrt(cx * cx + cy * cy) // 0 center → ~0.7 corner
+  return 1.35 - Math.min(0.85, d * 1.4)
 }
 
 /** Fetch cover bytes (native uses CapacitorHttp so CF Access headers work). */
@@ -187,7 +199,7 @@ type HueBucket = {
 }
 
 /** Pick the strongest chromatic hue cluster (not a single lucky pixel). */
-function paletteFromImageData(data: Uint8ClampedArray): CoverPalette {
+function paletteFromImageData(data: Uint8ClampedArray, size: number): CoverPalette {
   const bins = 24
   const buckets: HueBucket[] = Array.from({ length: bins }, () => ({
     r: 0,
@@ -204,10 +216,13 @@ function paletteFromImageData(data: Uint8ClampedArray): CoverPalette {
   for (let i = 0; i < data.length; i += 4) {
     const a = data[i + 3]
     if (a < 200) continue
+    const px = (i / 4) | 0
+    const x = px % size
+    const y = (px / size) | 0
     const r = data[i]
     const g = data[i + 1]
     const b = data[i + 2]
-    const score = pixelAccentScore(r, g, b)
+    const score = pixelAccentScore(r, g, b) * centerWeight(x, y, size)
     sumR += r
     sumG += g
     sumB += b
@@ -279,7 +294,7 @@ function paletteFromImageData(data: Uint8ClampedArray): CoverPalette {
 
 const cache = new Map<string, CoverPalette>()
 /** Bump when scoring changes so in-session caches don’t keep muddy washes. */
-const PALETTE_CACHE_VER = 'v3'
+const PALETTE_CACHE_VER = 'v4'
 
 export async function extractCoverPalette(url: string): Promise<CoverPalette | null> {
   const key = `${PALETTE_CACHE_VER}:${url}`
@@ -300,7 +315,7 @@ export async function extractCoverPalette(url: string): Promise<CoverPalette | n
     ctx.drawImage(bitmap, 0, 0, size, size)
     bitmap.close()
     const { data } = ctx.getImageData(0, 0, size, size)
-    const palette = paletteFromImageData(data)
+    const palette = paletteFromImageData(data, size)
     cache.set(key, palette)
     // Bound cache size
     if (cache.size > 40) {
