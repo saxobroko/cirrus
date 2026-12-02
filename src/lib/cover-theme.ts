@@ -108,18 +108,28 @@ function pixelAccentScore(r: number, g: number, b: number): number {
   return s * s * Math.max(0.15, mid) * hueBias * pop
 }
 
+function isEarthHue(h: number): boolean {
+  return h <= 55 || h >= 355
+}
+
 /**
  * Atmosphere / wash score — large fields of colour (studio backdrops, skies).
  * Near-gray pixels count strongly so a cool slate stage isn’t beaten by
- * a tiny neon logo.
+ * a tiny neon logo. Muddy skin / leather / car interiors are demoted so
+ * they don’t turn a pink-shirt cover into a brown stage.
  */
 function pixelAreaScore(r: number, g: number, b: number): number {
-  const { s, l } = rgbToHsl(r, g, b)
+  const { h, s, l } = rgbToHsl(r, g, b)
   if (l < 0.08 || l > 0.92) return 0
-  // Flat / muted fields are first-class atmosphere
+  // Flat / muted fields are first-class atmosphere (cool gray stages)
   if (s < 0.08) return 1.15 * (1 - Math.abs(l - 0.45) * 0.6)
   // Soft sat contribution — don’t let logo red dominate the wash buckets
-  return (0.9 + s * 0.35) * (1 - Math.abs(l - 0.42) * 0.7)
+  let score = (0.9 + s * 0.35) * (1 - Math.abs(l - 0.42) * 0.7)
+  if (isEarthHue(h)) {
+    // Keep only vivid oranges; dump wood / skin / sepia mud
+    score *= s > 0.62 && l > 0.4 ? 0.55 : 0.12
+  }
+  return score
 }
 
 /** Neutral stage colours for grayscale / near-gray covers. */
@@ -398,14 +408,23 @@ export function paletteFromImageData(data: Uint8ClampedArray, size: number): Cov
   // Accent only if it’s a real pop AND not the whole stage (logo vs field)
   const vividShare =
     vivid && accentPick ? accentBuckets[accentPick.idx]!.count / Math.max(1, n) : 0
+  const atmIsMutedGray = atmHsl.s < 0.14
+  const atmIsMuddyEarth =
+    isEarthHue(atmHsl.h) && atmHsl.s >= 0.05 && atmHsl.s < 0.5
   const useVividAccent =
     Boolean(vivid && vividHsl && vividHsl.s >= 0.35 && vividShare >= 0.01) &&
     // Prefer atmosphere when vivid is a tiny logo on a large muted field
-    !(atmHsl.s < 0.22 && vividShare < 0.08 && vividHsl!.s > 0.45)
+    !(atmIsMutedGray && vividShare < 0.08 && vividHsl!.s > 0.45)
 
-  // When vivid is only a small logo, wash stays with the atmosphere (cool gray
-  // for Måneskin). Accent can still use the logo red for UI chrome.
-  const washSrc = atmosphere
+  // Wash: cool gray field + tiny logo → atmosphere (Måneskin).
+  // Muddy earth car/skin field + real pink/blue pop → vivid (Levitating).
+  const washFromVivid =
+    Boolean(vivid && vividHsl && vividHsl.s >= 0.35 && vividShare >= 0.025) &&
+    (atmIsMuddyEarth ||
+      (atmHsl.s < 0.22 && vividHsl!.s > atmHsl.s + 0.22 && vividShare >= 0.04)) &&
+    !(atmIsMutedGray && vividShare < 0.08)
+
+  const washSrc = washFromVivid && vivid ? vivid : atmosphere
   const accentSrc =
     useVividAccent && vivid
       ? vivid
@@ -421,11 +440,15 @@ export function paletteFromImageData(data: Uint8ClampedArray, size: number): Cov
     return neutralPaletteFromAverage(avgRgb)
   }
 
-  const washSat =
-    washHsl.s < 0.1
+  // Real chroma (pink shirt, blue sky) keeps more sat; gray stages stay soft
+  const punchWash =
+    washFromVivid || (!isEarthHue(washHsl.h) && washHsl.s >= 0.16)
+  const washSat = punchWash
+    ? clamp(Math.max(washHsl.s * 0.78, 0.22), 0.2, 0.46)
+    : washHsl.s < 0.1
       ? clamp(washHsl.s * 1.2, 0.04, 0.14)
       : clamp(washHsl.s * 0.55, 0.1, 0.36)
-  const wash = hslToRgb(washHsl.h, washSat, 0.3)
+  const wash = hslToRgb(washHsl.h, washSat, punchWash ? 0.33 : 0.3)
   const bg = hslToRgb(washHsl.h, clamp(washSat * 0.7, 0.04, 0.28), 0.07)
 
   // Don’t invent chrome colour from a muted atmosphere — only boost real pops
@@ -450,8 +473,8 @@ export function paletteFromImageData(data: Uint8ClampedArray, size: number): Cov
     0.55,
   )
 
-  // Muted stage (cool gray field + tiny logo) → don’t recolor the blur
-  const neutralStage = washHsl.s < 0.14
+  // Muted cool stage only — pink/blue washes must still tint the blur
+  const neutralStage = washHsl.s < 0.14 && !punchWash
 
   return {
     accent: toHex(accent),
@@ -467,7 +490,7 @@ export function paletteFromImageData(data: Uint8ClampedArray, size: number): Cov
 
 const cache = new Map<string, CoverPalette>()
 /** Bump when scoring changes so in-session caches don’t keep muddy washes. */
-const PALETTE_CACHE_VER = 'v11'
+const PALETTE_CACHE_VER = 'v12'
 
 export async function extractCoverPalette(url: string): Promise<CoverPalette | null> {
   const key = `${PALETTE_CACHE_VER}:${url}`
