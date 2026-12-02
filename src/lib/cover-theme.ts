@@ -440,16 +440,18 @@ export function paletteFromImageData(data: Uint8ClampedArray, size: number): Cov
     return neutralPaletteFromAverage(avgRgb)
   }
 
-  // Real chroma (pink shirt, blue sky) keeps more sat; gray stages stay soft
+  // Real chroma (pink shirt, blue sky) keeps more sat; gray stages stay soft.
+  // Brown car blur still shows in luminance — wash must be saturated enough
+  // that mix-blend:color reads pink/blue, not dusty sepia.
   const punchWash =
     washFromVivid || (!isEarthHue(washHsl.h) && washHsl.s >= 0.16)
   const washSat = punchWash
-    ? clamp(Math.max(washHsl.s * 0.78, 0.22), 0.2, 0.46)
+    ? clamp(Math.max(washHsl.s * 0.95, 0.34), 0.3, 0.58)
     : washHsl.s < 0.1
       ? clamp(washHsl.s * 1.2, 0.04, 0.14)
       : clamp(washHsl.s * 0.55, 0.1, 0.36)
-  const wash = hslToRgb(washHsl.h, washSat, punchWash ? 0.33 : 0.3)
-  const bg = hslToRgb(washHsl.h, clamp(washSat * 0.7, 0.04, 0.28), 0.07)
+  const wash = hslToRgb(washHsl.h, washSat, punchWash ? 0.38 : 0.3)
+  const bg = hslToRgb(washHsl.h, clamp(washSat * 0.75, 0.04, 0.32), 0.07)
 
   // Don’t invent chrome colour from a muted atmosphere — only boost real pops
   const accentSat =
@@ -490,7 +492,7 @@ export function paletteFromImageData(data: Uint8ClampedArray, size: number): Cov
 
 const cache = new Map<string, CoverPalette>()
 /** Bump when scoring changes so in-session caches don’t keep muddy washes. */
-const PALETTE_CACHE_VER = 'v12'
+const PALETTE_CACHE_VER = 'v13'
 
 export async function extractCoverPalette(url: string): Promise<CoverPalette | null> {
   const key = `${PALETTE_CACHE_VER}:${url}`
