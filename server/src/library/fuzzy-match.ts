@@ -143,8 +143,8 @@ export function fuzzyScore(queryToken: string, word: string): number {
 /**
  * Whether a query token is a close enough typo of a library word.
  * Short tokens (≤2) and glue words stay exact-only.
- * Longer tokens need a shared stem (escatosm→escapism) or a keyboard
- * first-letter slip (gina→him) — blocks junk like esta/eca/esa.
+ * Len ≤4: one edit (tin→ten), or first-letter slip (gina→him).
+ * Longer: shared stem (escatosm→escapism) or keyboard first-letter slip.
  */
 export function tokenFuzzyOk(queryToken: string, word: string): boolean {
   const t = queryToken.toLowerCase()
@@ -152,17 +152,18 @@ export function tokenFuzzyOk(queryToken: string, word: string): boolean {
   if (!t || !w) return false
   if (t === w) return true
   if (t.length <= 2 || EXACT_ONLY.has(t)) return false
+  if (Math.abs(t.length - w.length) > 2) return false
   const d = editDistance(t, w)
-  if (t.length === 3) return d <= 1
   if (d <= 1) return true
   const td = typoDistance(t, w)
   if (td > 2) return false
-  if (t.length >= 5) {
-    if (sharedPrefixLen(t, w) >= 3) return Math.abs(t.length - w.length) <= 2
-    // First-letter fat-finger only (gina→him), not arbitrary short words.
-    return adjacent(t[0]!, w[0]!) && Math.abs(t.length - w.length) <= 2
+  // Short tokens: only first-letter fat-finger beyond 1 edit (gina→him).
+  // Do NOT accept arbitrary td≤2 — that made "toes" match half the library.
+  if (t.length <= 4) {
+    return adjacent(t[0]!, w[0]!) && Math.abs(t.length - w.length) <= 1
   }
-  return true
+  if (sharedPrefixLen(t, w) >= 3) return true
+  return adjacent(t[0]!, w[0]!)
 }
 
 /** Stricter gate for Did-you-mean chips. */

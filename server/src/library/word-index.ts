@@ -104,6 +104,9 @@ export function expandSearchToken(token: string, limit = 8): string[] {
   const map = buckets!
   const minLen = Math.max(3, t.length - 2)
   const maxLen = t.length + 2
+  // Short tokens have many 1-edit neighbors; keep enough that "ten" isn't
+  // crowded out of "tin" by fin/gin/tim/…
+  const cap = t.length <= 4 ? Math.max(limit, 24) : limit
   type Hit = { w: string; score: number }
   const hits: Hit[] = []
   for (let len = minLen; len <= maxLen; len++) {
@@ -121,7 +124,7 @@ export function expandSearchToken(token: string, limit = 8): string[] {
   }
   hits.sort((a, b) => a.score - b.score || a.w.localeCompare(b.w))
   for (const h of hits) {
-    if (out.length >= limit) break
+    if (out.length >= cap) break
     if (seen.has(h.w)) continue
     seen.add(h.w)
     out.push(h.w)
@@ -179,15 +182,20 @@ export function suggestCorrections(query: string, limit = 3): string[] {
     out.push(s)
   }
 
+  // Prefer phrase-aware rewrites: "tin toes" → "ten toes" because a title
+  // contains ten+toes, even though "tin" is itself a dictionary word.
+  const phrase = phraseAwareCorrection(tokens)
+  if (phrase) push(phrase)
+
   const corrected: string[] = []
   let changed = false
   for (const t of tokens) {
-    if (isExactOnlyToken(t) || wordExistsExact(t)) {
+    if (isExactOnlyToken(t)) {
       corrected.push(t)
       continue
     }
     const best = bestFuzzyWord(t)
-    if (best) {
+    if (best && best !== t) {
       corrected.push(best)
       changed = true
     } else {
@@ -196,30 +204,74 @@ export function suggestCorrections(query: string, limit = 3): string[] {
   }
   if (changed) push(corrected.join(' '))
 
-  // Extra alternatives for the longest content token (stem-similar only).
+  // Extra stem / 1-edit alternatives for longer content tokens.
   const content = [...tokens]
-    .filter((t) => !isExactOnlyToken(t))
+    .filter((t) => !isExactOnlyToken(t) && t.length >= 5)
     .sort((a, b) => b.length - a.length)
-  const focus = content[0]
-  if (focus && focus.length >= 5) {
-    ensureIndex()
-    const map = buckets!
-    const alts: { w: string; score: number }[] = []
-    for (let len = Math.max(3, focus.length - 2); len <= focus.length + 2; len++) {
-      for (const w of map.get(len) ?? []) {
-        if (w === focus || !suggestionWorthy(focus, w)) continue
-        alts.push({ w, score: fuzzyScore(focus, w) })
-      }
-    }
-    alts.sort((a, b) => a.score - b.score || a.w.localeCompare(b.w))
+  for (const focus of content.slice(0, 1)) {
+    const alts = nearEdits(focus)
+      .filter((w) => suggestionWorthy(focus, w))
+      .map((w) => ({ w, score: fuzzyScore(focus, w) }))
+      .sort((a, b) => a.score - b.score || a.w.localeCompare(b.w))
     for (const a of alts.slice(0, 3)) {
-      const next = tokens.map((t) => (t === focus ? a.w : t)).join(' ')
-      push(next)
+      push(tokens.map((t) => (t === focus ? a.w : t)).join(' '))
       if (out.length >= limit) break
     }
   }
 
   return out.slice(0, limit)
+}
+
+/** Same-length (or ±1) dictionary words within edit distance 1. */
+function nearEdits(token: string): string[] {
+  const t = token.toLowerCase().trim()
+  if (!t || t.length < 3) return []
+  ensureIndex()
+  const map = buckets!
+  const out: string[] = []
+  for (let len = Math.max(3, t.length - 1); len <= t.length + 1; len++) {
+    for (const w of map.get(len) ?? []) {
+      if (w === t) continue
+      if (editDistance(t, w) === 1) out.push(w)
+    }
+  }
+  return out
+}
+
+/**
+ * If swapping one token for a 1-edit neighbor makes every token appear as a
+ * whole word in some song title, use that rewrite ("tin toes" → "ten toes").
+ */
+function phraseAwareCorrection(tokens: string[]): string | null {
+  if (tokens.length < 2) return null
+  ensureIndex()
+  if (!songCache?.length) return null
+
+  const contentIdx = tokens
+    .map((t, i) => ({ t, i }))
+    .filter(({ t }) => !isExactOnlyToken(t))
+  if (!contentIdx.length) return null
+
+  for (const { t, i } of contentIdx) {
+    const others = tokens.filter((_, j) => j !== i).map((x) => x.toLowerCase())
+    const alts = nearEdits(t).filter(
+      (w) => w.length === t.length && suggestionWorthy(t, w),
+    )
+    if (!alts.length) continue
+
+    for (const song of songCache) {
+      const words = new Set(fuzzyWords(song.title))
+      if (!others.every((o) => words.has(o))) continue
+      for (const alt of alts) {
+        if (!words.has(alt)) continue
+        const next = [...tokens]
+        next[i] = alt
+        const joined = next.join(' ')
+        if (joined.toLowerCase() !== tokens.join(' ').toLowerCase()) return joined
+      }
+    }
+  }
+  return null
 }
 
 /**
