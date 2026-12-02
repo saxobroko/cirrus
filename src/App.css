@@ -2822,9 +2822,9 @@ html.cover-bg .app-shell {
 .app-dynamic-cover-tint {
   position: absolute;
   inset: 0;
-  background: var(--app-tint, var(--app-wash, var(--accent, #6c8cff)));
+  background: var(--app-wash, var(--app-tint, var(--accent, #6c8cff)));
   mix-blend-mode: color;
-  opacity: 0.55;
+  opacity: 0.5;
   pointer-events: none;
 }
 
@@ -6306,9 +6306,10 @@ html.reduce-motion .intro-splash--exit {
 .np-backdrop-tint {
   position: absolute;
   inset: 0;
-  background: var(--np-accent, var(--np-wash, #6e655e));
+  /* Atmosphere wash — not the vivid accent (logo red would recolor a gray stage) */
+  background: var(--np-wash, #6e655e);
   mix-blend-mode: color;
-  opacity: 0.95;
+  opacity: 0.82;
   pointer-events: none;
 }
 

@@ -91,26 +91,35 @@ function toHex({ r, g, b }: Rgb): string {
 }
 
 /**
- * Score how useful a pixel is as an accent source.
- * Prefers vivid mid-tones; dumps near-black/white, skin/wood, and dark
- * brick/leather reds that otherwise collapse the wash into mud.
+ * Vivid accent score — logos, shirts, pops of colour.
+ * High saturation wins; small areas can still become the accent.
  */
 function pixelAccentScore(r: number, g: number, b: number): number {
   const { h, s, l } = rgbToHsl(r, g, b)
   if (l < 0.12 || l > 0.9) return 0
-  // Ignore weak chroma — JPEG noise on B&W covers must not invent pink
-  if (s < 0.22) return 0
-  // Peach / wood / skin / car-leather — only keep bright pop oranges/reds
+  if (s < 0.28) return 0
   const earthBand = h <= 55 || h >= 355
   if (earthBand && !(s > 0.72 && l > 0.42)) return s * 0.08
   const mid = 1 - Math.abs(l - 0.52) * 1.05
-  // Mild magenta preference (not so strong it tints grayscale covers)
   let hueBias = 1
-  if (h >= 300 && h <= 350) hueBias = 1.35
-  else if (h >= 280 && h < 300) hueBias = 1.2
-  else if (h >= 190 && h <= 250) hueBias = 0.92
+  if (h >= 300 && h <= 350) hueBias = 1.25
+  else if (h >= 280 && h < 300) hueBias = 1.15
   const pop = 0.65 + s * 0.75
   return s * s * Math.max(0.15, mid) * hueBias * pop
+}
+
+/**
+ * Atmosphere / wash score — large fields of colour (studio backdrops, skies).
+ * Near-gray pixels count strongly so a cool slate stage isn’t beaten by
+ * a tiny neon logo.
+ */
+function pixelAreaScore(r: number, g: number, b: number): number {
+  const { s, l } = rgbToHsl(r, g, b)
+  if (l < 0.08 || l > 0.92) return 0
+  // Flat / muted fields are first-class atmosphere
+  if (s < 0.08) return 1.15 * (1 - Math.abs(l - 0.45) * 0.6)
+  // Soft sat contribution — don’t let logo red dominate the wash buckets
+  return (0.9 + s * 0.35) * (1 - Math.abs(l - 0.42) * 0.7)
 }
 
 /** Neutral stage colours for grayscale / near-gray covers. */
@@ -133,6 +142,63 @@ function neutralPaletteFromAverage(avg: Rgb): CoverPalette {
     hue: 0,
     neutral: true,
   }
+}
+
+function bucketAverage(bucket: HueBucket): Rgb | null {
+  if (bucket.weight < 0.01 || bucket.count < 1) return null
+  return {
+    r: Math.round(bucket.r / bucket.weight),
+    g: Math.round(bucket.g / bucket.weight),
+    b: Math.round(bucket.b / bucket.weight),
+  }
+}
+
+function pickBestBucket(
+  buckets: HueBucket[],
+  opts: {
+    minCount: number
+    minWeight: number
+    merge: number
+    /** Prefer raw area (wash) vs vibrancy (accent) */
+    mode?: 'area' | 'vivid'
+  },
+): { idx: number; score: number } | null {
+  const bins = buckets.length
+  let bestIdx = -1
+  let bestScore = 0
+  for (let i = 0; i < bins; i++) {
+    const members: number[] = [i]
+    for (let d = 1; d <= opts.merge; d++) {
+      members.push((i + d) % bins, (i + bins - d) % bins)
+    }
+    let weight = 0
+    let count = 0
+    for (const m of members) {
+      weight += buckets[m]!.weight
+      count += buckets[m]!.count
+    }
+    if (count < opts.minCount || weight < opts.minWeight) continue
+    const avg = weight / Math.max(1, count)
+    // Area mode: pixel count dominates. Vivid mode: quality × soft presence.
+    const ranked =
+      opts.mode === 'area'
+        ? count * (0.65 + avg)
+        : avg * avg * Math.log2(2 + count)
+    if (ranked > bestScore) {
+      bestScore = ranked
+      let peak = i
+      let peakW = buckets[i]!.weight
+      for (const m of members) {
+        if (buckets[m]!.weight > peakW) {
+          peakW = buckets[m]!.weight
+          peak = m
+        }
+      }
+      bestIdx = peak
+    }
+  }
+  if (bestIdx < 0) return null
+  return { idx: bestIdx, score: bestScore }
 }
 
 function hueBin(h: number, bins = 24): number {
@@ -222,10 +288,20 @@ type HueBucket = {
   count: number
 }
 
-/** Pick the strongest chromatic hue cluster (not a single lucky pixel). */
-function paletteFromImageData(data: Uint8ClampedArray, size: number): CoverPalette {
+/**
+ * Split atmosphere (large fields) from accent (vivid pops).
+ * Wash follows the cover’s dominant stage colour; accent may be a logo/shirt.
+ */
+export function paletteFromImageData(data: Uint8ClampedArray, size: number): CoverPalette {
   const bins = 24
-  const buckets: HueBucket[] = Array.from({ length: bins }, () => ({
+  const accentBuckets: HueBucket[] = Array.from({ length: bins }, () => ({
+    r: 0,
+    g: 0,
+    b: 0,
+    weight: 0,
+    count: 0,
+  }))
+  const areaBuckets: HueBucket[] = Array.from({ length: bins }, () => ({
     r: 0,
     g: 0,
     b: 0,
@@ -248,24 +324,36 @@ function paletteFromImageData(data: Uint8ClampedArray, size: number): CoverPalet
     const r = data[i]
     const g = data[i + 1]
     const b = data[i + 2]
-    const { s } = rgbToHsl(r, g, b)
+    const cw = centerWeight(x, y, size)
+    const { h, s } = rgbToHsl(r, g, b)
     satSum += s
     if (s >= 0.22) chromaPixels++
-    const score = pixelAccentScore(r, g, b) * centerWeight(x, y, size)
     sumR += r
     sumG += g
     sumB += b
     n++
-    if (score <= 0) continue
-    const { h } = rgbToHsl(r, g, b)
-    const bin = hueBin(h, bins)
-    const bucket = buckets[bin]!
-    // Weight by score so vivid pixels dominate the bucket average
-    bucket.r += r * score
-    bucket.g += g * score
-    bucket.b += b * score
-    bucket.weight += score
-    bucket.count += 1
+
+    const area = pixelAreaScore(r, g, b) * cw
+    if (area > 0) {
+      const bin = hueBin(h, bins)
+      const bucket = areaBuckets[bin]!
+      bucket.r += r * area
+      bucket.g += g * area
+      bucket.b += b * area
+      bucket.weight += area
+      bucket.count += 1
+    }
+
+    const accent = pixelAccentScore(r, g, b) * cw
+    if (accent > 0) {
+      const bin = hueBin(h, bins)
+      const bucket = accentBuckets[bin]!
+      bucket.r += r * accent
+      bucket.g += g * accent
+      bucket.b += b * accent
+      bucket.weight += accent
+      bucket.count += 1
+    }
   }
 
   const avgRgb: Rgb =
@@ -279,74 +367,91 @@ function paletteFromImageData(data: Uint8ClampedArray, size: number): CoverPalet
   const meanSat = n > 0 ? satSum / n : 0
   const chromaFrac = n > 0 ? chromaPixels / n : 0
 
-  // B&W / near-gray covers: never invent a brand colour from noise
-  if (n === 0 || meanSat < 0.07 || chromaFrac < 0.05) {
+  // Truly B&W: no meaningful chroma anywhere
+  if (n === 0 || meanSat < 0.055 || chromaFrac < 0.035) {
     return neutralPaletteFromAverage(avgRgb)
   }
 
-  let bestIdx = -1
-  let bestScore = 0
-  for (let i = 0; i < bins; i++) {
-    // Merge ±2 hue neighbors so a pink shirt cluster isn’t beaten by a
-    // slightly larger single blue-moon bin.
-    const members = [
-      i,
-      (i + 1) % bins,
-      (i + 2) % bins,
-      (i + bins - 1) % bins,
-      (i + bins - 2) % bins,
-    ]
-    let weight = 0
-    let count = 0
-    for (const m of members) {
-      weight += buckets[m]!.weight
-      count += buckets[m]!.count
-    }
-    if (count < 8 || weight < 0.05) continue
-    const avg = weight / count
-    const presence = Math.log2(2 + count)
-    const ranked = avg * avg * presence
-    if (ranked > bestScore) {
-      bestScore = ranked
-      // Keep the strongest single bin inside the neighborhood as the hue source
-      let peak = i
-      let peakW = buckets[i]!.weight
-      for (const m of members) {
-        if (buckets[m]!.weight > peakW) {
-          peakW = buckets[m]!.weight
-          peak = m
-        }
-      }
-      bestIdx = peak
-    }
-  }
+  const areaPick = pickBestBucket(areaBuckets, {
+    minCount: 24,
+    minWeight: 0.5,
+    merge: 2,
+    mode: 'area',
+  })
+  const accentPick = pickBestBucket(accentBuckets, {
+    minCount: 8,
+    minWeight: 0.05,
+    merge: 2,
+    mode: 'vivid',
+  })
 
-  if (bestIdx < 0 || bestScore < 0.04) {
+  const atmosphere =
+    (areaPick ? bucketAverage(areaBuckets[areaPick.idx]!) : null) ?? avgRgb
+  const vivid =
+    accentPick && accentPick.score >= 0.04
+      ? bucketAverage(accentBuckets[accentPick.idx]!)
+      : null
+
+  const atmHsl = rgbToHsl(atmosphere.r, atmosphere.g, atmosphere.b)
+  const vividHsl = vivid ? rgbToHsl(vivid.r, vivid.g, vivid.b) : null
+
+  // Accent only if it’s a real pop AND not the whole stage (logo vs field)
+  const vividShare =
+    vivid && accentPick ? accentBuckets[accentPick.idx]!.count / Math.max(1, n) : 0
+  const useVividAccent =
+    Boolean(vivid && vividHsl && vividHsl.s >= 0.35 && vividShare >= 0.01) &&
+    // Prefer atmosphere when vivid is a tiny logo on a large muted field
+    !(atmHsl.s < 0.22 && vividShare < 0.08 && vividHsl!.s > 0.45)
+
+  // When vivid is only a small logo, wash stays with the atmosphere (cool gray
+  // for Måneskin). Accent can still use the logo red for UI chrome.
+  const washSrc = atmosphere
+  const accentSrc =
+    useVividAccent && vivid
+      ? vivid
+      : vivid && vividHsl && vividHsl.s >= 0.4 && vividShare >= 0.01
+        ? vivid
+        : atmosphere
+
+  const washHsl = rgbToHsl(washSrc.r, washSrc.g, washSrc.b)
+  const accentFrom = rgbToHsl(accentSrc.r, accentSrc.g, accentSrc.b)
+
+  // Atmosphere too gray → neutral wash (don’t invent burgundy from noise)
+  if (washHsl.s < 0.06 && (!accentFrom || accentFrom.s < 0.35 || vividShare < 0.02)) {
     return neutralPaletteFromAverage(avgRgb)
   }
 
-  const bucket = buckets[bestIdx]!
-  const best: Rgb = {
-    r: Math.round(bucket.r / bucket.weight),
-    g: Math.round(bucket.g / bucket.weight),
-    b: Math.round(bucket.b / bucket.weight),
-  }
+  const washSat =
+    washHsl.s < 0.1
+      ? clamp(washHsl.s * 1.2, 0.04, 0.14)
+      : clamp(washHsl.s * 0.55, 0.1, 0.36)
+  const wash = hslToRgb(washHsl.h, washSat, 0.3)
+  const bg = hslToRgb(washHsl.h, clamp(washSat * 0.7, 0.04, 0.28), 0.07)
 
-  const { h, s } = rgbToHsl(best.r, best.g, best.b)
-  // Source colour itself is too gray — don’t floor-sat into a fake accent
-  if (s < 0.22) {
-    return neutralPaletteFromAverage(avgRgb)
-  }
+  // Don’t invent chrome colour from a muted atmosphere — only boost real pops
+  const accentSat =
+    accentFrom.s < 0.22
+      ? clamp(accentFrom.s * 1.1, 0.04, 0.18)
+      : clamp(accentFrom.s * 1.08, 0.28, 0.88)
+  const accent = hslToRgb(accentFrom.h, accentSat, accentFrom.s < 0.22 ? 0.62 : 0.58)
+  const strong = hslToRgb(
+    accentFrom.h,
+    clamp(accentSat * 0.95, accentFrom.s < 0.22 ? 0.04 : 0.28, 0.82),
+    0.72,
+  )
+  const softRgb = hslToRgb(
+    accentFrom.h,
+    clamp(accentSat * 0.85, accentFrom.s < 0.22 ? 0.04 : 0.25, 0.75),
+    0.55,
+  )
+  const glow = hslToRgb(
+    accentFrom.h,
+    clamp(accentSat * 0.9, accentFrom.s < 0.22 ? 0.04 : 0.28, 0.8),
+    0.55,
+  )
 
-  // Tune lightness for dark UI, but only nudge saturation from what’s in the art
-  const accentSat = clamp(s * 1.12, 0.28, 0.88)
-  const washSat = clamp(s * 0.62, 0.2, 0.52)
-  const accent = hslToRgb(h, accentSat, 0.58)
-  const strong = hslToRgb(h, clamp(s * 1.05, 0.28, 0.82), 0.72)
-  const softRgb = hslToRgb(h, clamp(s * 0.95, 0.25, 0.75), 0.55)
-  const bg = hslToRgb(h, clamp(s * 0.45, 0.12, 0.4), 0.07)
-  const wash = hslToRgb(h, washSat, 0.32)
-  const glow = hslToRgb(h, clamp(s * 1.0, 0.28, 0.8), 0.55)
+  // Muted stage (cool gray field + tiny logo) → don’t recolor the blur
+  const neutralStage = washHsl.s < 0.14
 
   return {
     accent: toHex(accent),
@@ -355,13 +460,14 @@ function paletteFromImageData(data: Uint8ClampedArray, size: number): CoverPalet
     bg: toHex(bg),
     wash: toHex(wash),
     glow: `rgba(${glow.r}, ${glow.g}, ${glow.b}, 0.28)`,
-    hue: Math.round(h),
+    hue: Math.round(washHsl.h),
+    neutral: neutralStage,
   }
 }
 
 const cache = new Map<string, CoverPalette>()
 /** Bump when scoring changes so in-session caches don’t keep muddy washes. */
-const PALETTE_CACHE_VER = 'v9'
+const PALETTE_CACHE_VER = 'v11'
 
 export async function extractCoverPalette(url: string): Promise<CoverPalette | null> {
   const key = `${PALETTE_CACHE_VER}:${url}`
