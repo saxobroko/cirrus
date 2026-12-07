@@ -74,11 +74,11 @@ export function OutputPicker({ onDone }: { onDone: () => void }) {
         setError(err instanceof Error ? err.message : 'Could not list devices')
       })
     try {
-      // Cached list is instant; only an explicit "Search again" blocks on SSDP
+      // Cached list is instant; server refreshes stale entries in the background.
+      // Only force a scan when the cache is empty (cold start) or the user asks.
       const first = await listRenderers(refresh)
       setRenderers(first)
-      if (!refresh) {
-        // Background refresh fills in receivers found after a cold server start
+      if (!refresh && first.length === 0) {
         void listRenderers(true)
           .then((next) => setRenderers(next))
           .catch(() => {

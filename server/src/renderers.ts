@@ -1,10 +1,10 @@
 /**
  * UPnP / DLNA media renderer discovery + control (AV receivers, streamers).
  *
- * Discovery sends SSDP M-SEARCH both to the multicast group (works with host
- * networking) and unicast to every host in `CIRRUS_RENDERERS` (works from a
- * bridged Docker container, where multicast never reaches the LAN).
- * Entries in `CIRRUS_RENDERERS` may also be full description URLs.
+ * Discovery races SSDP M-SEARCH (multicast + unicast to `CIRRUS_RENDERERS`)
+ * against direct description fetches for those hosts — so a known receiver
+ * (e.g. Yamaha behind Docker NAT) shows up in tens of ms instead of waiting
+ * out the full SSDP window. Entries may also be full description URLs.
  */
 
 import dgram from 'node:dgram'
@@ -167,8 +167,53 @@ async function describe(location: string): Promise<RendererInfo | null> {
  */
 const FALLBACK_DESCRIPTIONS = [':49154/MediaRenderer/desc.xml']
 
+function configuredLocations(): string[] {
+  const { hosts, locations } = configuredTargets()
+  const out = [...locations]
+  for (const host of hosts) {
+    for (const path of FALLBACK_DESCRIPTIONS) out.push(`http://${host}${path}`)
+  }
+  return out
+}
+
+function hasConfiguredTargets(): boolean {
+  const { hosts, locations } = configuredTargets()
+  return hosts.length > 0 || locations.length > 0
+}
+
+/** Hit CIRRUS_RENDERERS description URLs now — no SSDP wait (often ~tens of ms). */
+async function describeConfigured(): Promise<number> {
+  const locs = configuredLocations()
+  if (!locs.length) return 0
+  const found = await Promise.all(locs.map((loc) => describe(loc).catch(() => null)))
+  let n = 0
+  for (const r of found) {
+    if (!r) continue
+    renderers.set(r.id, r)
+    n++
+  }
+  return n
+}
+
+function rememberFound(found: (RendererInfo | null)[]) {
+  for (const r of found) {
+    if (r) renderers.set(r.id, r)
+  }
+}
+
+function sweepForgotten() {
+  const cutoff = Date.now() - FORGET_MS
+  for (const [id, r] of renderers) {
+    if (r.lastSeen < cutoff) renderers.delete(id)
+  }
+}
+
 async function discover(): Promise<void> {
-  const locations = await ssdpSearch()
+  // Race SSDP against known hosts — don't make Yamaha wait on multicast.
+  const ssdpPromise = ssdpSearch()
+  await describeConfigured()
+
+  const locations = await ssdpPromise
   for (const host of configuredTargets().hosts) {
     const answered = [...locations].some((loc) => {
       try {
@@ -181,16 +226,15 @@ async function discover(): Promise<void> {
       for (const path of FALLBACK_DESCRIPTIONS) locations.add(`http://${host}${path}`)
     }
   }
-  const found = await Promise.all(
-    [...locations].map((loc) => describe(loc).catch(() => null)),
+  // Skip URLs we already resolved in the quick pass
+  const known = new Set(
+    [...renderers.values()].map((r) => r.location.toLowerCase()),
   )
-  for (const r of found) {
-    if (r) renderers.set(r.id, r)
-  }
-  const cutoff = Date.now() - FORGET_MS
-  for (const [id, r] of renderers) {
-    if (r.lastSeen < cutoff) renderers.delete(id)
-  }
+  const pending = [...locations].filter((loc) => !known.has(loc.toLowerCase()))
+  rememberFound(
+    await Promise.all(pending.map((loc) => describe(loc).catch(() => null))),
+  )
+  sweepForgotten()
   lastDiscovery = Date.now()
 }
 
@@ -200,10 +244,16 @@ export async function listRenderers(force = false): Promise<RendererInfo[]> {
     inflight ??= discover().finally(() => {
       inflight = null
     })
-    // Only block the HTTP response on an explicit refresh. Cold/stale lists
-    // return whatever we have (often empty) so Play on / presence UI isn't
-    // stuck behind a 2.5s+ SSDP window every open.
-    if (force) await inflight
+    if (force) {
+      // Configured hosts (CIRRUS_RENDERERS) resolve without the SSDP window.
+      // Only block on the full 2.5s+ scan when that quick path finds nothing.
+      if (hasConfiguredTargets()) {
+        await describeConfigured()
+        if (!renderers.size) await inflight
+      } else {
+        await inflight
+      }
+    }
   }
   return [...renderers.values()].sort((a, b) => a.name.localeCompare(b.name))
 }
