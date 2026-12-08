@@ -48,6 +48,7 @@ import { isExplicit } from '../lib/explicit'
 import { formatTime } from '../lib/format'
 import { prefetchLyrics } from '../lib/lyrics'
 import { audioEngine } from '../lib/audio-engine'
+import { prepareMediaElementCors } from '../lib/media-cors'
 import { replayGainLinear } from '../lib/replay-gain'
 import {
   applyCoverPalette,
@@ -942,6 +943,7 @@ export function PlayerBar() {
       if (startedLiveRef.current === songId) startedLiveRef.current = null
       // Carry volume from the outgoing element (standby started muted at 1.0)
       standby.volume = primary.volume
+      standby.muted = usePlayerStore.getState().muted
       audioEngine.attach(standby)
       if (reason === 'stream-to-download' && songId) {
         const localQuality = useDownloadsStore.getState().tracks[songId]?.quality
@@ -1148,6 +1150,8 @@ export function PlayerBar() {
     const generation = playGenerationRef.current
     // Assigning src aborts any in-flight play() (releases the play lock)
     suppressEnded()
+    prepareMediaElementCors(audio, src)
+    audio.muted = usePlayerStore.getState().muted
     audio.src = src
     audio.load()
     const songId = s.id
@@ -1718,6 +1722,8 @@ export function PlayerBar() {
     audio.preload = 'auto'
     // Avoid double-load thrash: set src then load once
     suppressEnded()
+    prepareMediaElementCors(audio, src)
+    audio.muted = usePlayerStore.getState().muted
     if (audio.src !== src) {
       audio.src = src
     }
@@ -2244,12 +2250,19 @@ export function PlayerBar() {
     const base = muted ? 0 : volume
     const gain = Math.max(0, Math.min(1, base * replayGain))
     if (nativeAudioRef.current) {
-      if (audio) audio.volume = 0
+      if (audio) {
+        audio.volume = 0
+        audio.muted = true
+      }
       void nativeSetVolume(gain)
       return
     }
     if (!audio) return
+    // Store mute must drive element.muted — handoffs leave standby muted, and
+    // volume=0 alone does not unmute a leftover muted=true attribute.
+    audio.muted = muted
     audioEngine.setReplayGain(webAudioActive ? replayGain : 1)
+    audioEngine.setOutputGain(1)
     audio.volume = webAudioActive ? base : gain
     audio.setAttribute('playsinline', 'true')
     audio.setAttribute('webkit-playsinline', 'true')

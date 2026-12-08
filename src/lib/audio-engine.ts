@@ -8,11 +8,16 @@
  * play() succeeded. We never attach the graph until the context is running,
  * and we warm/resume on pointer gestures.
  *
+ * Cross-origin note: tapping a media element that was loaded without CORS
+ * yields a silent MediaElementAudioSourceNode (and mutes the element). Skip
+ * the tap unless mediaElementSafeForWebAudio — see media-cors.ts.
+ *
  * Native iOS: never create an AudioContext at all. A residual context fights
  * Wireless CarPlay's audio graph (distortion / stutter). EQ stays web-only.
  */
 
 import { Capacitor } from '@capacitor/core'
+import { mediaElementSafeForWebAudio } from './media-cors'
 
 export interface EqPreset {
   name: string
@@ -52,9 +57,12 @@ class WebAudioEngine {
   private graphListeners = new Set<() => void>()
   private enabled = true
   private boundElement: HTMLAudioElement | null = null
+  /** One MediaElementAudioSourceNode per element — createMediaElementSource is once-only */
+  private sources = new WeakMap<HTMLAudioElement, MediaElementAudioSourceNode>()
   /** Pending element waiting for a running AudioContext before graph attach */
   private pendingElement: HTMLAudioElement | null = null
   private gestureArmed = false
+  private skippedCorsWarn = false
 
   /** Call from a real user gesture so iOS allows AudioContext to run */
   public unlockFromGesture() {
@@ -86,6 +94,8 @@ class WebAudioEngine {
     this.analyser = null
     this.gainNode = null
     this.replayGainNode = null
+    // WeakMap entries die with their elements; closing the context invalidates nodes
+    this.sources = new WeakMap()
     if (this.ctx) {
       try {
         void this.ctx.close()
@@ -100,12 +110,16 @@ class WebAudioEngine {
   private ensureContext(): AudioContext | null {
     if (isNativeIos()) return null
     try {
-      if (!this.ctx) {
+      if (!this.ctx || this.ctx.state === 'closed') {
         const AudioCtx =
           window.AudioContext ||
           (window as unknown as { webkitAudioContext: typeof AudioContext })
             .webkitAudioContext
         this.ctx = new AudioCtx()
+        // Old MediaElementAudioSourceNodes die with a closed context
+        this.sources = new WeakMap()
+        this.source = null
+        this.boundElement = null
       }
       return this.ctx
     } catch (err) {
@@ -118,7 +132,9 @@ class WebAudioEngine {
     if (isNativeIos()) return
     const ctx = this.ensureContext()
     if (!ctx) return
-    if (ctx.state === 'suspended') {
+    // iOS may report 'interrupted' (not in every TS lib's AudioContextState)
+    const state = ctx.state as AudioContextState | 'interrupted'
+    if (state === 'suspended' || state === 'interrupted') {
       try {
         await ctx.resume()
       } catch (err) {
@@ -161,60 +177,106 @@ class WebAudioEngine {
       return
     }
 
+    // Cross-origin without CORS → createMediaElementSource outputs silence and
+    // permanently mutes the element. Keep HTML5 output instead.
+    if (!mediaElementSafeForWebAudio(audioElement)) {
+      if (!this.skippedCorsWarn) {
+        this.skippedCorsWarn = true
+        console.info(
+          '[audio-engine] skipping Web Audio tap — cross-origin media without CORS (HTML5 output kept)',
+        )
+      }
+      return
+    }
+
     try {
-      if (this.boundElement !== audioElement || !this.source) {
-        this.boundElement = audioElement
-
-        if (this.source) {
-          try {
-            this.source.disconnect()
-          } catch {
-            /* ignore */
-          }
-        }
-
+      // Reuse the once-per-element source. Recreate throws InvalidStateError and
+      // used to leave the graph disconnected after the second slot handoff.
+      let source = this.sources.get(audioElement)
+      if (!source) {
         try {
-          this.source = ctx.createMediaElementSource(audioElement)
+          source = ctx.createMediaElementSource(audioElement)
+          this.sources.set(audioElement, source)
         } catch (err) {
           console.warn('[audio-engine] createMediaElementSource:', err)
           return
         }
-
-        this.analyser = ctx.createAnalyser()
-        this.analyser.fftSize = 128
-        this.analyser.smoothingTimeConstant = 0.8
-
-        this.gainNode = ctx.createGain()
-        this.replayGainNode = ctx.createGain()
-        this.replayGainNode.gain.value = this.replayGain
-
-        this.filters = EQ_FREQUENCIES.map((freq, idx) => {
-          const filter = ctx.createBiquadFilter()
-          if (idx === 0) {
-            filter.type = 'lowshelf'
-          } else if (idx === EQ_FREQUENCIES.length - 1) {
-            filter.type = 'highshelf'
-          } else {
-            filter.type = 'peaking'
-            filter.Q.value = 1.4
-          }
-          filter.frequency.value = freq
-          filter.gain.value = 0
-          return filter
-        })
-
-        let node: AudioNode = this.source
-        for (const filter of this.filters) {
-          node.connect(filter)
-          node = filter
-        }
-        node.connect(this.replayGainNode)
-        this.replayGainNode.connect(this.gainNode)
-        this.gainNode.connect(this.analyser)
-        this.analyser.connect(ctx.destination)
-        this.applyBypassState()
-        this.graphListeners.forEach((cb) => cb())
       }
+
+      if (this.source && this.source !== source) {
+        try {
+          this.source.disconnect()
+        } catch {
+          /* ignore */
+        }
+      }
+
+      this.boundElement = audioElement
+      this.source = source
+
+      // Rebuild the processing chain for the active source
+      this.filters.forEach((f) => {
+        try {
+          f.disconnect()
+        } catch {
+          /* ignore */
+        }
+      })
+      try {
+        this.replayGainNode?.disconnect()
+      } catch {
+        /* ignore */
+      }
+      try {
+        this.gainNode?.disconnect()
+      } catch {
+        /* ignore */
+      }
+      try {
+        this.analyser?.disconnect()
+      } catch {
+        /* ignore */
+      }
+      try {
+        source.disconnect()
+      } catch {
+        /* ignore */
+      }
+
+      this.analyser = ctx.createAnalyser()
+      this.analyser.fftSize = 128
+      this.analyser.smoothingTimeConstant = 0.8
+
+      this.gainNode = ctx.createGain()
+      this.replayGainNode = ctx.createGain()
+      this.replayGainNode.gain.value = this.replayGain
+
+      this.filters = EQ_FREQUENCIES.map((freq, idx) => {
+        const filter = ctx.createBiquadFilter()
+        if (idx === 0) {
+          filter.type = 'lowshelf'
+        } else if (idx === EQ_FREQUENCIES.length - 1) {
+          filter.type = 'highshelf'
+        } else {
+          filter.type = 'peaking'
+          filter.Q.value = 1.4
+        }
+        filter.frequency.value = freq
+        filter.gain.value = 0
+        return filter
+      })
+
+      let node: AudioNode = source
+      for (const filter of this.filters) {
+        node.connect(filter)
+        node = filter
+      }
+      node.connect(this.replayGainNode)
+      this.replayGainNode.connect(this.gainNode)
+      this.gainNode.connect(this.analyser)
+      this.analyser.connect(ctx.destination)
+      this.applyBypassState()
+      this.graphListeners.forEach((cb) => cb())
     } catch (err) {
       console.warn('[audio-engine] Web Audio API init warning:', err)
     }

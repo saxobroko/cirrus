@@ -5,6 +5,7 @@
  */
 
 import { bufferedAhead } from './audio-buffer'
+import { prepareMediaElementCors } from './media-cors'
 
 export type HandoffResult = 'swapped' | 'aborted' | 'timeout' | 'failed'
 
@@ -95,6 +96,8 @@ export async function handoffToUrl(
     standby.muted = true
     standby.preload = 'auto'
     ;(standby as HTMLAudioElement & { playsInline?: boolean }).playsInline = true
+    // crossOrigin before src — required for Web Audio after the slot swap
+    prepareMediaElementCors(standby, url)
     if (standby.src !== url) {
       standby.src = url
     }
