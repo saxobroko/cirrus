@@ -1,11 +1,13 @@
 /**
- * While a receiver plays, nothing plays locally — so iOS suspends the app
- * shortly after the screen locks. That freezes the receiver poll, leaves the
- * lock screen showing the old track and drops its button presses.
+ * While a receiver plays, AVPlayer is released — so iOS suspends the app
+ * shortly after the screen locks. That freezes the receiver poll and drops
+ * lock-screen button presses.
  *
  * A silent looping track keeps the app "playing" for as long as the receiver
- * is, so the Media Session keeps following it. Skipped when the phone's own
- * output is AirPlay: local audio would pull that receiver onto AirPlay.
+ * is. Lock-screen metadata itself is owned by NativeStreamPlayer
+ * (`releaseAudio` + `setNowPlayingInfo`), not WebKit Media Session.
+ * Skipped when the phone's own output is AirPlay: local audio would pull
+ * that receiver onto AirPlay.
  *
  * The hardware volume buttons are redirected to the receiver while casting.
  */

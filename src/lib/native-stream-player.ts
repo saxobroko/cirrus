@@ -9,7 +9,17 @@ import { isCasting } from './renderer-output'
 import { getTvBridge, isTvShell } from './tv-shell'
 
 export type NativePlayerStatus = {
-  state: 'playing' | 'paused' | 'ended' | 'error' | 'time' | 'stopped' | 'next' | 'previous'
+  state:
+    | 'playing'
+    | 'paused'
+    | 'ended'
+    | 'error'
+    | 'time'
+    | 'stopped'
+    | 'released'
+    | 'seek'
+    | 'next'
+    | 'previous'
   songId?: string
   position?: number
   duration?: number
@@ -37,6 +47,18 @@ type ReplaceOpts = {
   artworkUrl?: string
 }
 
+type NowPlayingInfoOpts = {
+  songId?: string
+  title?: string
+  artist?: string
+  album?: string
+  position: number
+  duration: number
+  isPlaying: boolean
+  artworkUrl?: string
+  headers?: Record<string, string>
+}
+
 interface NativeStreamPlayerPlugin {
   play(opts: PlayOpts): Promise<void>
   replace(opts: ReplaceOpts): Promise<void>
@@ -44,6 +66,8 @@ interface NativeStreamPlayerPlugin {
   resume(): Promise<void>
   seek(opts: { position: number }): Promise<void>
   stop(): Promise<void>
+  releaseAudio(opts?: { keepNowPlaying?: boolean }): Promise<void>
+  setNowPlayingInfo(opts: NowPlayingInfoOpts): Promise<void>
   setVolume(opts: { volume: number }): Promise<void>
   status(): Promise<{ playing: boolean; position: number; duration: number; songId: string }>
   addListener(
@@ -127,6 +151,23 @@ export async function nativeStop(): Promise<void> {
   }
   if (!isNativeStreamPlayerAvailable()) return
   await NativeStreamPlayer.stop()
+}
+
+/** Tear down AVPlayer for a cast handoff without blanking lock screen Now Playing. */
+export async function nativeReleaseForCast(): Promise<void> {
+  if (tvPlayer()) {
+    // tvOS has no phone lock screen to preserve
+    await nativeStop()
+    return
+  }
+  if (!isNativeStreamPlayerAvailable()) return
+  await NativeStreamPlayer.releaseAudio({ keepNowPlaying: true })
+}
+
+/** Mirror cast / remote playback into MPNowPlayingInfoCenter. */
+export async function nativeSetNowPlaying(opts: NowPlayingInfoOpts): Promise<void> {
+  if (tvPlayer() || !isNativeStreamPlayerAvailable()) return
+  await NativeStreamPlayer.setNowPlayingInfo(opts)
 }
 
 export async function nativeSetVolume(volume: number): Promise<void> {

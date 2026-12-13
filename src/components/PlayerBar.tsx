@@ -95,12 +95,13 @@ import {
   isNativeStreamPlayerAvailable,
   nativePause,
   nativePlay,
+  nativeReleaseForCast,
   nativeReplace,
   nativeResume,
   nativeSeek,
+  nativeSetNowPlaying,
   nativeSetVolume,
   nativeStatus,
-  nativeStop,
   shouldUseNativeAudioEngine,
   watchNativePlayer,
 } from '../lib/native-stream-player'
@@ -400,6 +401,10 @@ export function PlayerBar() {
     dur: number
     playing: boolean
   } | null>(null)
+  /** Data-URL cover for lock screen while casting (HTTP covers need CF auth). */
+  const castArtworkDataUrlRef = useRef<{ songId: string; dataUrl: string } | null>(
+    null,
+  )
   /** AirPlay / AVR route — avoid mid-song URL replaces (audible gaps on the receiver). */
   const airplayRef = useRef(false)
   /**
@@ -1432,7 +1437,9 @@ export function PlayerBar() {
       audio.load()
       savedPosRef.current = 0
       if (casting) {
-        void nativeStop()
+        // Keep lock-screen Now Playing — clearing MPNowPlayingInfo blanked
+        // Control Center / Dynamic Island while the AVR kept playing.
+        void nativeReleaseForCast()
         nativePosRef.current = null
         nativeHydratedRef.current = false
         return
@@ -2050,7 +2057,7 @@ export function PlayerBar() {
     }
 
     if (casting) {
-      void nativeStop()
+      void nativeReleaseForCast()
       nativePosRef.current = null
       nativeHydratedRef.current = false
     } else {
@@ -2079,10 +2086,25 @@ export function PlayerBar() {
       // Rate Swipe owns AVPlayer during chorus preview — ignore ticks / ended
       // so we never advance the queue or flip isPlaying from preview audio.
       if (isPreviewActive()) return
+      if (e.state === 'released') return
+      const castingNow = isCasting()
       const queueSongId =
         usePlayerStore.getState().queue[usePlayerStore.getState().queueIndex]?.id
       const onOurSong = Boolean(e.songId) && e.songId === queueSongId
-      if (!nativeAudioRef.current && !onOurSong) return
+      // While casting, lock-screen transport has no AVPlayer — still honor it.
+      if (!nativeAudioRef.current && !onOurSong && !castingNow) return
+      if (e.state === 'seek' && typeof e.position === 'number') {
+        if (castingNow) {
+          rendererSeek(Math.max(0, e.position))
+          return
+        }
+        if (nativeAudioRef.current) {
+          void nativeSeek(e.position)
+          setCurrentTime(e.position)
+          publishClock(e.position)
+        }
+        return
+      }
       if (e.state === 'ended' || e.state === 'next') {
         // Drop the finished playhead before advancing — otherwise the clock
         // and a racing nativePlay seek the next track to this end position.
@@ -2136,7 +2158,11 @@ export function PlayerBar() {
         nativeHydratedRef.current = true
         // Only suppress if the store still wants pause — never pause a fresh play
         // because a sticky userPausedNativeRef from the previous track.
-        if (userPausedNativeRef.current && !usePlayerStore.getState().isPlaying) {
+        if (
+          userPausedNativeRef.current &&
+          !usePlayerStore.getState().isPlaying &&
+          !castingNow
+        ) {
           void nativePause()
           return
         }
@@ -2145,7 +2171,12 @@ export function PlayerBar() {
           nativePosRef.current.playing = true
         }
         usePlayerStore.getState().setPlaying(true)
-      } else if (e.state === 'paused' && nativeHydratedRef.current && nativeAudioRef.current) {
+      } else if (e.state === 'paused') {
+        if (castingNow) {
+          usePlayerStore.getState().setPlaying(false)
+          return
+        }
+        if (!nativeHydratedRef.current || !nativeAudioRef.current) return
         // `paused` is only emitted from intentional pause() (UI or lock screen).
         if (nativePosRef.current && (!e.songId || nativePosRef.current.songId === e.songId)) {
           nativePosRef.current.playing = false
@@ -2722,6 +2753,21 @@ export function PlayerBar() {
           const src = await coverBlobToDataUrl(blob)
           if (cancelled) return
           pushWidgetArtwork(song.id, src)
+          castArtworkDataUrlRef.current = { songId: song.id, dataUrl: src }
+          if (isCasting()) {
+            const st = usePlayerStore.getState()
+            void nativeSetNowPlaying({
+              songId: song.id,
+              title: song.title,
+              artist: song.artist || 'Unknown artist',
+              album: song.album || '',
+              position: rendererTime(),
+              duration:
+                st.duration > 0 ? st.duration : song.duration || 0,
+              isPlaying: st.isPlaying,
+              artworkUrl: src,
+            })
+          }
           const type = blob.type || 'image/jpeg'
           setMeta([
             { src, sizes: '512x512', type },
@@ -2743,6 +2789,48 @@ export function PlayerBar() {
       cancelled = true
     }
   }, [song])
+
+  // While casting, keep MPNowPlayingInfoCenter in sync with the receiver so
+  // lock screen / Dynamic Island still show the bedroom track.
+  useEffect(() => {
+    if (!casting || !isNativeShell() || !isNativeStreamPlayerAvailable()) return
+    if (!song) return
+
+    const cfg = useConfigStore.getState().server
+    const artId = song.coverArt || song.albumId
+    const cachedArt =
+      castArtworkDataUrlRef.current?.songId === song.id
+        ? castArtworkDataUrlRef.current.dataUrl
+        : undefined
+    const headers = {
+      ...getHostAccessHeaders(),
+      ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
+    }
+    const artworkUrl =
+      cachedArt ||
+      (cfg && artId ? coverArtUrl(cfg, artId, 300) ?? undefined : undefined)
+
+    const push = (withArt: boolean) => {
+      const st = usePlayerStore.getState()
+      const dur =
+        st.duration > 0 ? st.duration : song.duration && song.duration > 0 ? song.duration : 0
+      void nativeSetNowPlaying({
+        songId: song.id,
+        title: song.title,
+        artist: song.artist || 'Unknown artist',
+        album: song.album || '',
+        position: rendererTime(),
+        duration: dur,
+        isPlaying: st.isPlaying,
+        artworkUrl: withArt ? artworkUrl : undefined,
+        headers: withArt && artworkUrl && !artworkUrl.startsWith('data:') ? headers : undefined,
+      })
+    }
+
+    push(true)
+    const id = window.setInterval(() => push(false), 4_000)
+    return () => window.clearInterval(id)
+  }, [casting, song, isPlaying, songId])
 
   useEffect(() => {
     if (!('mediaSession' in navigator)) return

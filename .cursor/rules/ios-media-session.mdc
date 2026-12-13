@@ -20,5 +20,10 @@ alwaysApply: false
 - Keep `AVAudioSession` playback category + background audio mode (set once at launch).
 - Never call `setActive(true)` on scene/app foreground: WebKit plays `<audio>` out of process and re-activating the app's session interrupts it (audible pause/resume on every app switch).
 - Do not rebind Media Session action handlers on every `isPlaying` flip (causes iOS seek-to-0).
+
+## Casting (DLNA / bedroom AVR)
+- Do **not** call `nativeStop()` on cast handoff — it clears `MPNowPlayingInfoCenter` and blanks lock screen / Dynamic Island.
+- Use `nativeReleaseForCast()` (keeps remote commands + Now Playing) and `nativeSetNowPlaying(...)` to mirror receiver title/artist/position.
+- Silent HTML5 keepalive (`cast-keepalive`) still prevents iOS from suspending the poll while the screen is locked.
 ---
 

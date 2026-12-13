@@ -31,6 +31,11 @@ final class NativeStreamPlayer: NSObject {
     /// CarPlay often fires a system `play` on scene connect — ignore briefly
     /// unless we intentionally adopted an already-playing snapshot.
     private var remotePlaySuppressedUntil: Date?
+    /// AVPlayer torn down for DLNA cast — lock screen still mirrors the receiver.
+    private var remoteControlOnly = false
+    private var remotePosition: Double = 0
+    private var remoteDuration: Double = 0
+    private var remotePlaying = false
 
     weak var plugin: NativeStreamPlayerPlugin?
 
@@ -52,18 +57,23 @@ final class NativeStreamPlayer: NSObject {
     }
 
     var isPlaying: Bool {
-        (player?.rate ?? 0) > 0.01
+        if remoteControlOnly { return remotePlaying }
+        return (player?.rate ?? 0) > 0.01
     }
 
     var currentTime: Double {
-        guard let t = player?.currentTime(), t.isNumeric else { return 0 }
+        if remoteControlOnly || player == nil { return remotePosition }
+        guard let t = player?.currentTime(), t.isNumeric else { return remotePosition }
         return CMTimeGetSeconds(t)
     }
 
     var duration: Double {
-        guard let item = player?.currentItem else { return 0 }
+        if remoteControlOnly || player == nil {
+            return remoteDuration
+        }
+        guard let item = player?.currentItem else { return remoteDuration }
         let d = item.duration
-        guard d.isNumeric, !d.isIndefinite else { return 0 }
+        guard d.isNumeric, !d.isIndefinite else { return remoteDuration }
         return CMTimeGetSeconds(d)
     }
 
@@ -78,6 +88,7 @@ final class NativeStreamPlayer: NSObject {
         position: Double?,
         autoplay: Bool = true
     ) {
+        remoteControlOnly = false
         configureSession()
         bindRemoteCommands()
 
@@ -91,6 +102,7 @@ final class NativeStreamPlayer: NSObject {
             "album": album ?? "",
         ]
         mediaHeaders = headers
+        if let position { remotePosition = max(0, position) }
 
         // Same track already loaded — keep buffer/position (CarPlay adopt / remount).
         // URL upgrades (live→cached, stream→download) must call `replace` instead.
@@ -327,18 +339,32 @@ final class NativeStreamPlayer: NSObject {
     }
 
     func pause() {
+        if remoteControlOnly || player == nil {
+            handleRemoteTransport(play: false)
+            return
+        }
         pendingPlay = false
         resumeAfterInterruption = false
         player?.pause()
+        remotePlaying = false
+        remotePosition = currentTime
         updateNowPlaying(isPlaying: false)
         emit(["state": "paused", "songId": songId ?? "", "position": currentTime, "duration": duration])
     }
 
     func resume() {
+        if remoteControlOnly || player == nil {
+            // CarPlay scene connect often synthesizes play — don't surprise-start.
+            if remotePlaySuppressed { return }
+            handleRemoteTransport(play: true)
+            return
+        }
         configureSession()
         pendingPlay = false
         resumeAfterInterruption = false
         player?.play()
+        remotePlaying = true
+        remotePosition = currentTime
         updateNowPlaying(isPlaying: true)
         emit(["state": "playing", "songId": songId ?? "", "position": currentTime, "duration": duration])
     }
@@ -395,11 +421,77 @@ final class NativeStreamPlayer: NSObject {
     }
 
     func stop() {
+        remoteControlOnly = false
+        remotePlaying = false
+        remotePosition = 0
+        remoteDuration = 0
         tearDownPlayer(keepCommands: false)
         songId = nil
         currentURL = nil
+        metadata = [:]
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         emit(["state": "stopped"])
+    }
+
+    /// Drop local AVPlayer for a DLNA cast without blanking lock screen / Control Center.
+    func releaseAudio(keepNowPlaying: Bool) {
+        let pos = currentTime
+        let dur = duration
+        let playing = isPlaying || remotePlaying
+        tearDownPlayer(keepCommands: true)
+        currentURL = nil
+        if keepNowPlaying, songId != nil || !(metadata["title"] as? String ?? "").isEmpty {
+            remoteControlOnly = true
+            remotePosition = pos
+            remoteDuration = dur
+            remotePlaying = playing
+            updateNowPlaying(isPlaying: playing)
+            emit([
+                "state": "released",
+                "songId": songId ?? "",
+                "position": pos,
+                "duration": dur,
+                "playing": playing,
+            ])
+        } else {
+            remoteControlOnly = false
+            remotePlaying = false
+            remotePosition = 0
+            remoteDuration = 0
+            songId = nil
+            metadata = [:]
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            emit(["state": "stopped"])
+        }
+    }
+
+    /// Push receiver (or local) metadata into MPNowPlayingInfoCenter without an AVPlayer item.
+    func setNowPlayingInfo(
+        songId: String?,
+        title: String?,
+        artist: String?,
+        album: String?,
+        position: Double,
+        duration: Double,
+        isPlaying: Bool,
+        artworkUrl: String?,
+        headers: [String: String]
+    ) {
+        bindRemoteCommands()
+        remoteControlOnly = player == nil
+        if let songId, !songId.isEmpty { self.songId = songId }
+        if title != nil || artist != nil || album != nil {
+            metadata = [
+                "title": title ?? (metadata["title"] as? String ?? ""),
+                "artist": artist ?? (metadata["artist"] as? String ?? ""),
+                "album": album ?? (metadata["album"] as? String ?? ""),
+            ]
+        }
+        if !headers.isEmpty { mediaHeaders = headers }
+        remotePosition = max(0, position)
+        if duration > 0 { remoteDuration = duration }
+        remotePlaying = isPlaying
+        publishNowPlaying(artworkUrl: artworkUrl, playing: isPlaying)
     }
 
     func status() -> [String: Any] {
@@ -467,12 +559,13 @@ final class NativeStreamPlayer: NSObject {
         }
     }
 
-    private func publishNowPlaying(artworkUrl: String?) {
+    private func publishNowPlaying(artworkUrl: String?, playing: Bool? = nil) {
+        let playingNow = playing ?? isPlaying
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: metadata["title"] as? String ?? "",
             MPMediaItemPropertyArtist: metadata["artist"] as? String ?? "",
             MPMediaItemPropertyAlbumTitle: metadata["album"] as? String ?? "",
-            MPNowPlayingInfoPropertyPlaybackRate: 1.0,
+            MPNowPlayingInfoPropertyPlaybackRate: playingNow ? 1.0 : 0.0,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
         ]
         if duration > 0 {
@@ -480,7 +573,18 @@ final class NativeStreamPlayer: NSObject {
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
 
-        guard let artworkUrl, let url = URL(string: artworkUrl) else { return }
+        guard let artworkUrl, !artworkUrl.isEmpty else { return }
+        if artworkUrl.hasPrefix("data:"),
+           let comma = artworkUrl.firstIndex(of: ","),
+           let data = Data(base64Encoded: String(artworkUrl[artworkUrl.index(after: comma)...])),
+           let image = UIImage(data: data) {
+            let art = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            var current = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+            current[MPMediaItemPropertyArtwork] = art
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = current
+            return
+        }
+        guard let url = URL(string: artworkUrl) else { return }
         var req = URLRequest(url: url)
         for (key, value) in mediaHeaders {
             req.setValue(value, forHTTPHeaderField: key)
@@ -498,12 +602,30 @@ final class NativeStreamPlayer: NSObject {
 
     private func updateNowPlaying(isPlaying: Bool) {
         var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+        if info.isEmpty {
+            publishNowPlaying(artworkUrl: nil, playing: isPlaying)
+            return
+        }
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
         info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
         if duration > 0 {
             info[MPMediaItemPropertyPlaybackDuration] = duration
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    /// Lock-screen / Control Center transport while AVPlayer is idle (cast to AVR).
+    private func handleRemoteTransport(play: Bool) {
+        remotePlaying = play
+        remoteControlOnly = true
+        updateNowPlaying(isPlaying: play)
+        emit([
+            "state": play ? "playing" : "paused",
+            "songId": songId ?? "",
+            "position": remotePosition,
+            "duration": remoteDuration,
+            "playing": play,
+        ])
     }
 
     private func bindRemoteCommands() {
@@ -521,15 +643,28 @@ final class NativeStreamPlayer: NSObject {
             guard let self else { return .commandFailed }
             // CarPlay scene connect often synthesizes play — don't surprise-start.
             if self.remotePlaySuppressed { return .success }
+            if self.remoteControlOnly || self.player == nil {
+                self.handleRemoteTransport(play: true)
+                return .success
+            }
             self.resume()
             return .success
         }
         center.pauseCommand.addTarget { [weak self] _ in
-            self?.pause()
+            guard let self else { return .commandFailed }
+            if self.remoteControlOnly || self.player == nil {
+                self.handleRemoteTransport(play: false)
+                return .success
+            }
+            self.pause()
             return .success
         }
         center.togglePlayPauseCommand.addTarget { [weak self] _ in
             guard let self else { return .commandFailed }
+            if self.remoteControlOnly || self.player == nil {
+                self.handleRemoteTransport(play: !self.remotePlaying)
+                return .success
+            }
             if self.isPlaying {
                 self.pause()
             } else if self.remotePlaySuppressed {
@@ -541,17 +676,29 @@ final class NativeStreamPlayer: NSObject {
         }
         center.nextTrackCommand.addTarget { [weak self] _ in
             NativeCarPlayQueue.shared.playNext()
-            self?.emit(["state": "next"])
+            self?.emit(["state": "next", "songId": self?.songId ?? ""])
             return .success
         }
         center.previousTrackCommand.addTarget { [weak self] _ in
             NativeCarPlayQueue.shared.playPrevious()
-            self?.emit(["state": "previous"])
+            self?.emit(["state": "previous", "songId": self?.songId ?? ""])
             return .success
         }
         center.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let self, let e = event as? MPChangePlaybackPositionCommandEvent else {
                 return .commandFailed
+            }
+            if self.remoteControlOnly || self.player == nil {
+                self.remotePosition = max(0, e.positionTime)
+                self.updateNowPlaying(isPlaying: self.remotePlaying)
+                self.emit([
+                    "state": "seek",
+                    "songId": self.songId ?? "",
+                    "position": self.remotePosition,
+                    "duration": self.remoteDuration,
+                    "playing": self.remotePlaying,
+                ])
+                return .success
             }
             self.seek(to: e.positionTime)
             return .success
@@ -597,6 +744,8 @@ public class NativeStreamPlayerPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "resume", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "seek", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "stop", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "releaseAudio", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setNowPlayingInfo", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "status", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setVolume", returnType: CAPPluginReturnPromise),
     ]
@@ -692,6 +841,32 @@ public class NativeStreamPlayerPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func stop(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
             NativeStreamPlayer.shared.stop()
+            call.resolve()
+        }
+    }
+
+    @objc func releaseAudio(_ call: CAPPluginCall) {
+        let keep = call.getBool("keepNowPlaying") ?? true
+        DispatchQueue.main.async {
+            NativeStreamPlayer.shared.releaseAudio(keepNowPlaying: keep)
+            call.resolve()
+        }
+    }
+
+    @objc func setNowPlayingInfo(_ call: CAPPluginCall) {
+        let headers = call.getObject("headers") as? [String: String] ?? [:]
+        DispatchQueue.main.async {
+            NativeStreamPlayer.shared.setNowPlayingInfo(
+                songId: call.getString("songId"),
+                title: call.getString("title"),
+                artist: call.getString("artist"),
+                album: call.getString("album"),
+                position: call.getDouble("position") ?? 0,
+                duration: call.getDouble("duration") ?? 0,
+                isPlaying: call.getBool("isPlaying") ?? false,
+                artworkUrl: call.getString("artworkUrl"),
+                headers: headers
+            )
             call.resolve()
         }
     }
