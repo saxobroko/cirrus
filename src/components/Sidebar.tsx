@@ -17,6 +17,7 @@ import {
   IconSpeaker,
   IconChart,
   IconPlusCircle,
+  IconGrid,
 } from './Icons'
 import { offlineSupported } from '../lib/offline-media'
 import { cloudflareModeLabel } from '../lib/sw-bridge'
@@ -31,6 +32,7 @@ const nav: { id: ViewId; label: string; icon: typeof IconHome }[] = [
   { id: 'artists', label: 'Artists', icon: IconUsers },
   { id: 'playlists', label: 'Playlists', icon: IconList },
   { id: 'genres', label: 'Genres', icon: IconList },
+  { id: 'moods', label: 'Moods', icon: IconGrid },
   { id: 'stars', label: 'Liked Songs', icon: IconHeart },
   { id: 'history', label: 'History', icon: IconList },
   { id: 'stats', label: 'Stats', icon: IconChart },
@@ -75,7 +77,8 @@ export function Sidebar() {
             (item.id === 'albums' && view === 'album') ||
             (item.id === 'artists' && view === 'artist') ||
             (item.id === 'playlists' && view === 'playlist') ||
-            (item.id === 'genres' && view === 'genre')
+            (item.id === 'genres' && view === 'genre') ||
+            (item.id === 'moods' && view === 'moodMix')
           const Icon = item.icon
           return (
             <button

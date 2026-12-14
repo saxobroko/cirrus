@@ -66,6 +66,18 @@ export function getDailyMixes(opts?: { count?: number; refresh?: boolean }) {
   })
 }
 
+/** Taste-matched curated moods (Happy, Workout, Coastal drive, …) */
+export type MoodMixPayload = DailyMixPayload
+export type MoodMixesResponse = DailyMixesResponse
+
+export function getMoodMixes(opts?: { count?: number; refresh?: boolean }) {
+  const q = new URLSearchParams({ count: String(opts?.count ?? 30) })
+  if (opts?.refresh) q.set('refresh', '1')
+  return api<MoodMixesResponse>(`/api/recommendations/moods?${q}`, {
+    readTimeoutMs: MIX_READ_MS,
+  })
+}
+
 /** Keeps the server's cached library in step with a rating saved from this app */
 export function noteRating(songId: string, rating: number) {
   return api<{ status: 'ok' }>('/api/recommendations/rating', {

@@ -30,10 +30,12 @@ import {
 } from '../api/artist-popular'
 import {
   getDailyMixes,
+  getMoodMixes,
   getRecommendations,
   noteRating,
   type DailyMixPayload,
   type MixId,
+  type MoodMixPayload,
   type Recommendations,
 } from '../api/recommendations'
 import { idbGet, idbSet } from '../lib/idb'
@@ -83,6 +85,8 @@ export type ViewId =
   | 'rateSwipe'
   | 'rediscoverSongs'
   | 'dailyMix'
+  | 'moods'
+  | 'moodMix'
   | 'getMusic'
 
 export type MixStatus = 'idle' | 'ok' | 'needsRatings' | 'unavailable'
@@ -140,6 +144,12 @@ interface LibraryState {
   dailyMixesStatus: MixStatus
   dailyMixesLoading: boolean
   dailyMixesSyncedAt: number | null
+
+  /** Curated mood playlists gated by taste */
+  moodMixes: MoodMixPayload[]
+  moodMixesStatus: MixStatus
+  moodMixesLoading: boolean
+  moodMixesSyncedAt: number | null
 
   albums: Album[]
   albumsLoading: boolean
@@ -208,6 +218,7 @@ interface LibraryState {
   loadDiscover: (config: ServerConfig, opts?: { force?: boolean }) => Promise<void>
   loadRediscoverSongs: (config: ServerConfig, opts?: { force?: boolean }) => Promise<void>
   loadDailyMixes: (config: ServerConfig, opts?: { force?: boolean }) => Promise<void>
+  loadMoodMixes: (config: ServerConfig, opts?: { force?: boolean }) => Promise<void>
   loadAlbums: (
     config: ServerConfig,
     opts?: { force?: boolean; sort?: AlbumSortId },
@@ -266,6 +277,9 @@ const SNAPSHOT_KEYS = [
   'dailyMixes',
   'dailyMixesStatus',
   'dailyMixesSyncedAt',
+  'moodMixes',
+  'moodMixesStatus',
+  'moodMixesSyncedAt',
   'becauseSongs',
   'becauseReason',
   'deepCutSongs',
@@ -338,6 +352,10 @@ function restoreSnapshot(config: ServerConfig): Promise<void> {
       patch.dailyMixesStatus = 'idle'
       patch.dailyMixesSyncedAt = null
     }
+    if (patch.moodMixesStatus === 'ok' && !(patch.moodMixes && patch.moodMixes.length)) {
+      patch.moodMixesStatus = 'idle'
+      patch.moodMixesSyncedAt = null
+    }
     // Drop trait-only Daily Mix blurbs so a later restore can't clobber a fresh fetch
     if (
       patch.dailyMixes?.length &&
@@ -370,6 +388,7 @@ function restoreSnapshot(config: ServerConfig): Promise<void> {
       discoverLoading: false,
       rediscoverSongsLoading: false,
       dailyMixesLoading: false,
+      moodMixesLoading: false,
     })
   })
   return restoring
@@ -534,6 +553,10 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   dailyMixesStatus: 'idle',
   dailyMixesLoading: false,
   dailyMixesSyncedAt: null,
+  moodMixes: [],
+  moodMixesStatus: 'idle',
+  moodMixesLoading: false,
+  moodMixesSyncedAt: null,
   albums: [],
   albumsLoading: false,
   albumsSyncedAt: null,
@@ -581,6 +604,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       await get().loadForYou(config, opts)
       await Promise.all([get().loadDiscover(config, opts), get().loadRediscoverSongs(config, opts)])
       await get().loadDailyMixes(config, opts)
+      await get().loadMoodMixes(config, opts)
     })()
     const { recentAlbums, recentAlbumsSyncedAt } = get()
     const cached = recentAlbums.length > 0
@@ -712,6 +736,51 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       })
     } finally {
       inflight.delete('dailyMixes')
+    }
+  },
+
+  loadMoodMixes: async (config, opts) => {
+    if (isLocalLibrary(config) || isDirectMode()) {
+      set({ moodMixesStatus: 'unavailable', moodMixes: [], moodMixesLoading: false })
+      return
+    }
+    await restoreSnapshot(config)
+    const { moodMixesSyncedAt, moodMixesStatus, moodMixes, moodMixesLoading } = get()
+    const emptyOk = moodMixesStatus === 'ok' && moodMixes.length === 0
+    const force = opts?.force
+    const cached =
+      (moodMixesStatus === 'ok' && moodMixes.length > 0) || moodMixesStatus === 'needsRatings'
+    if (!force && cached && (isFresh(moodMixesSyncedAt, HOME_FRESH_MS) || isOffline())) {
+      if (moodMixesLoading) set({ moodMixesLoading: false })
+      return
+    }
+    if (inflight.has('moodMixes')) {
+      if (!force) return
+      inflight.delete('moodMixes')
+    }
+    inflight.add('moodMixes')
+    set({ moodMixesLoading: true })
+    try {
+      const r = await getMoodMixes({ count: 30, refresh: force })
+      set({
+        moodMixes: r.mixes,
+        moodMixesStatus: r.status,
+        forYouAnalysis: r.analysis ?? get().forYouAnalysis,
+        moodMixesSyncedAt: Date.now(),
+        moodMixesLoading: false,
+      })
+      saveSnapshot(config)
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : ''
+      set({
+        moodMixesLoading: false,
+        ...(emptyOk ? { moodMixesStatus: 'idle' as const, moodMixesSyncedAt: null } : {}),
+        ...(/need a Navidrome server|Connect a music server/i.test(msg)
+          ? { moodMixesStatus: 'unavailable' as const, moodMixes: [] }
+          : {}),
+      })
+    } finally {
+      inflight.delete('moodMixes')
     }
   },
 
@@ -1320,6 +1389,12 @@ onRatingSaved((config, id, rating) => {
     if (st.discover.some((s) => s.id === id)) patch.discover = st.discover.filter((s) => s.id !== id)
     if (st.dailyMixes.length) {
       patch.dailyMixes = st.dailyMixes.map((m) => ({
+        ...m,
+        songs: m.songs.filter((s) => s.id !== id),
+      }))
+    }
+    if (st.moodMixes.length) {
+      patch.moodMixes = st.moodMixes.map((m) => ({
         ...m,
         songs: m.songs.filter((s) => s.id !== id),
       }))

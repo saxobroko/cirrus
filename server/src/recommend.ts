@@ -8,7 +8,7 @@
  * artists, album, genres, moods and decade, plus how it sounds (tempo, rhythm,
  * energy, timbre — see sound.ts). Mixes share that profile but filter and weight
  * candidates differently (familiar For you, unknown Discover, stale Rediscover,
- * cluster Daily Mixes).
+ * cluster Daily Mixes, curated Mood mixes).
  */
 import { createHash, randomBytes } from 'node:crypto'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
@@ -1050,6 +1050,286 @@ export function dailyMixes(
   return { profile: pool.profile, mixes, enoughSignal: true }
 }
 
+// ── Mood mixes (curated vibes × taste) ──
+
+type SoftRange = { lo: number; hi: number; soft?: number }
+
+type MoodRecipe = {
+  id: string
+  title: string
+  blurb: string
+  bpm?: SoftRange
+  /** Absolute SoundFeatures.energy (dBFS — louder is less negative) */
+  energy?: SoftRange
+  pulse?: SoftRange
+  brightness?: SoftRange
+  bass?: SoftRange
+  /** Matched against moods + genres (case-insensitive substring) */
+  tags: string[]
+}
+
+/** Soft trapezoid membership: 1 inside [lo,hi], falls to 0 over `soft` outside. */
+function rangeFit(v: number, r: SoftRange): number {
+  const soft = r.soft ?? Math.max(4, (r.hi - r.lo) * 0.35)
+  if (v >= r.lo && v <= r.hi) return 1
+  if (v < r.lo) return Math.max(0, 1 - (r.lo - v) / soft)
+  return Math.max(0, 1 - (v - r.hi) / soft)
+}
+
+export const MOOD_RECIPES: MoodRecipe[] = [
+  {
+    id: 'happy',
+    title: 'Happy',
+    blurb: 'Bright and upbeat',
+    bpm: { lo: 100, hi: 140, soft: 18 },
+    energy: { lo: -18, hi: -4, soft: 8 },
+    pulse: { lo: 0.35, hi: 1, soft: 0.25 },
+    brightness: { lo: 9.5, hi: 14, soft: 1.5 },
+    tags: ['happy', 'upbeat', 'joyful', 'cheerful', 'feel good', 'feel-good', 'positive'],
+  },
+  {
+    id: 'sad',
+    title: 'Sad',
+    blurb: 'Melancholy and soft',
+    bpm: { lo: 55, hi: 95, soft: 16 },
+    energy: { lo: -28, hi: -14, soft: 8 },
+    pulse: { lo: 0, hi: 0.55, soft: 0.25 },
+    brightness: { lo: 6, hi: 10.5, soft: 1.5 },
+    tags: ['sad', 'melancholy', 'melancholic', 'heartbreak', 'ballad', 'blue', 'sorrow'],
+  },
+  {
+    id: 'workout',
+    title: 'Workout',
+    blurb: 'High energy push',
+    bpm: { lo: 118, hi: 165, soft: 16 },
+    energy: { lo: -16, hi: -2, soft: 7 },
+    pulse: { lo: 0.45, hi: 1, soft: 0.2 },
+    tags: ['workout', 'gym', 'running', 'fitness', 'motivational', 'training'],
+  },
+  {
+    id: 'picnic',
+    title: 'Picnic',
+    blurb: 'Easy afternoon sun',
+    bpm: { lo: 85, hi: 120, soft: 16 },
+    energy: { lo: -22, hi: -10, soft: 7 },
+    pulse: { lo: 0.2, hi: 0.7, soft: 0.25 },
+    brightness: { lo: 8.5, hi: 12.5, soft: 1.5 },
+    tags: ['acoustic', 'folk', 'sunshine', 'summer', 'easy listening', 'indie folk'],
+  },
+  {
+    id: 'coastalDrive',
+    title: 'Coastal drive',
+    blurb: 'Windows down, salt air',
+    bpm: { lo: 92, hi: 128, soft: 16 },
+    energy: { lo: -20, hi: -8, soft: 7 },
+    brightness: { lo: 9, hi: 13, soft: 1.5 },
+    bass: { lo: 0.15, hi: 0.55, soft: 0.2 },
+    tags: ['surf', 'tropical', 'summer', 'indie', 'chillwave', 'road trip', 'beach'],
+  },
+  {
+    id: 'lateNightDrive',
+    title: 'Late night drive',
+    blurb: 'Highway glow after dark',
+    bpm: { lo: 75, hi: 115, soft: 16 },
+    energy: { lo: -26, hi: -12, soft: 7 },
+    brightness: { lo: 6.5, hi: 10.5, soft: 1.5 },
+    pulse: { lo: 0.15, hi: 0.65, soft: 0.25 },
+    tags: ['night', 'nocturnal', 'dark', 'dreamy', 'atmospheric', 'synthwave', 'late night'],
+  },
+  {
+    id: 'campfire',
+    title: 'Campfire',
+    blurb: 'Acoustic and close',
+    bpm: { lo: 65, hi: 110, soft: 16 },
+    energy: { lo: -26, hi: -12, soft: 7 },
+    pulse: { lo: 0.1, hi: 0.55, soft: 0.25 },
+    brightness: { lo: 7, hi: 11, soft: 1.5 },
+    tags: ['acoustic', 'folk', 'campfire', 'singer-songwriter', 'country', 'americana', 'unplugged'],
+  },
+  {
+    id: 'focus',
+    title: 'Focus',
+    blurb: 'Steady and clear-headed',
+    bpm: { lo: 70, hi: 115, soft: 16 },
+    energy: { lo: -24, hi: -10, soft: 7 },
+    pulse: { lo: 0.2, hi: 0.75, soft: 0.25 },
+    tags: ['instrumental', 'ambient', 'study', 'focus', 'classical', 'minimal', 'concentration'],
+  },
+  {
+    id: 'party',
+    title: 'Party',
+    blurb: 'Dance-floor energy',
+    bpm: { lo: 112, hi: 140, soft: 14 },
+    energy: { lo: -15, hi: -2, soft: 7 },
+    pulse: { lo: 0.5, hi: 1, soft: 0.2 },
+    bass: { lo: 0.3, hi: 0.85, soft: 0.2 },
+    tags: ['party', 'dance', 'club', 'disco', 'edm', 'house', 'celebration'],
+  },
+  {
+    id: 'chill',
+    title: 'Chill',
+    blurb: 'Low-key unwind',
+    bpm: { lo: 65, hi: 105, soft: 16 },
+    energy: { lo: -28, hi: -12, soft: 7 },
+    pulse: { lo: 0.05, hi: 0.55, soft: 0.25 },
+    tags: ['chill', 'lo-fi', 'lofi', 'relax', 'downtempo', 'mellow', 'calm'],
+  },
+]
+
+const MOOD_MIN_PICKS = 8
+const MOOD_FIT_FLOOR = 0.28
+
+function songTagHaystack(s: CatalogSong): string {
+  const parts = [
+    ...(s.moods ?? []),
+    ...songGenreLabels(s),
+    s.genre ?? '',
+  ]
+  return parts.join(' | ').toLowerCase()
+}
+
+function tagFit(s: CatalogSong, tags: string[]): number {
+  if (!tags.length) return 0
+  const hay = songTagHaystack(s)
+  if (!hay.trim()) return 0
+  let hits = 0
+  for (const t of tags) {
+    if (hay.includes(t.toLowerCase())) hits++
+  }
+  if (!hits) return 0
+  return Math.min(1, 0.45 + 0.2 * hits)
+}
+
+function soundMoodFit(f: SoundFeatures | null | undefined, recipe: MoodRecipe): number {
+  if (!f || !(f.bpm > 0)) return 0
+  const dims: number[] = []
+  if (recipe.bpm) dims.push(rangeFit(f.bpm, recipe.bpm))
+  if (recipe.energy) dims.push(rangeFit(f.energy, recipe.energy))
+  if (recipe.pulse) dims.push(rangeFit(f.pulse, recipe.pulse))
+  if (recipe.brightness) dims.push(rangeFit(f.brightness, recipe.brightness))
+  if (recipe.bass) dims.push(rangeFit(f.bass, recipe.bass))
+  if (!dims.length) return 0
+  // Geometric mean so one bad dimension can't be ignored
+  const logSum = dims.reduce((a, v) => a + Math.log(Math.max(0.02, v)), 0)
+  return Math.exp(logSum / dims.length)
+}
+
+function moodFit(
+  song: CatalogSong,
+  recipe: MoodRecipe,
+  sound: Map<string, SoundFeatures | null> | undefined,
+): number {
+  const soundPart = soundMoodFit(sound?.get(song.id), recipe)
+  const tagPart = tagFit(song, recipe.tags)
+  if (soundPart <= 0 && tagPart <= 0) return 0
+  if (soundPart <= 0) return tagPart * 0.75
+  if (tagPart <= 0) return soundPart
+  return Math.min(1, 0.65 * soundPart + 0.45 * tagPart)
+}
+
+function moodMixSubtitle(recipe: MoodRecipe, picks: Recommendation[]): string {
+  const artists = topLabels(
+    picks.map((p) => songArtistLabel(p.song)),
+    3,
+  )
+  const parts: string[] = []
+  if (artists.length >= 2) {
+    const more = artists.length > 2 || picks.length > artists.length
+    parts.push(`${artists[0]}, ${artists[1]}${more ? ' + more' : ''}`)
+  } else if (artists.length === 1) {
+    parts.push(artists[0]!)
+  }
+  parts.push(recipe.blurb)
+  return parts.join(' · ')
+}
+
+/**
+ * Curated mood playlists gated by taste — forYou pool rescored by sound/tag mood fit.
+ * Sticky for the UTC day via caller cache; omit moods with fewer than MOOD_MIN_PICKS.
+ */
+export function moodMixes(
+  catalog: CatalogSong[],
+  opts: Omit<RecOpts, 'mix' | 'cluster' | 'count'> & { count?: number },
+): { profile: TasteProfile; mixes: DailyMix[]; enoughSignal: boolean } {
+  const count = opts.count ?? 30
+  const now = opts.now ?? Math.floor(Date.now() / 1000)
+  const seed = daySeed(now)
+  const rng = mulberry32(seed ^ 0x6d6f6f64) // "mood"
+
+  const pool = recommend(catalog, {
+    ...opts,
+    mix: 'forYou',
+    count: Math.min(280, Math.max(count * 6, 120)),
+    now,
+    jitter: 0.02,
+    rng,
+  })
+  if (!pool.enoughSignal) {
+    return { profile: pool.profile, mixes: [], enoughSignal: false }
+  }
+
+  const mixes: DailyMix[] = []
+  for (const recipe of MOOD_RECIPES) {
+    type Scored = Recommendation & { artistKey: string; albumKey: string; trackKey: string }
+    const scored: Scored[] = []
+    for (const p of pool.picks) {
+      const fit = moodFit(p.song, recipe, opts.sound)
+      if (fit < MOOD_FIT_FLOOR) continue
+      const score = p.score * (1 + fit)
+      const tagHit = tagFit(p.song, recipe.tags) > 0
+      scored.push({
+        song: p.song,
+        score: Math.round(score * 1000) / 1000,
+        reason: tagHit
+          ? `${recipe.title} · tagged vibe · still in your taste`
+          : `${recipe.title} · sounds like the mood · your taste`,
+        bpm: p.bpm,
+        artistKey: artistKeysOf(p.song)[0] || `song:${p.song.id}`,
+        albumKey: p.song.albumId || `song:${p.song.id}`,
+        trackKey: trackKeysOf(p.song)[0] || `song:${p.song.id}`,
+      })
+    }
+    scored.sort((a, b) => b.score - a.score)
+
+    const artistPicks = new Map<string, number>()
+    const albumPicks = new Map<string, number>()
+    const trackPicks = new Map<string, number>()
+    const picks: Recommendation[] = []
+    const work = scored.slice()
+    while (picks.length < count && work.length) {
+      let bestIdx = 0
+      let bestVal = -Infinity
+      for (let i = 0; i < work.length; i++) {
+        const c = work[i]!
+        const val =
+          c.score *
+          ARTIST_REPEAT_DECAY ** (artistPicks.get(c.artistKey) ?? 0) *
+          ALBUM_REPEAT_DECAY ** (albumPicks.get(c.albumKey) ?? 0) *
+          TRACK_REPEAT_DECAY ** (trackPicks.get(c.trackKey) ?? 0)
+        if (val > bestVal) {
+          bestVal = val
+          bestIdx = i
+        }
+      }
+      const [c] = work.splice(bestIdx, 1)
+      artistPicks.set(c.artistKey, (artistPicks.get(c.artistKey) ?? 0) + 1)
+      albumPicks.set(c.albumKey, (albumPicks.get(c.albumKey) ?? 0) + 1)
+      trackPicks.set(c.trackKey, (trackPicks.get(c.trackKey) ?? 0) + 1)
+      picks.push({ song: c.song, score: c.score, reason: c.reason, bpm: c.bpm })
+    }
+
+    if (picks.length < MOOD_MIN_PICKS) continue
+    mixes.push({
+      id: recipe.id,
+      title: recipe.title,
+      subtitle: moodMixSubtitle(recipe, picks),
+      picks,
+    })
+  }
+
+  return { profile: pool.profile, mixes, enoughSignal: true }
+}
+
 // ── Library catalogue from the music server ──
 
 const CATALOG_FRESH_MS = 30 * 60_000
@@ -1289,6 +1569,52 @@ export function registerRecommendRoutes(app: FastifyInstance, deps: Deps) {
       return reply.code(502).send({ error: err instanceof Error ? err.message : String(err) })
     }
     const { profile, mixes, enoughSignal } = dailyMixes(ctx.catalog, {
+      count: q.count,
+      plays: ctx.plays,
+      sound: ctx.sound,
+    })
+    const body = {
+      status: enoughSignal ? 'ok' : 'needsRatings',
+      mixes: mixes.map((m) => ({
+        id: m.id,
+        title: m.title,
+        subtitle: m.subtitle,
+        ...packPicks(m.picks),
+      })),
+      profile: { ...profile, librarySize: ctx.catalog.length },
+      analysis: soundIndexStatus(ctx.soundKey, ctx.catalog.length),
+      generatedAt: Date.now(),
+    }
+    storeMix(cacheKey, body)
+    return body
+  })
+
+  app.get('/api/recommendations/moods', async (req, reply) => {
+    const user = deps.authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    const cfg = deps.serverConfig(user)
+    if (!cfg) return reply.code(400).send({ error: 'Connect a music server first' })
+    if (cfg.kind === 'local') {
+      return reply.code(501).send({ error: 'Recommendations need a Navidrome server' })
+    }
+    const q = z
+      .object({
+        count: z.coerce.number().int().min(1).max(100).default(30),
+        refresh: z.enum(['0', '1']).optional(),
+      })
+      .parse(req.query)
+
+    const cacheKey = `moods|${user.id}|${cfg.url}|${cfg.username}|${q.count}`
+    const hit = cachedMix(cacheKey, true, q.refresh === '1')
+    if (hit) return hit
+
+    let ctx: Awaited<ReturnType<typeof loadRecContext>>
+    try {
+      ctx = await loadRecContext(deps, user, cfg, q.refresh === '1')
+    } catch (err) {
+      return reply.code(502).send({ error: err instanceof Error ? err.message : String(err) })
+    }
+    const { profile, mixes, enoughSignal } = moodMixes(ctx.catalog, {
       count: q.count,
       plays: ctx.plays,
       sound: ctx.sound,

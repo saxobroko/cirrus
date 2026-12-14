@@ -10,7 +10,15 @@ import { usePlayerStore } from '../stores/player'
 import { AlbumGrid } from './AlbumGrid'
 import { AlbumRail, SongRail } from './HorizontalRail'
 import { ForYouPage, ForYouRail } from './ForYouRail'
-import { DailyMixPage, DailyMixesRail, MixPage, MixRail } from './MixRail'
+import {
+  DailyMixPage,
+  DailyMixesRail,
+  MixPage,
+  MixRail,
+  MoodMixPage,
+  MoodMixesRail,
+  MoodsPage,
+} from './MixRail'
 import { RateSwipePage } from './RateSwipe'
 import { MoreByArtistRow } from './MoreByArtistRow'
 import { ArtistCredits } from './ArtistCredits'
@@ -356,6 +364,8 @@ export function MainView() {
     view === 'rateSwipe' ||
     view === 'rediscoverSongs' ||
     view === 'dailyMix' ||
+    view === 'moods' ||
+    view === 'moodMix' ||
     view === 'libraryTools'
   useSwipeBack(paneRef, () => goBackRef.current(), swipeBackEnabled)
   useLayoutEffect(() => {
@@ -503,12 +513,14 @@ export function MainView() {
       'discover',
       'rediscoverSongs',
       'dailyMix',
+      'moodMix',
     ])
     const listViews = new Set([
       'albums',
       'artists',
       'playlists',
       'genres',
+      'moods',
       'home',
       'stars',
       'search',
@@ -586,6 +598,10 @@ export function MainView() {
       navigate('discover')
       return
     }
+    if (view === 'moodMix') {
+      navigate('moods')
+      return
+    }
     navigate(
       view === 'album'
         ? 'albums'
@@ -632,6 +648,8 @@ export function MainView() {
           view === 'rateSwipe' ||
           view === 'rediscoverSongs' ||
           view === 'dailyMix' ||
+          view === 'moods' ||
+          view === 'moodMix' ||
           view === 'libraryTools') && (
           <button
             type="button"
@@ -751,6 +769,11 @@ export function MainView() {
         {view === 'genres' && (
           <div className="mobile-page-title">
             <h1>Genres</h1>
+          </div>
+        )}
+        {view === 'moods' && (
+          <div className="mobile-page-title">
+            <h1>Moods</h1>
           </div>
         )}
         {view === 'downloads' && (
@@ -1056,6 +1079,9 @@ export function MainView() {
               }
               if (sec.id === 'dailyMixes') {
                 return <DailyMixesRail key={sec.id} size={sec.size} />
+              }
+              if (sec.id === 'moodMixes') {
+                return <MoodMixesRail key={sec.id} size={sec.size} />
               }
               if (sec.id === 'rediscoverSongs') {
                 return (
@@ -1604,6 +1630,8 @@ export function MainView() {
       {view === 'rateSwipe' && <RateSwipePage />}
       {view === 'rediscoverSongs' && <MixPage kind="rediscoverSongs" />}
       {view === 'dailyMix' && <DailyMixPage />}
+      {view === 'moods' && <MoodsPage />}
+      {view === 'moodMix' && <MoodMixPage />}
 
       {view === 'libraryTools' && !direct && user?.isAdmin && <LibraryTools />}
 

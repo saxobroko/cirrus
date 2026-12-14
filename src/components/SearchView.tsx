@@ -48,6 +48,7 @@ import {
   IconUsers,
   IconList,
   IconX,
+  IconGrid,
 } from './Icons'
 
 const MISSING_CAP = 8
@@ -587,6 +588,10 @@ export function SearchView({
               <button type="button" className="home-tile" onClick={() => navigate('playlists')}>
                 <IconList size={22} />
                 <span>Playlists</span>
+              </button>
+              <button type="button" className="home-tile" onClick={() => navigate('moods')}>
+                <IconGrid size={22} />
+                <span>Moods</span>
               </button>
               <button type="button" className="home-tile" onClick={() => navigate('stars')}>
                 <IconHeart size={22} filled />

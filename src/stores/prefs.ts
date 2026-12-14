@@ -132,6 +132,7 @@ export type HomeSectionId =
   | 'forYou'
   | 'discover'
   | 'dailyMixes'
+  | 'moodMixes'
   | 'quickPicks'
   | 'recentlyAdded'
   | 'heavyRotation'
@@ -158,14 +159,15 @@ export const DEFAULT_HOME_SECTIONS: HomeSectionConfig[] = [
   { id: 'forYou', visible: true, order: 3, size: 'comfortable' },
   { id: 'discover', visible: true, order: 4, size: 'comfortable' },
   { id: 'dailyMixes', visible: true, order: 5, size: 'comfortable' },
-  { id: 'quickPicks', visible: true, order: 6, size: 'comfortable' },
-  { id: 'becauseYouPlayed', visible: true, order: 7, size: 'comfortable' },
-  { id: 'recentlyAdded', visible: true, order: 8, size: 'comfortable' },
-  { id: 'heavyRotation', visible: true, order: 9, size: 'comfortable' },
-  { id: 'rediscoverSongs', visible: true, order: 10, size: 'comfortable' },
-  { id: 'rediscover', visible: true, order: 11, size: 'comfortable' },
-  { id: 'deepCuts', visible: true, order: 12, size: 'comfortable' },
-  { id: 'likes', visible: true, order: 13, size: 'comfortable' },
+  { id: 'moodMixes', visible: true, order: 6, size: 'comfortable' },
+  { id: 'quickPicks', visible: true, order: 7, size: 'comfortable' },
+  { id: 'becauseYouPlayed', visible: true, order: 8, size: 'comfortable' },
+  { id: 'recentlyAdded', visible: true, order: 9, size: 'comfortable' },
+  { id: 'heavyRotation', visible: true, order: 10, size: 'comfortable' },
+  { id: 'rediscoverSongs', visible: true, order: 11, size: 'comfortable' },
+  { id: 'rediscover', visible: true, order: 12, size: 'comfortable' },
+  { id: 'deepCuts', visible: true, order: 13, size: 'comfortable' },
+  { id: 'likes', visible: true, order: 14, size: 'comfortable' },
 ]
 
 export const HOME_SECTION_LABELS: Record<HomeSectionId, string> = {
@@ -175,6 +177,7 @@ export const HOME_SECTION_LABELS: Record<HomeSectionId, string> = {
   forYou: 'For you (familiar)',
   discover: 'Discover (new to you)',
   dailyMixes: 'Daily mixes',
+  moodMixes: 'Mood mixes',
   quickPicks: 'Quick picks',
   becauseYouPlayed: 'Because you played…',
   recentlyAdded: 'New in your library',

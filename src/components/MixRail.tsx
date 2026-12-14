@@ -927,3 +927,356 @@ export function DailyMixPage() {
     </section>
   )
 }
+
+const MOOD_HUES: Record<string, number> = {
+  happy: 48,
+  sad: 222,
+  workout: 8,
+  picnic: 96,
+  coastalDrive: 198,
+  lateNightDrive: 268,
+  campfire: 28,
+  focus: 186,
+  party: 318,
+  chill: 168,
+}
+
+function moodHue(id: string) {
+  return MOOD_HUES[id] ?? 200
+}
+
+/** Home rail of curated mood mix cards */
+export function MoodMixesRail({ size = 'comfortable' }: { size?: HomeSectionSize }) {
+  const server = useConfigStore((s) => s.server)
+  const mixes = useLibraryStore((s) => s.moodMixes)
+  const status = useLibraryStore((s) => s.moodMixesStatus)
+  const loading = useLibraryStore((s) => s.moodMixesLoading)
+  const load = useLibraryStore((s) => s.loadMoodMixes)
+  const navigate = useLibraryStore((s) => s.navigate)
+
+  if (status === 'unavailable') return null
+  if (status === 'idle' && !loading) return null
+  if (status === 'needsRatings') {
+    return (
+      <section className={`rail-section rail-section--${size}`}>
+        <div className="section-title-row">
+          <h2 className="section-title">Mood mixes</h2>
+        </div>
+        <p className="rec-empty">{NEEDS_RATINGS}</p>
+      </section>
+    )
+  }
+
+  return (
+    <section className={`rail-section rail-section--${size} mood-mixes-rail`}>
+      <div className="section-title-row">
+        <div>
+          <h2 className="section-title">Mood mixes</h2>
+          <p className="rail-reason">Taste-matched vibes · refreshes each day</p>
+        </div>
+        <div className="section-title-actions">
+          {mixes.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => navigate('moods')}
+            >
+              See all
+            </button>
+          )}
+          {server && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              aria-label="Refresh mood mixes"
+              disabled={loading}
+              onClick={() => void load(server, { force: true })}
+            >
+              <IconRefresh size={14} />
+            </button>
+          )}
+        </div>
+      </div>
+      {loading && !mixes.length ? (
+        <MixLoading
+          title="Building mood mixes"
+          hint="Matching vibes to your taste…"
+          variant="cards"
+          onRetry={server ? () => void load(server, { force: true }) : undefined}
+        />
+      ) : (
+        <div className="h-rail h-rail--albums" role="list">
+          {mixes.map((m) => (
+            <MoodMixCard key={m.id} mix={m} onOpen={() => navigate('moodMix', m.id)} />
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}
+
+function MoodMixCover({
+  mix,
+  size = 'rail',
+}: {
+  mix: DailyMixPayload
+  size?: 'rail' | 'detail'
+}) {
+  const covers = dailyMixMosaicCovers(mix.songs, 16)
+  const hue = moodHue(mix.id)
+  const thumb = size === 'detail' ? 120 : 64
+  return (
+    <div
+      className={`daily-mix-cover mood-mix-cover daily-mix-cover--${size}`}
+      style={{ '--dm-hue': String(hue) } as CSSProperties}
+      aria-hidden
+    >
+      <div className="daily-mix-mosaic">
+        {covers.length ? (
+          covers.map((s, i) => (
+            <CoverArt
+              key={`${s.id}-${i}`}
+              id={s.coverArt || s.albumId || s.id}
+              size={thumb}
+              alt=""
+            />
+          ))
+        ) : (
+          <div className="daily-mix-mosaic-empty">
+            <IconStar size={size === 'detail' ? 48 : 28} />
+          </div>
+        )}
+      </div>
+      <div className="daily-mix-cover-veil" />
+      <div className="daily-mix-cover-stripe" />
+      <div className="daily-mix-cover-badge mood-mix-cover-badge">
+        <span className="daily-mix-cover-label">Mood</span>
+        <span className="mood-mix-cover-title">{mix.title}</span>
+      </div>
+    </div>
+  )
+}
+
+function MoodMixCard({ mix, onOpen }: { mix: DailyMixPayload; onOpen: () => void }) {
+  return (
+    <button type="button" className="daily-mix-card rail-card" role="listitem" onClick={onOpen}>
+      <div className="rail-card-art">
+        <MoodMixCover mix={mix} size="rail" />
+      </div>
+      <div className="daily-mix-card-text">
+        <div className="daily-mix-card-title rail-card-name">{mix.title}</div>
+        <div className="daily-mix-card-sub rail-card-meta">{mix.subtitle}</div>
+      </div>
+    </button>
+  )
+}
+
+/** Full Moods browse grid */
+export function MoodsPage() {
+  const server = useConfigStore((s) => s.server)
+  const mixes = useLibraryStore((s) => s.moodMixes)
+  const status = useLibraryStore((s) => s.moodMixesStatus) as MixStatus
+  const loading = useLibraryStore((s) => s.moodMixesLoading)
+  const load = useLibraryStore((s) => s.loadMoodMixes)
+  const navigate = useLibraryStore((s) => s.navigate)
+
+  useEffect(() => {
+    if (server) void load(server)
+  }, [server, load])
+
+  return (
+    <section className="content-section moods-page">
+      <div className="section-title-row">
+        <div>
+          <h2 className="section-title">Mood mixes</h2>
+          <p className="rail-reason">Curated vibes from your taste · sticky for today</p>
+        </div>
+        {server && (
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            aria-label="Refresh mood mixes"
+            disabled={loading}
+            onClick={() => void load(server, { force: true })}
+          >
+            <IconRefresh size={14} />
+          </button>
+        )}
+      </div>
+      {status === 'needsRatings' ? (
+        <div className="empty">{NEEDS_RATINGS}</div>
+      ) : loading && !mixes.length ? (
+        <MixLoading
+          title="Building mood mixes"
+          hint="Matching vibes to your taste…"
+          variant="page"
+          onRetry={server ? () => void load(server, { force: true }) : undefined}
+        />
+      ) : !mixes.length ? (
+        <div className="empty">
+          No mood mixes ready yet — rate a few songs or wait for sound analysis.
+        </div>
+      ) : (
+        <div className="moods-grid" role="list">
+          {mixes.map((m) => (
+            <MoodMixCard key={m.id} mix={m} onOpen={() => navigate('moodMix', m.id)} />
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}
+
+/** Full Mood Mix detail page */
+export function MoodMixPage() {
+  const mixId = useLibraryStore((s) => s.viewParam)
+  const server = useConfigStore((s) => s.server)
+  const mixes = useLibraryStore((s) => s.moodMixes)
+  const status = useLibraryStore((s) => s.moodMixesStatus) as MixStatus
+  const loading = useLibraryStore((s) => s.moodMixesLoading)
+  const load = useLibraryStore((s) => s.loadMoodMixes)
+  const playQueue = usePlayerStore((s) => s.playQueue)
+  const appendToQueue = usePlayerStore((s) => s.appendToQueue)
+  const toast = useToastStore((s) => s.show)
+  const navigate = useLibraryStore((s) => s.navigate)
+  const mix = mixes.find((m) => m.id === mixId) ?? null
+  const { openId, toggle, rate } = useQuickRate(mix?.title ?? 'Mood mix')
+
+  useEffect(() => {
+    if (server) void load(server)
+  }, [server, load])
+
+  if (!mix) {
+    return (
+      <section className="content-section detail">
+        {loading ? (
+          <MixLoading
+            title="Loading this mood"
+            hint="Pulling today’s vibe…"
+            variant="page"
+            onRetry={server ? () => void load(server, { force: true }) : undefined}
+          />
+        ) : (
+          <div className="empty">
+            This mood isn’t available right now.{' '}
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => navigate('moods')}>
+              Browse moods
+            </button>
+          </div>
+        )}
+      </section>
+    )
+  }
+
+  const songs = mix.songs
+  const lead = songs[0]
+  const wash = useCoverWash(lead ? lead.coverArt || lead.albumId : null)
+  const totalDuration = songs.reduce((sum, s) => sum + (s.duration ?? 0), 0)
+  const play = (list: Song[], opts?: { shuffle?: boolean }) => {
+    if (list.length) {
+      playQueue(list, 0, {
+        source: 'manual',
+        sourceLabel: mix.title,
+        shuffle: opts?.shuffle,
+      })
+    }
+  }
+
+  return (
+    <section
+      className={`content-section detail for-you-page ${wash ? 'detail--washed' : ''}`}
+      style={wash ? ({ '--detail-wash': wash } as CSSProperties) : undefined}
+    >
+      <div className="detail-hero">
+        <div className="detail-cover daily-mix-cover-wrap">
+          <MoodMixCover mix={mix} size="detail" />
+        </div>
+        <div className="detail-info">
+          <div className="detail-type">Mood mix</div>
+          <h1>{mix.title}</h1>
+          <p className="detail-meta">
+            {mix.subtitle}
+            {songs.length ? ` · ${songs.length} songs` : ''}
+            {totalDuration ? ` · ${formatDuration(totalDuration)}` : ''}
+          </p>
+          <p className="detail-comment">
+            Songs that fit this mood and your taste — sticky for today. Tap ☆ to rate.
+          </p>
+          <div className="detail-actions">
+            <button
+              type="button"
+              className="btn btn-primary detail-act--play"
+              disabled={!songs.length}
+              onClick={() => play(songs)}
+            >
+              <IconPlay size={16} /> <span className="btn-label">Play</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary detail-act--shuffle"
+              disabled={!songs.length}
+              onClick={() => play(songs, { shuffle: true })}
+            >
+              <IconShuffle size={16} /> <span className="btn-label">Shuffle</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary detail-act--queue"
+              disabled={!songs.length}
+              onClick={() => {
+                appendToQueue(songs)
+                toast(`${mix.title} queued`)
+              }}
+            >
+              <IconQueue size={16} /> <span className="btn-label">Queue</span>
+            </button>
+            {server && (
+              <button
+                type="button"
+                className={`btn btn-secondary detail-act--edit ${loading ? 'is-busy' : ''}`}
+                disabled={loading}
+                onClick={() => void load(server, { force: true })}
+              >
+                <IconRefresh size={16} />{' '}
+                <span className="btn-label">{loading ? 'Refreshing…' : 'Refresh'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {status === 'needsRatings' ? (
+        <div className="empty">{NEEDS_RATINGS}</div>
+      ) : (
+        <SongTable
+          songs={songs}
+          allowLike={false}
+          numberByPosition
+          emptyMessage="Nothing in this mood right now."
+          renderSubtitle={(song) =>
+            openId === song.id ? (
+              <RateStrip song={song} onRate={rate} />
+            ) : (
+              [
+                mix.reasons[song.id],
+                !mix.reasons[song.id]?.includes('BPM') &&
+                  mix.bpm[song.id] &&
+                  `${mix.bpm[song.id]} BPM`,
+              ]
+                .filter(Boolean)
+                .join(' · ')
+            )
+          }
+          renderRowActions={(song) => (
+            <RateToggle
+              song={song}
+              open={openId === song.id}
+              onToggle={toggle}
+              className="icon-btn rec-row-vote"
+            />
+          )}
+        />
+      )}
+    </section>
+  )
+}

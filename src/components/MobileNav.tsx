@@ -88,7 +88,9 @@ function isSlotActive(
       view === 'discover' ||
       view === 'rateSwipe' ||
       view === 'rediscoverSongs' ||
-      view === 'dailyMix'
+      view === 'dailyMix' ||
+      view === 'moods' ||
+      view === 'moodMix'
     )
   if (slot === 'search') return view === 'search'
   if (slot === 'settings') return view === 'settings' || view === 'libraryTools'
