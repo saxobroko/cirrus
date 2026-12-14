@@ -1186,8 +1186,12 @@ export const MOOD_RECIPES: MoodRecipe[] = [
 
 const MOOD_MIN_PICKS = 8
 const MOOD_FIT_FLOOR = 0.28
-/** Rated songs may fill up to this share of a mood mix (0–60%). */
+/**
+ * 4★/5★ songs may fill up to this share of a mood mix (0–60%).
+ * 3★ songs are free — liked enough for specialised vibes, not your core rotation.
+ */
 const MOOD_MAX_RATED_SHARE = 0.6
+const moodCountsTowardRatedCap = (rating: number) => rating >= 4
 
 function songTagHaystack(s: CatalogSong): string {
   const parts = [
@@ -1255,8 +1259,8 @@ function moodMixSubtitle(recipe: MoodRecipe, picks: Recommendation[]): string {
 
 /**
  * Curated mood playlists gated by taste — forYou pool (+ optional rated) rescored by
- * sound/tag mood fit. Rated songs may fill 0–60% of each mix. Sticky for the UTC day
- * via caller cache; omit moods with fewer than MOOD_MIN_PICKS.
+ * sound/tag mood fit. 4★/5★ may fill 0–60% of each mix; 3★ vibe picks are uncapped.
+ * Sticky for the UTC day via caller cache; omit moods with fewer than MOOD_MIN_PICKS.
  */
 export function moodMixes(
   catalog: CatalogSong[],
@@ -1294,18 +1298,25 @@ export function moodMixes(
       const fit = moodFit(p.song, recipe, opts.sound)
       if (fit < MOOD_FIT_FLOOR) continue
       const score = p.score * (1 + fit)
-      const rated = (p.song.userRating ?? 0) > 0
+      const rating = p.song.userRating ?? 0
+      const rated = moodCountsTowardRatedCap(rating)
       const tagHit = tagFit(p.song, recipe.tags) > 0
+      const reason =
+        rating >= 4
+          ? tagHit
+            ? `${recipe.title} · ${rating}★ · tagged vibe`
+            : `${recipe.title} · ${rating}★ · fits the mood`
+          : rating === 3
+            ? tagHit
+              ? `${recipe.title} · 3★ vibe pick · tagged`
+              : `${recipe.title} · 3★ vibe pick · fits the mood`
+            : tagHit
+              ? `${recipe.title} · tagged vibe · still in your taste`
+              : `${recipe.title} · sounds like the mood · your taste`
       scored.push({
         song: p.song,
         score: Math.round(score * 1000) / 1000,
-        reason: rated
-          ? tagHit
-            ? `${recipe.title} · rated · tagged vibe`
-            : `${recipe.title} · rated · fits the mood`
-          : tagHit
-            ? `${recipe.title} · tagged vibe · still in your taste`
-            : `${recipe.title} · sounds like the mood · your taste`,
+        reason,
         bpm: p.bpm,
         rated,
         artistKey: artistKeysOf(p.song)[0] || `song:${p.song.id}`,
