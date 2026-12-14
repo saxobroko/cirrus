@@ -972,7 +972,7 @@ export function MoodMixesRail({ size = 'comfortable' }: { size?: HomeSectionSize
       <div className="section-title-row">
         <div>
           <h2 className="section-title">Mood mixes</h2>
-          <p className="rail-reason">Taste-matched vibes · refreshes each day</p>
+          <p className="rail-reason">Taste + rated (≤60%) · refreshes each day</p>
         </div>
         <div className="section-title-actions">
           {mixes.length > 0 && (
@@ -1200,7 +1200,8 @@ export function MoodMixPage() {
             {totalDuration ? ` · ${formatDuration(totalDuration)}` : ''}
           </p>
           <p className="detail-comment">
-            Songs that fit this mood and your taste — sticky for today. Tap ☆ to rate.
+            Songs that fit this mood and your taste (rated tracks at most 60%) — sticky for
+            today. Tap ☆ to rate.
           </p>
           <div className="detail-actions">
             <button

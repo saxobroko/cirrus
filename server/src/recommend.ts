@@ -694,6 +694,11 @@ type RecOpts = {
   cluster?: Cluster
   /** Override RNG for day-stable Daily Mixes */
   rng?: () => number
+  /**
+   * Mood mixes: allow already-rated songs into a forYou-style pool
+   * (caller enforces a max share of rated picks).
+   */
+  includeRated?: boolean
 }
 
 export function recommend(
@@ -805,10 +810,11 @@ export function recommend(
     trackKey: string
     alt: boolean
   }
+  const includeRated = !!opts.includeRated
   const scored: Scored[] = []
   for (const s of catalog) {
     const rating = s.userRating ?? 0
-    if (!mix.ratedOk && rating > 0) continue
+    if (!mix.ratedOk && !includeRated && rating > 0) continue
     if (mix.ratedOk) {
       // Rediscover: favourites (or heavily played) you haven't hit lately
       const pl = playsOf.get(s.id)
@@ -821,7 +827,9 @@ export function recommend(
     }
     if (s.duration != null && s.duration > 0 && s.duration < MIN_DURATION_S) continue
     // Already rated this song under another version (skip for rediscover of that id itself)
-    if (!mix.ratedOk && trackKeysOf(s).some((k) => ratedTracks.has(k))) continue
+    if (!mix.ratedOk && !includeRated && trackKeysOf(s).some((k) => ratedTracks.has(k))) continue
+    // Mood pool: keep the rated cut itself; still skip unrated alt versions of rated tracks
+    if (includeRated && rating === 0 && trackKeysOf(s).some((k) => ratedTracks.has(k))) continue
     if (mix.ratedOk && rating === 0 && trackKeysOf(s).some((k) => ratedTracks.has(k))) continue
 
     const pl = playsOf.get(s.id)
@@ -838,7 +846,7 @@ export function recommend(
     }
     if (mix.requireUnheardArtist && primaryArtist && familiarArtists.has(primaryArtist)) continue
 
-    // Leave this song's own signal out, so often-played songs aren't scored by themselves
+    // Leave this song's own signal out, so often-played / mood-rated songs aren't scored by themselves
     const own = mix.ratedOk && rating > 0 ? null : signals.get(s.id)
     const byKind = new Map<FeatureKind, number[]>()
     let best: Part | null = null
@@ -1178,6 +1186,8 @@ export const MOOD_RECIPES: MoodRecipe[] = [
 
 const MOOD_MIN_PICKS = 8
 const MOOD_FIT_FLOOR = 0.28
+/** Rated songs may fill up to this share of a mood mix (0–60%). */
+const MOOD_MAX_RATED_SHARE = 0.6
 
 function songTagHaystack(s: CatalogSong): string {
   const parts = [
@@ -1244,8 +1254,9 @@ function moodMixSubtitle(recipe: MoodRecipe, picks: Recommendation[]): string {
 }
 
 /**
- * Curated mood playlists gated by taste — forYou pool rescored by sound/tag mood fit.
- * Sticky for the UTC day via caller cache; omit moods with fewer than MOOD_MIN_PICKS.
+ * Curated mood playlists gated by taste — forYou pool (+ optional rated) rescored by
+ * sound/tag mood fit. Rated songs may fill 0–60% of each mix. Sticky for the UTC day
+ * via caller cache; omit moods with fewer than MOOD_MIN_PICKS.
  */
 export function moodMixes(
   catalog: CatalogSong[],
@@ -1255,11 +1266,13 @@ export function moodMixes(
   const now = opts.now ?? Math.floor(Date.now() / 1000)
   const seed = daySeed(now)
   const rng = mulberry32(seed ^ 0x6d6f6f64) // "mood"
+  const maxRated = Math.floor(count * MOOD_MAX_RATED_SHARE)
 
   const pool = recommend(catalog, {
     ...opts,
     mix: 'forYou',
-    count: Math.min(280, Math.max(count * 6, 120)),
+    includeRated: true,
+    count: Math.min(320, Math.max(count * 8, 150)),
     now,
     jitter: 0.02,
     rng,
@@ -1270,20 +1283,31 @@ export function moodMixes(
 
   const mixes: DailyMix[] = []
   for (const recipe of MOOD_RECIPES) {
-    type Scored = Recommendation & { artistKey: string; albumKey: string; trackKey: string }
+    type Scored = Recommendation & {
+      artistKey: string
+      albumKey: string
+      trackKey: string
+      rated: boolean
+    }
     const scored: Scored[] = []
     for (const p of pool.picks) {
       const fit = moodFit(p.song, recipe, opts.sound)
       if (fit < MOOD_FIT_FLOOR) continue
       const score = p.score * (1 + fit)
+      const rated = (p.song.userRating ?? 0) > 0
       const tagHit = tagFit(p.song, recipe.tags) > 0
       scored.push({
         song: p.song,
         score: Math.round(score * 1000) / 1000,
-        reason: tagHit
-          ? `${recipe.title} · tagged vibe · still in your taste`
-          : `${recipe.title} · sounds like the mood · your taste`,
+        reason: rated
+          ? tagHit
+            ? `${recipe.title} · rated · tagged vibe`
+            : `${recipe.title} · rated · fits the mood`
+          : tagHit
+            ? `${recipe.title} · tagged vibe · still in your taste`
+            : `${recipe.title} · sounds like the mood · your taste`,
         bpm: p.bpm,
+        rated,
         artistKey: artistKeysOf(p.song)[0] || `song:${p.song.id}`,
         albumKey: p.song.albumId || `song:${p.song.id}`,
         trackKey: trackKeysOf(p.song)[0] || `song:${p.song.id}`,
@@ -1296,11 +1320,13 @@ export function moodMixes(
     const trackPicks = new Map<string, number>()
     const picks: Recommendation[] = []
     const work = scored.slice()
+    let ratedPicked = 0
     while (picks.length < count && work.length) {
-      let bestIdx = 0
+      let bestIdx = -1
       let bestVal = -Infinity
       for (let i = 0; i < work.length; i++) {
         const c = work[i]!
+        if (c.rated && ratedPicked >= maxRated) continue
         const val =
           c.score *
           ARTIST_REPEAT_DECAY ** (artistPicks.get(c.artistKey) ?? 0) *
@@ -1311,7 +1337,9 @@ export function moodMixes(
           bestIdx = i
         }
       }
+      if (bestIdx < 0) break
       const [c] = work.splice(bestIdx, 1)
+      if (c.rated) ratedPicked++
       artistPicks.set(c.artistKey, (artistPicks.get(c.artistKey) ?? 0) + 1)
       albumPicks.set(c.albumKey, (albumPicks.get(c.albumKey) ?? 0) + 1)
       trackPicks.set(c.trackKey, (trackPicks.get(c.trackKey) ?? 0) + 1)

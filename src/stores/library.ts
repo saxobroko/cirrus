@@ -1393,12 +1393,7 @@ onRatingSaved((config, id, rating) => {
         songs: m.songs.filter((s) => s.id !== id),
       }))
     }
-    if (st.moodMixes.length) {
-      patch.moodMixes = st.moodMixes.map((m) => ({
-        ...m,
-        songs: m.songs.filter((s) => s.id !== id),
-      }))
-    }
+    // Mood mixes may keep rated songs (capped server-side at 60%) — leave them in place
     if (Object.keys(patch).length) {
       useLibraryStore.setState(patch)
       saveSnapshot(config)
