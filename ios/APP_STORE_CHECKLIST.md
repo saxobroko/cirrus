@@ -3,7 +3,7 @@
 **Bundle ID:** `io.github.saxonbrooker.cirrus`  
 **Widget:** `io.github.saxonbrooker.cirrus.CirrusWidget`  
 **Team:** `F2AHYWP9BX` (Saxon Brooker — Individual)  
-**Version (repo):** marketing `1.1.2` · build `16` (iPhone only)
+**Version (repo):** marketing `1.1.3` · build `19` (iPhone only)
 
 ---
 

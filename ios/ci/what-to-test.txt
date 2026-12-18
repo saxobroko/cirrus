@@ -1,17 +1,14 @@
-Cirrus 1.1.2 (16)
+Cirrus 1.1.3 (19)
 
-What’s new since 1.1.1
-• Rate Swipe: swipe to rate while hearing a chorus-style preview
-• MusicBrainz + Cover Art Archive fill search when your library has no/weak hits; covers enrich via Apple CDN thumbs that upgrade in place
-• Per-user queue sync across devices (toggle on Now Playing → Up next)
-• Shuffle actually randomizes and survives reloads; playlist Shuffle fixed
-• FLAC indexing/recovery when tags are odd or files sit under /music/Artist/
-• Cast/device picking no longer blocked by DLNA discovery; CarPlay still owns native AVPlayer audio
-• Search quality: real name/title matches, short-query prefix preference, All-tab preview limits
+What’s new
+• Volume trim: always-on boost or cut in 0.1 dB steps, even with ReplayGain off
+• Mood mixes on Home, scored from your taste
+• Playback tab: volume trim sits above ReplayGain
+• Native iPhone playback can apply gain above unity
+• Cover wash, search, and Now Playing polish from recent builds
 
 Things to poke
-• Empty-library or weak search → MusicBrainz rows + covers
-• Enable queue sync on two devices; change Up next on one
-• Shuffle playlist / toggle shuffle across relaunch
-• Play FLAC; cast then connect CarPlay (AVR should stop)
+• You → Playback → Volume trim: try +1.5 dB and −2.0 dB while a song is playing
+• Confirm ReplayGain still works with trim
+• Open Moods from Home and play a mix
 • Force-quit relaunch — last track ready, paused

@@ -62,7 +62,7 @@ npm run cap:ios
 
 Open the project in Xcode, set your signing team, Run on a device.
 
-**Version (in repo):** marketing `1.1.1` · bundle id `io.github.saxonbrooker.cirrus` (Android stays `io.github.errnoresponse.cirrus`)
+**Version (in repo):** marketing `1.1.3` · bundle id `io.github.saxonbrooker.cirrus` (Android stays `io.github.errnoresponse.cirrus`)
 
 Web UI changes are **not** live in the iOS shell until you rebuild and sync (`cap:sync` / `cap:ios`). The `ios/App/App/public/` folder is generated and gitignored.
 
