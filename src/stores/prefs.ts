@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { fetchPreferences, savePreferences } from '../api/account'
-import type { ReplayGainMode } from '../lib/replay-gain'
+import { clampVolumeTrimDb, type ReplayGainMode } from '../lib/replay-gain'
 
 export type AccentId = 'blue' | 'violet' | 'orange' | 'green' | 'rose'
 export type StreamQuality = 'raw' | 'high' | 'medium'
@@ -253,6 +253,8 @@ export interface PrefsState {
   replayGainPreamp: number
   /** dB applied to tracks without ReplayGain tags */
   replayGainFallback: number
+  /** Always-on volume trim in dB (−12..+12, 0.1 steps). Independent of ReplayGain. */
+  volumeTrimDb: number
   /** 10-band EQ state */
   eqEnabled: boolean
   eqPreset: string
@@ -311,6 +313,7 @@ export interface PrefsState {
   setReplayGainMode: (v: ReplayGainMode) => void
   setReplayGainPreamp: (v: number) => void
   setReplayGainFallback: (v: number) => void
+  setVolumeTrimDb: (v: number) => void
   setEqEnabled: (v: boolean) => void
   setEqPreset: (v: string) => void
   setEqGains: (gains: number[]) => void
@@ -395,6 +398,7 @@ const CLOUD_KEYS = [
   'replayGainMode',
   'replayGainPreamp',
   'replayGainFallback',
+  'volumeTrimDb',
   'displayName',
   'historyEnabled',
   'historyInfluencesDiscover',
@@ -482,6 +486,8 @@ function applyCloudPrefs(prefs: Record<string, unknown>) {
     patch.replayGainPreamp = clampDb(prefs.replayGainPreamp)
   if (typeof prefs.replayGainFallback === 'number')
     patch.replayGainFallback = clampDb(prefs.replayGainFallback)
+  if (typeof prefs.volumeTrimDb === 'number')
+    patch.volumeTrimDb = clampVolumeTrimDb(prefs.volumeTrimDb)
   if (typeof prefs.displayName === 'string') patch.displayName = prefs.displayName
   if (typeof prefs.historyEnabled === 'boolean')
     patch.historyEnabled = prefs.historyEnabled
@@ -575,6 +581,7 @@ export const usePrefsStore = create<PrefsState>()(
       replayGainMode: 'off',
       replayGainPreamp: 0,
       replayGainFallback: 0,
+      volumeTrimDb: 0,
       eqEnabled: true,
       eqPreset: 'Flat',
       eqGains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
@@ -693,6 +700,10 @@ export const usePrefsStore = create<PrefsState>()(
       },
       setReplayGainFallback: (v) => {
         set({ replayGainFallback: clampDb(v) })
+        schedulePush()
+      },
+      setVolumeTrimDb: (v) => {
+        set({ volumeTrimDb: clampVolumeTrimDb(v) })
         schedulePush()
       },
       setEqEnabled: (eqEnabled) => set({ eqEnabled }),
@@ -833,6 +844,7 @@ export const usePrefsStore = create<PrefsState>()(
         replayGainMode: s.replayGainMode,
         replayGainPreamp: s.replayGainPreamp,
         replayGainFallback: s.replayGainFallback,
+        volumeTrimDb: s.volumeTrimDb,
         displayName: s.displayName,
         historyEnabled: s.historyEnabled,
         historyInfluencesDiscover: s.historyInfluencesDiscover,

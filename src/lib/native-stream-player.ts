@@ -170,8 +170,11 @@ export async function nativeSetNowPlaying(opts: NowPlayingInfoOpts): Promise<voi
   await NativeStreamPlayer.setNowPlayingInfo(opts)
 }
 
+/** AVPlayer.volume is 0–1; native applies extra gain above unity via audio mix. */
+const NATIVE_VOLUME_MAX = 4
+
 export async function nativeSetVolume(volume: number): Promise<void> {
-  const v = Math.max(0, Math.min(1, volume))
+  const v = Math.max(0, Math.min(NATIVE_VOLUME_MAX, volume))
   const tv = tvPlayer()
   if (tv) {
     await tv.setVolume({ volume: v })

@@ -21,6 +21,8 @@ final class NativeStreamPlayer: NSObject {
     private var metadata: [String: Any] = [:]
     private var mediaHeaders: [String: String] = [:]
     private var outputVolume: Float = 1
+    /// Bumped when a boost mix is requested so stale track loads cannot clobber a newer gain.
+    private var volumeMixEpoch: UInt64 = 0
     private var pendingPlay = false
     /// Bumped on every load/tearDown so a cancelled AVPlayerItem's `.failed`
     /// ("Operation Stopped") is not reported for the replacement item.
@@ -180,8 +182,44 @@ final class NativeStreamPlayer: NSObject {
     }
 
     func setVolume(_ volume: Float) {
-        outputVolume = max(0, min(1, volume))
-        player?.volume = outputVolume
+        // 1.0 is unity. Values above that boost via AVAudioMix (AVPlayer.volume caps at 1).
+        outputVolume = max(0, min(4, volume))
+        applyOutputVolume()
+    }
+
+    /// Apply stored gain to the current item. Boosts above unity need the asset's audio tracks.
+    private func applyOutputVolume() {
+        guard let player else { return }
+        let gain = outputVolume
+        player.volume = min(1, gain)
+        guard let item = player.currentItem else { return }
+        if gain <= 1.001 {
+            item.audioMix = nil
+            return
+        }
+        volumeMixEpoch &+= 1
+        let mixEpoch = volumeMixEpoch
+        let epoch = loadEpoch
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let tracks = try await item.asset.loadTracks(withMediaType: .audio)
+                await MainActor.run {
+                    guard mixEpoch == self.volumeMixEpoch, epoch == self.loadEpoch else { return }
+                    guard self.player?.currentItem === item else { return }
+                    let mix = AVMutableAudioMix()
+                    mix.inputParameters = tracks.map { track in
+                        let params = AVMutableAudioMixInputParameters(track: track)
+                        params.setVolume(gain, at: .zero)
+                        return params
+                    }
+                    item.audioMix = mix
+                    self.player?.volume = 1
+                }
+            } catch {
+                CarPlayDiagnostics.log("player", "volume boost mix failed: \(error.localizedDescription)")
+            }
+        }
     }
 
     func setAllowsExternalPlayback(_ allowed: Bool) {
@@ -228,8 +266,8 @@ final class NativeStreamPlayer: NSObject {
         // AirPlay/AVR mirroring fights CarPlay — keep external playback off
         // while the CarPlay scene owns the UI.
         player.allowsExternalPlayback = !CarPlayBridge.shared.sceneConnected
-        player.volume = outputVolume
         self.player = player
+        applyOutputVolume()
         pendingPlay = autoplay
         resumeAfterInterruption = false
 
@@ -257,6 +295,7 @@ final class NativeStreamPlayer: NSObject {
                     "code": code,
                 ])
             } else if item.status == .readyToPlay {
+                self.applyOutputVolume()
                 if self.pendingPlay {
                     self.startPlayback(position: position)
                 } else if let position, position > 0.5 {

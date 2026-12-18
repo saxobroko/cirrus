@@ -18,6 +18,28 @@ export interface ReplayGainContext {
 const MIN_DB = -24
 const MAX_DB = 24
 
+/** Always-on volume trim range (dB), independent of ReplayGain tags. */
+export const VOLUME_TRIM_MIN_DB = -12
+export const VOLUME_TRIM_MAX_DB = 12
+export const VOLUME_TRIM_STEP_DB = 0.1
+
+export function clampVolumeTrimDb(v: number): number {
+  if (!Number.isFinite(v)) return 0
+  const stepped = Math.round(v / VOLUME_TRIM_STEP_DB) * VOLUME_TRIM_STEP_DB
+  const clamped = Math.max(VOLUME_TRIM_MIN_DB, Math.min(VOLUME_TRIM_MAX_DB, stepped))
+  return Math.round(clamped * 10) / 10
+}
+
+export function dbToLinear(db: number): number {
+  if (!Number.isFinite(db) || db === 0) return 1
+  return Math.pow(10, db / 20)
+}
+
+/** Linear multiplier for the always-on volume trim. */
+export function volumeTrimLinear(db: number): number {
+  return dbToLinear(clampVolumeTrimDb(db))
+}
+
 function finite(n: unknown): n is number {
   return typeof n === 'number' && Number.isFinite(n)
 }

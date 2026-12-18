@@ -100,7 +100,12 @@ import { GetMusic } from './GetMusic'
 import { normalizeLbUser } from '../api/listenbrainz'
 import { canGoBack, takeNavDirection, takeSkipPageAnim } from '../lib/nav-history'
 import { clearSwipeBackStyles, useSwipeBack } from '../lib/use-swipe-back'
-import type { ReplayGainMode } from '../lib/replay-gain'
+import {
+  VOLUME_TRIM_MAX_DB,
+  VOLUME_TRIM_MIN_DB,
+  VOLUME_TRIM_STEP_DB,
+  type ReplayGainMode,
+} from '../lib/replay-gain'
 import {
   IconPlay,
   IconSearch,
@@ -163,7 +168,9 @@ const SETTINGS_TABS: { id: SettingsTabId; label: string }[] = [
 ]
 
 function formatDb(db: number): string {
-  return `${db > 0 ? '+' : ''}${db} dB`
+  const n = Math.round(db * 10) / 10
+  const body = Number.isInteger(n) ? String(n) : n.toFixed(1)
+  return `${n > 0 ? '+' : ''}${body} dB`
 }
 
 export function MainView() {
@@ -3012,6 +3019,28 @@ export function MainView() {
                 onChange={(e) => prefs.setSoftCrossfade(e.target.checked)}
               />
             </label>
+
+            <div className="prefs-row prefs-row--stack">
+              <div className="prefs-label">
+                <strong>Volume trim</strong>
+                <span>
+                  Always-on boost or cut in tenths of a dB, even when ReplayGain is off
+                </span>
+              </div>
+              <div className="prefs-slider-row">
+                <input
+                  type="range"
+                  className="prefs-slider"
+                  min={VOLUME_TRIM_MIN_DB}
+                  max={VOLUME_TRIM_MAX_DB}
+                  step={VOLUME_TRIM_STEP_DB}
+                  value={prefs.volumeTrimDb ?? 0}
+                  aria-valuetext={formatDb(prefs.volumeTrimDb ?? 0)}
+                  onChange={(e) => prefs.setVolumeTrimDb(Number(e.target.value))}
+                />
+                <span className="prefs-slider-value">{formatDb(prefs.volumeTrimDb ?? 0)}</span>
+              </div>
+            </div>
 
             <div className="prefs-row">
               <div className="prefs-label">
