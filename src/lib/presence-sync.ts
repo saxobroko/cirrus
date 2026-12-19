@@ -84,7 +84,14 @@ export function getDeviceName(): string {
   if (isTvShell()) return 'Apple TV'
   if (Capacitor.isNativePlatform()) {
     const p = Capacitor.getPlatform()
-    if (p === 'ios') return 'iPhone'
+    if (p === 'ios') {
+      try {
+        if (navigator.maxTouchPoints === 0) return 'Mac'
+      } catch {
+        /* ignore */
+      }
+      return 'iPhone'
+    }
     if (p === 'android') return 'Android'
     return 'Cirrus App'
   }

@@ -32,7 +32,7 @@
 - **Background audio** only (no fetch/voip) — OK; ensure Media controls work locked.
 - **Capacitor `appId`** in `capacitor.config.ts` is still Android’s `io.github.errnoresponse.cirrus`; iOS bundle id comes from Xcode. Do not “fix” by renaming without an Android migration plan.
 - **Xcode Cloud** workflow id present (`xcodecloud/manifest.json`); `ci_post_clone.sh` builds web + `cap sync`. Prefer Cloud/GM Xcode over beta local for store builds.
-- **iPhone-only** (`TARGETED_DEVICE_FAMILY = 1`) — no iPad screenshots required for this binary.
+- **iPhone + iPad** (`TARGETED_DEVICE_FAMILY = 1,2`) so the Mac “Designed for iPad” window can resize. iPad screenshots are required if this binary is submitted as universal.
 
 ## Already in good shape
 

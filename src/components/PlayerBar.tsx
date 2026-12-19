@@ -131,9 +131,9 @@ import { NowPlaying } from './NowPlaying'
 import { NowPlayingStage } from './NowPlayingStage'
 import {
   isDeviceLandscape,
-  isLandscapeViewport,
   onOrientationChange,
   setLandscapeAllowed,
+  shouldUsePhoneLandscapeStage,
 } from '../lib/orientation'
 
 type StageSource = 'button' | 'landscape'
@@ -484,7 +484,7 @@ export function PlayerBar() {
     let cancelled = false
     const tryOpen = async () => {
       if (cancelled || suppressLandscapeOpen.current) return
-      if (isLandscapeViewport()) {
+      if (shouldUsePhoneLandscapeStage()) {
         setStageSource('landscape')
         return
       }
@@ -492,7 +492,7 @@ export function PlayerBar() {
       if (await isDeviceLandscape()) {
         void setLandscapeAllowed(true)
         window.setTimeout(() => {
-          if (!cancelled && !suppressLandscapeOpen.current && isLandscapeViewport()) {
+          if (!cancelled && !suppressLandscapeOpen.current && shouldUsePhoneLandscapeStage()) {
             setStageSource('landscape')
           }
         }, 400)
@@ -508,8 +508,9 @@ export function PlayerBar() {
 
   useEffect(() => {
     if (isTvShell()) return
-    let prevLandscape = isLandscapeViewport()
-    return onOrientationChange((landscape) => {
+    let prevLandscape = shouldUsePhoneLandscapeStage()
+    const syncStageToViewport = () => {
+      const landscape = shouldUsePhoneLandscapeStage()
       if (landscape) {
         // Portrait → landscape is an intentional rotate into stage
         if (!prevLandscape) suppressLandscapeOpen.current = false
@@ -522,9 +523,15 @@ export function PlayerBar() {
       }
       prevLandscape = false
       suppressLandscapeOpen.current = false
-      // Back to portrait: dismiss only if we entered via rotate
+      // Back to portrait / desktop-sized window: dismiss only if we entered via rotate
       setStageSource((cur) => (cur === 'landscape' ? null : cur))
-    })
+    }
+    const stopOrientation = onOrientationChange(() => syncStageToViewport())
+    window.addEventListener('resize', syncStageToViewport)
+    return () => {
+      stopOrientation()
+      window.removeEventListener('resize', syncStageToViewport)
+    }
   }, [])
 
   useEffect(() => {
@@ -534,7 +541,7 @@ export function PlayerBar() {
 
   const closeStage = useCallback(() => {
     // Only suppress while still landscape so dismiss doesn't instantly bounce back
-    if (isLandscapeViewport()) suppressLandscapeOpen.current = true
+    if (shouldUsePhoneLandscapeStage()) suppressLandscapeOpen.current = true
     const fromButton = stageSource === 'button'
     setStageSource(null)
     if (fromButton) usePlayerStore.getState().setNowPlayingOpen(true)
@@ -3243,7 +3250,7 @@ export function PlayerBar() {
                 ;(e.currentTarget as HTMLButtonElement).blur()
                 // Landscape phone is often >720px → desktop NP with every control;
                 // go straight to the remote-style stage instead.
-                if (isLandscapeViewport()) openStage('button')
+                if (shouldUsePhoneLandscapeStage()) openStage('button')
                 else setNowPlayingOpen(true)
               }}
               title="Open now playing"

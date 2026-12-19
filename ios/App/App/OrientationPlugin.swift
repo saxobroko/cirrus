@@ -13,6 +13,8 @@ enum OrientationLock {
 
     static func apply(allowed: Bool) {
         allowLandscape = allowed
+        // Mac windows are freely sized; iOS geometry requests fight that.
+        if MacWindowChrome.isMac { return }
         DispatchQueue.main.async {
             guard let scene = UIApplication.shared.connectedScenes
                 .compactMap({ $0 as? UIWindowScene })
@@ -70,6 +72,7 @@ public class OrientationPlugin: CAPPlugin, CAPBridgedPlugin {
             "landscape": interfaceLandscape,
             "deviceLandscape": deviceLandscape,
             "allowed": OrientationLock.allowLandscape,
+            "mac": MacWindowChrome.isMac,
         ])
     }
 }

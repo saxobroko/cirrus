@@ -7,7 +7,34 @@ interface OrientationPlugin {
     landscape: boolean
     deviceLandscape?: boolean
     allowed: boolean
+    mac?: boolean
   }>
+}
+
+/** iOS app window on Mac — mouse/trackpad, no phone touchscreen. */
+export function isMacHost(): boolean {
+  try {
+    if (document.documentElement.classList.contains('cirrus-mac')) return true
+  } catch {
+    /* ignore */
+  }
+  try {
+    if (isNativeShell() && navigator.maxTouchPoints === 0) return true
+  } catch {
+    /* ignore */
+  }
+  return false
+}
+
+/**
+ * Phone-on-its-side stage. Mac, iPad, and desktop windows stay in browse chrome
+ * even though those viewports are landscape.
+ */
+export function shouldUsePhoneLandscapeStage(): boolean {
+  if (isMacHost()) return false
+  if (!isLandscapeViewport()) return false
+  const shortSide = Math.min(window.innerWidth, window.innerHeight)
+  return shortSide <= 500
 }
 
 const Native = registerPlugin<OrientationPlugin>('Orientation')
