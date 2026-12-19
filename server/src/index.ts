@@ -687,6 +687,23 @@ async function main() {
     reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
   }
 
+  /** Hijacked SSE skips Fastify CORS, so native EventSource from capacitor:// is blocked. */
+  function sseHeaders(req: { headers: { origin?: string } }): Record<string, string> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    }
+    const origin = req.headers.origin
+    if (typeof origin === 'string' && origin) {
+      headers['Access-Control-Allow-Origin'] = origin
+      headers['Access-Control-Allow-Credentials'] = 'true'
+      headers.Vary = 'Origin'
+    }
+    return headers
+  }
+
   app.post('/api/presence/register', async (req, reply) => {
     const user = authUser(req)
     if (!user) return reply.code(401).send({ error: 'Unauthorized' })
@@ -971,12 +988,7 @@ async function main() {
     }
 
     reply.hijack()
-    reply.raw.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-      'X-Accel-Buffering': 'no',
-    })
+    reply.raw.writeHead(200, sseHeaders(req))
     reply.raw.write(': ok\n\n')
 
     const unsub = subscribeState(user.id, deviceId, (state) => {
@@ -1018,12 +1030,7 @@ async function main() {
     }
 
     reply.hijack()
-    reply.raw.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-      'X-Accel-Buffering': 'no',
-    })
+    reply.raw.writeHead(200, sseHeaders(req))
     reply.raw.write(': ok\n\n')
 
     const unsub = subscribeCommands(user.id, deviceId, (command) => {

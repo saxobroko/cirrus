@@ -704,6 +704,16 @@ export function RemoteNowPlaying({
     }
   }, [deviceId, refreshDevices, direct, applyState])
 
+  // Roster snapshots already include playback state. Use them so Remote
+  // still shows the song if the live stream is late or blocked.
+  useEffect(() => {
+    if (!deviceId) return
+    const snap = devices.find((d) => d.deviceId === deviceId)?.state
+    if (!snap) return
+    setStreamFor(deviceId)
+    applyState(snap)
+  }, [devices, deviceId, applyState])
+
   const liveSong: Song | null = state?.song
     ? (() => {
         const s = presenceSongToSong(state.song)

@@ -10,7 +10,7 @@
 import type { Song } from './types'
 import type { LyricLine } from '../lib/lyrics'
 import { getToken } from './account'
-import { apiUrl, getHostAccessHeaders } from '../lib/api-base'
+import { apiUrl, getHostAccessHeaders, isNativeShell } from '../lib/api-base'
 import { cirrusFetch } from '../lib/cirrus-fetch'
 
 export type PresencePlatform =
@@ -200,6 +200,15 @@ export async function listPresenceDevices(): Promise<PresenceDevice[]> {
   return res.devices
 }
 
+export async function getPresenceDevice(
+  deviceId: string,
+): Promise<PresenceDevice> {
+  const res = await presenceApi<{ device: PresenceDevice }>(
+    `/api/presence/${encodeURIComponent(deviceId)}`,
+  )
+  return res.device
+}
+
 export async function publishPresenceState(
   deviceId: string,
   state: {
@@ -347,6 +356,27 @@ export function openPresenceSse(
   const path = kind === 'stream' ? '/stream' : '/commands'
   const cfHeaders = getHostAccessHeaders()
   const needsFetch = Object.keys(cfHeaders).length > 0
+
+  // Native EventSource is cross-origin from capacitor:// and CapacitorHttp
+  // cannot stream SSE. Poll the snapshot the same way commands already poll.
+  if (isNativeShell() && kind === 'stream') {
+    let stopped = false
+    const tick = async () => {
+      if (stopped) return
+      try {
+        const device = await getPresenceDevice(deviceId)
+        if (!stopped) handlers.onState?.(device.state)
+      } catch (err) {
+        if (!stopped) handlers.onError?.(err as Event)
+      }
+    }
+    void tick()
+    const id = window.setInterval(() => void tick(), 1000)
+    return () => {
+      stopped = true
+      window.clearInterval(id)
+    }
+  }
 
   if (!needsFetch) {
     const url = presenceEventSourceUrl(path, deviceId)
