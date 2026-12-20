@@ -11,10 +11,9 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.backgroundColor = UIColor(red: 0.02, green: 0.027, blue: 0.051, alpha: 1) // #05070d
         // Shared with CarPlay — may already be loading after a car-only cold start.
         CirrusWebHost.shared.attachToPhoneWindow(window)
-        if MacWindowChrome.isMac {
+        if MacWindowChrome.isMac, let root = window.rootViewController?.view {
             window.rootViewController?.preferredContentSize = MacWindowChrome.preferredSize
-            window.rootViewController?.view.frame = window.bounds
-            window.rootViewController?.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            MacWindowChrome.layoutScaledRoot(root, in: window.bounds)
         }
         window.makeKeyAndVisible()
         self.window = window
@@ -49,6 +48,9 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 enum MacWindowChrome {
     static let minimumSize = CGSize(width: 980, height: 680)
     static let preferredSize = CGSize(width: 1280, height: 820)
+    /// iPad apps on Mac draw at 77% of iPad points; the web root scales back up
+    /// by this so 1 CSS px is 1 Mac point.
+    static let webZoom: CGFloat = 1 / 0.77
 
     static var isMac: Bool {
         ProcessInfo.processInfo.isiOSAppOnMac || ProcessInfo.processInfo.isMacCatalystApp
@@ -76,10 +78,34 @@ enum MacWindowChrome {
     private static func relayout(_ windowScene: UIWindowScene) {
         windowScene.windows.forEach { window in
             pinUIKitWindowToHost(window)
-            window.rootViewController?.view.frame = window.bounds
-            window.rootViewController?.view.setNeedsLayout()
-            window.rootViewController?.view.layoutIfNeeded()
+            guard let root = window.rootViewController?.view else { return }
+            layoutScaledRoot(root, in: window.bounds)
+            root.setNeedsLayout()
+            root.layoutIfNeeded()
         }
+    }
+
+    /// Lays the web root out at 1/webZoom of `bounds` and scales it back up to fill.
+    /// WKWebView pageZoom and viewport initial-scale only change the paint on
+    /// iPad-on-Mac, leaving fixed chrome laid out past the window edge.
+    /// Returns true when the CSS viewport size changed.
+    @discardableResult
+    static func layoutScaledRoot(_ root: UIView, in bounds: CGRect) -> Bool {
+        let size = CGSize(width: bounds.width / webZoom, height: bounds.height / webZoom)
+        root.autoresizingMask = []
+        let scale = CGAffineTransform(scaleX: webZoom, y: webZoom)
+        if root.transform != scale {
+            root.transform = scale
+        }
+        let resized = root.bounds.size != size
+        if resized {
+            root.bounds = CGRect(origin: .zero, size: size)
+        }
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        if root.center != center {
+            root.center = center
+        }
+        return resized
     }
 
     static func pinUIKitWindowToHost(_ window: UIWindow?) {

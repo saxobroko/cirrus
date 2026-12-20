@@ -674,12 +674,22 @@ export function MainView() {
           </div>
         )}
         {view === 'home' && (
-          <div className="mobile-header-actions mobile-only">
+          <div className="mobile-header-actions">
+            <button
+              type="button"
+              className="glass-round desktop-only"
+              onClick={() => void loadHome(server, { force: true })}
+              aria-label="Refresh home"
+              title="Refresh home"
+            >
+              <IconRefresh size={17} />
+            </button>
             <button
               type="button"
               className={`glass-round ${autoplay ? 'on' : ''}`}
               onClick={() => void startAutoplay(server)}
               aria-label="Radio"
+              title="Radio"
             >
               <IconRadio size={18} />
             </button>
@@ -691,6 +701,7 @@ export function MainView() {
                 if (songs.length) playQueue(songs, 0, { shuffle: true })
               }}
               aria-label="Shuffle all"
+              title="Shuffle all"
             >
               <IconShuffle size={18} />
             </button>
@@ -720,7 +731,7 @@ export function MainView() {
           </div>
         )}
         {view === 'playlists' && (
-          <div className="mobile-header-actions mobile-only">
+          <div className="mobile-header-actions">
             {smartPlaylistsAvailable && (
               <button
                 type="button"
@@ -747,7 +758,7 @@ export function MainView() {
           </div>
         )}
         {view === 'search' && (
-          <div className="mobile-header-actions mobile-only">
+          <div className="mobile-header-actions">
             <button
               type="button"
               className="glass-round glass-round--accent"
@@ -803,48 +814,12 @@ export function MainView() {
             <h1>Get music</h1>
           </div>
         )}
-        {headerSearch}
-        {view === 'home' && (
-          <div className="header-actions desktop-only">
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={() => void loadHome(server, { force: true })}
-              title="Refresh home"
-            >
-              <IconRefresh size={14} />
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${autoplay ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => void startAutoplay(server)}
-              title="Unlimited random radio — keeps going forever"
-            >
-              <IconRadio size={14} /> {autoplay ? 'Radio on' : 'Radio'}
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={async () => {
-                const songs = await shuffleAll(server)
-                if (songs.length) playQueue(songs, 0, { shuffle: true })
-              }}
-            >
-              <IconShuffle size={14} /> Surprise me
-            </button>
+        {view === 'libraryHealth' && (
+          <div className="mobile-page-title">
+            <h1>Library health</h1>
           </div>
         )}
-        <button
-          type="button"
-          className="user-chip desktop-only"
-          onClick={() => navigate('settings')}
-          title="Your account & settings"
-        >
-          <span className="user-chip-avatar">
-            {(displayName || user?.username || '?').slice(0, 1).toUpperCase()}
-          </span>
-          <span className="user-chip-name">{displayName || user?.username}</span>
-        </button>
+        {headerSearch}
       </header>
 
       <main className={`main-view page-anim page-anim--${pageAnim}`}>
@@ -1570,7 +1545,7 @@ export function MainView() {
       {view === 'stars' && (
         <section className="content-section">
           <div className="section-title-row">
-            <h2 className="section-title">
+            <h2 className="section-title section-title--page">
               <IconHeart size={22} filled /> Liked Songs
             </h2>
             {likedSongs.length > 0 && (
@@ -1647,7 +1622,7 @@ export function MainView() {
       {view === 'history' && (
         <section className="content-section">
           <div className="section-title-row">
-            <h2 className="section-title">Listening history</h2>
+            <h2 className="section-title section-title--page">Listening history</h2>
             {historyEntries.length > 0 && (
               <button
                 type="button"
@@ -1753,7 +1728,7 @@ export function MainView() {
 
       {view === 'libraryHealth' && (
         <section className="content-section">
-          <h2 className="section-title">Library health</h2>
+          <h2 className="section-title section-title--page">Library health</h2>
           <p className="hint section-hint">
             Client-side scan of loaded albums — missing art, duplicates, weak tags.
             Load Albums first for a fuller report.

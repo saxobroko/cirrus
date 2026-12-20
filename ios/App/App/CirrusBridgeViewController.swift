@@ -41,17 +41,9 @@ class CirrusBridgeViewController: CAPBridgeViewController {
     private func fillMacWindow() {
         guard MacWindowChrome.isMac, let window = view.window else { return }
         MacWindowChrome.pinUIKitWindowToHost(window)
-        let bounds = window.bounds
-        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        if view.frame != bounds {
-            view.frame = bounds
-        }
-        guard let webView = bridge?.webView else { return }
-        webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        webView.scrollView.contentInsetAdjustmentBehavior = .never
-        if webView.frame != view.bounds {
-            webView.frame = view.bounds
-            webView.evaluateJavaScript("window.dispatchEvent(new Event('resize'))")
+        bridge?.webView?.scrollView.contentInsetAdjustmentBehavior = .never
+        if MacWindowChrome.layoutScaledRoot(view, in: window.bounds) {
+            bridge?.webView?.evaluateJavaScript("window.dispatchEvent(new Event('resize'))")
         }
     }
 }

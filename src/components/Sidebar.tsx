@@ -1,6 +1,8 @@
+import { useState } from 'react'
 import { useAuthStore } from '../stores/auth'
 import { useConfigStore } from '../stores/config'
 import { useLibraryStore, type ViewId } from '../stores/library'
+import { usePrefsStore } from '../stores/prefs'
 import {
   IconHome,
   IconDisc,
@@ -8,174 +10,174 @@ import {
   IconList,
   IconHeart,
   IconSearch,
-  IconSettings,
-  IconLogout,
   IconShield,
-  IconRadio,
   IconCirrusMark,
   IconDownload,
   IconSpeaker,
   IconChart,
   IconPlusCircle,
   IconGrid,
+  IconSparkles,
+  IconClock,
+  IconChevronRight,
 } from './Icons'
 import { offlineSupported } from '../lib/offline-media'
-import { cloudflareModeLabel } from '../lib/sw-bridge'
-import { isCloudflareEnabled } from '../lib/cloudflare'
-import { setConnectionMode, useConnectionStore } from '../lib/connection-mode'
-import { usePlayerStore } from '../stores/player'
+import { useConnectionStore } from '../lib/connection-mode'
 
-const nav: { id: ViewId; label: string; icon: typeof IconHome }[] = [
+type NavEntry = { id: ViewId; label: string; icon: typeof IconHome }
+
+const PRIMARY: NavEntry[] = [
   { id: 'home', label: 'Home', icon: IconHome },
   { id: 'search', label: 'Search', icon: IconSearch },
+]
+
+const LIBRARY: NavEntry[] = [
   { id: 'albums', label: 'Albums', icon: IconDisc },
   { id: 'artists', label: 'Artists', icon: IconUsers },
   { id: 'playlists', label: 'Playlists', icon: IconList },
-  { id: 'genres', label: 'Genres', icon: IconList },
-  { id: 'moods', label: 'Moods', icon: IconGrid },
   { id: 'stars', label: 'Liked Songs', icon: IconHeart },
-  { id: 'history', label: 'History', icon: IconList },
-  { id: 'stats', label: 'Stats', icon: IconChart },
-  { id: 'libraryHealth', label: 'Library health', icon: IconShield },
-  { id: 'getMusic', label: 'Get music', icon: IconPlusCircle },
-  { id: 'settings', label: 'You', icon: IconSettings },
+  { id: 'genres', label: 'Genres', icon: IconGrid },
+  { id: 'moods', label: 'Moods', icon: IconSparkles },
 ]
+
+const MORE: NavEntry[] = [
+  { id: 'history', label: 'History', icon: IconClock },
+  { id: 'stats', label: 'Stats', icon: IconChart },
+  { id: 'getMusic', label: 'Get music', icon: IconPlusCircle },
+  { id: 'libraryHealth', label: 'Library health', icon: IconShield },
+]
+
+const MORE_OPEN_KEY = 'cirrus.sidebar.moreOpen'
+
+function isActive(id: ViewId, view: ViewId): boolean {
+  if (view === id) return true
+  if (id === 'home') {
+    return (
+      view === 'forYou' ||
+      view === 'discover' ||
+      view === 'rateSwipe' ||
+      view === 'rediscoverSongs' ||
+      view === 'dailyMix'
+    )
+  }
+  if (id === 'albums') return view === 'album'
+  if (id === 'artists') return view === 'artist'
+  if (id === 'playlists') return view === 'playlist'
+  if (id === 'genres') return view === 'genre'
+  if (id === 'moods') return view === 'moodMix'
+  return false
+}
 
 /** Desktop left rail only (hidden on phones). */
 export function Sidebar() {
   const view = useLibraryStore((s) => s.view)
   const navigate = useLibraryStore((s) => s.navigate)
   const server = useConfigStore((s) => s.server)
-  const serverInfo = useConfigStore((s) => s.serverInfo)
-  const clearServer = useConfigStore((s) => s.clearServer)
-  const resetLocal = useConfigStore((s) => s.resetLocal)
   const user = useAuthStore((s) => s.user)
-  const logout = useAuthStore((s) => s.logout)
+  const displayName = usePrefsStore((s) => s.displayName)
   const direct = useConnectionStore((s) => s.mode === 'direct')
-  const autoplay = usePlayerStore((s) => s.autoplay)
-  const startAutoplay = usePlayerStore((s) => s.startAutoplay)
-  const setAutoplay = usePlayerStore((s) => s.setAutoplay)
+  const [moreOpen, setMoreOpen] = useState(() => {
+    try {
+      return localStorage.getItem(MORE_OPEN_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+
+  const library = offlineSupported()
+    ? [...LIBRARY, { id: 'downloads' as ViewId, label: 'Downloads', icon: IconDownload }]
+    : LIBRARY
+  const more = MORE.filter((item) => !(direct && item.id === 'getMusic'))
+  const moreHasActive = more.some((item) => isActive(item.id, view))
+  const showMore = moreOpen || moreHasActive
+
+  const toggleMore = () => {
+    const next = !showMore
+    setMoreOpen(next)
+    try {
+      localStorage.setItem(MORE_OPEN_KEY, next ? '1' : '0')
+    } catch {
+      /* private mode */
+    }
+  }
+
+  const renderItem = (item: NavEntry) => {
+    const Icon = item.icon
+    return (
+      <button
+        key={item.id}
+        type="button"
+        className={`nav-item ${isActive(item.id, view) ? 'active' : ''}`}
+        onClick={() => navigate(item.id)}
+        title={item.label}
+      >
+        {item.id === 'stars' ? <IconHeart size={18} filled /> : <Icon size={18} />}
+        <span>{item.label}</span>
+      </button>
+    )
+  }
+
+  const name =
+    displayName?.trim() ||
+    user?.displayName ||
+    user?.username ||
+    server?.username ||
+    (direct ? 'Direct' : 'You')
+  const accountActive = view === 'settings' || view === 'libraryTools'
 
   return (
     <aside className="sidebar sidebar-desktop">
       <div className="sidebar-brand">
         <div className="brand-mark">
-          <IconCirrusMark size={26} />
+          <IconCirrusMark size={22} />
         </div>
         <div className="brand-name">Cirrus</div>
       </div>
 
       <nav className="sidebar-nav">
-        {(offlineSupported()
-          ? [...nav.slice(0, -1), { id: 'downloads' as ViewId, label: 'Downloads', icon: IconDownload }, ...nav.slice(-1)]
-          : nav
-        )
-          .filter((item) => !(direct && item.id === 'getMusic'))
-          .map((item) => {
-          const active =
-            view === item.id ||
-            (item.id === 'albums' && view === 'album') ||
-            (item.id === 'artists' && view === 'artist') ||
-            (item.id === 'playlists' && view === 'playlist') ||
-            (item.id === 'genres' && view === 'genre') ||
-            (item.id === 'moods' && view === 'moodMix')
-          const Icon = item.icon
-          return (
-            <button
-              key={item.id}
-              type="button"
-              className={`nav-item ${active ? 'active' : ''}`}
-              onClick={() => navigate(item.id)}
-            >
-              {item.id === 'stars' ? (
-                <IconHeart size={18} filled />
-              ) : (
-                <Icon size={18} />
-              )}
-              <span>{item.label}</span>
-            </button>
-          )
-        })}
-        {server && (
+        <div className="sidebar-group">{PRIMARY.map(renderItem)}</div>
+
+        <div className="sidebar-group">
+          <div className="sidebar-group-label">Library</div>
+          {library.map(renderItem)}
+        </div>
+
+        <div className={`sidebar-group ${showMore ? 'is-open' : ''}`}>
           <button
             type="button"
-            className={`nav-item autoplay-nav ${autoplay ? 'active' : ''}`}
-            onClick={() => {
-              if (autoplay) setAutoplay(false)
-              else void startAutoplay(server)
-            }}
-            title="Unlimited random radio"
+            className="sidebar-group-label sidebar-group-toggle"
+            onClick={toggleMore}
+            aria-expanded={showMore}
           >
-            <IconRadio size={18} />
-            <span>{autoplay ? 'Autoplay on' : 'Autoplay'}</span>
+            More
+            <IconChevronRight size={12} />
           </button>
-        )}
-        {!direct && (
-          <a href="/remote" className="nav-item" title="Control playback on another device">
-            <IconSpeaker size={18} />
-            <span>Remote</span>
-          </a>
-        )}
+          {showMore && (
+            <>
+              {more.map(renderItem)}
+              {!direct && (
+                <a href="/remote" className="nav-item" title="Control playback on another device">
+                  <IconSpeaker size={18} />
+                  <span>Remote</span>
+                </a>
+              )}
+            </>
+          )}
+        </div>
       </nav>
 
-      <div className="sidebar-footer">
-        {user && (
-          <div className="server-chip">
-            <div className="server-chip-name">{user.username}</div>
-            <div className="server-chip-meta">Cirrus account</div>
-          </div>
-        )}
-        {!user && direct && (
-          <div className="server-chip">
-            <div className="server-chip-name">Direct</div>
-            <div className="server-chip-meta">Navidrome on this device</div>
-          </div>
-        )}
-        {server && (
-          <div className="server-chip">
-            <div className="server-chip-name">{server.name}</div>
-            <div className="server-chip-meta">
-              {serverInfo?.type || 'Subsonic'}
-              {serverInfo?.serverVersion ? ` · ${serverInfo.serverVersion}` : ''}
-            </div>
-            {isCloudflareEnabled(server.cloudflare) && (
-              <div className="server-chip-cf">
-                <IconShield size={12} />
-                {cloudflareModeLabel(server.cloudflare.mode)}
-              </div>
-            )}
-          </div>
-        )}
-        <button
-          type="button"
-          className="nav-item"
-          onClick={() => {
-            void clearServer()
-          }}
-        >
-          <IconLogout size={18} />
-          <span>Change music server</span>
-        </button>
-        <button
-          type="button"
-          className="nav-item"
-          onClick={() => {
-            if (direct) {
-              void clearServer()
-              setConnectionMode('cirrus')
-              logout()
-              resetLocal()
-              void useAuthStore.getState().bootstrap()
-              return
-            }
-            logout()
-            resetLocal()
-          }}
-        >
-          <IconLogout size={18} />
-          <span>{direct ? 'Disconnect' : 'Sign out'}</span>
-        </button>
-      </div>
+      <button
+        type="button"
+        className={`sidebar-account ${accountActive ? 'active' : ''}`}
+        onClick={() => navigate('settings')}
+        title="Your account & settings"
+      >
+        <span className="sidebar-account-avatar">{name.slice(0, 1).toUpperCase()}</span>
+        <span className="sidebar-account-text">
+          <strong>{name}</strong>
+          <span>{server?.name || (direct ? 'Navidrome' : 'Cirrus account')}</span>
+        </span>
+      </button>
     </aside>
   )
 }

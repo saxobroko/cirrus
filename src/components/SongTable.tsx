@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Song } from '../api/types'
 import { useConfigStore } from '../stores/config'
 import { usePlayerStore, type PlayQueueOpts } from '../stores/player'
@@ -164,6 +164,22 @@ export function SongTable({
     return () => io.disconnect()
   }, [hasMore, processedSongs.length, renderLimit])
 
+  // Row actions sit beside each row on desktop; the header needs the same inset
+  // so Time lines up with the durations.
+  const tableRef = useRef<HTMLDivElement>(null)
+  const hasRows = visibleSongs.length > 0
+  useLayoutEffect(() => {
+    const table = tableRef.current
+    const actions = table?.querySelector<HTMLElement>('.song-row-wrap .song-row-actions')
+    if (!table || !actions) return
+    const sync = () =>
+      table.style.setProperty('--song-actions-w', `${actions.offsetWidth}px`)
+    sync()
+    const ro = new ResizeObserver(sync)
+    ro.observe(actions)
+    return () => ro.disconnect()
+  }, [hasRows])
+
   const handleHeaderClick = (col: SortColumn) => {
     if (sortCol === col) {
       if (sortAsc) setSortAsc(false)
@@ -224,7 +240,7 @@ export function SongTable({
         </div>
       )}
 
-      <div className={`song-table ${showCover ? 'song-table--covers' : ''}`}>
+      <div ref={tableRef} className={`song-table ${showCover ? 'song-table--covers' : ''}`}>
         <div
           className={`song-row song-row--head ${showAlbum ? '' : 'no-album'} ${
             hasActions ? 'with-actions' : ''
