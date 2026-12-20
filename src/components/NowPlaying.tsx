@@ -40,6 +40,7 @@ import { useToastStore } from '../stores/toast'
 import { useTrackNotesStore } from '../stores/trackNotes'
 import { resolveSearchIdentity } from '../lib/metadata'
 import { isExplicit } from '../lib/explicit'
+import { getDeviceName } from '../lib/presence-sync'
 import { extractChapters, type LyricChapter } from '../lib/lyric-chapters'
 import { getClockTime, usePlaybackTime } from '../lib/playback-clock'
 import {
@@ -201,8 +202,6 @@ const LyricPeek = memo(function LyricPeek({
   )
 })
 
-
-type NpTab = 'lyrics' | 'upnext' | 'album' | 'more'
 type MobileSheet = null | 'upnext' | 'more'
 type MoreSection = 'actions' | 'mood' | 'details' | 'playback' | 'sleep' | 'notes'
 
@@ -479,141 +478,6 @@ function formatDate(iso?: string | number): string {
   }
 }
 
-/** Scrolling lyric list with follow-the-song auto-scroll. */
-const LyricsScroller = memo(function LyricsScroller({
-  lines,
-  synced,
-  offset = 0,
-  follow,
-  showTranslation = true,
-  onReleaseFollow,
-  onSeekLine,
-  onCopyLine,
-}: {
-  lines: LyricLine[]
-  synced: boolean
-  offset?: number
-  follow: boolean
-  showTranslation?: boolean
-  onReleaseFollow: () => void
-  onSeekLine: (line: LyricLine) => void
-  onCopyLine: (line: LyricLine) => void
-}) {
-  const activeIndex = useActiveLyricIndex(lines, synced, offset)
-  const activeRef = useRef<HTMLDivElement>(null)
-  const scrollRef = useRef<HTMLDivElement>(null)
-  const lastAutoScrollIndexRef = useRef(-1)
-  const programScrollRef = useRef(false)
-  const touchActiveRef = useRef(false)
-
-  useEffect(() => {
-    lastAutoScrollIndexRef.current = -1
-  }, [lines])
-
-  const release = useCallback(() => {
-    if (programScrollRef.current) return
-    onReleaseFollow()
-  }, [onReleaseFollow])
-
-  useEffect(() => {
-    if (!follow) return
-    if (activeIndex < 0 || !activeRef.current || !scrollRef.current) return
-    if (activeIndex === lastAutoScrollIndexRef.current) return
-
-    const parent = scrollRef.current
-    const el = activeRef.current
-    const parentRect = parent.getBoundingClientRect()
-    const elRect = el.getBoundingClientRect()
-    const elMid =
-      parent.scrollTop + (elRect.top - parentRect.top) + elRect.height / 2
-    const viewMid = parent.scrollTop + parent.clientHeight / 2
-    const viewTop = parent.scrollTop + parent.clientHeight * 0.28
-    const viewBottom = parent.scrollTop + parent.clientHeight * 0.72
-
-    lastAutoScrollIndexRef.current = activeIndex
-    if (elMid >= viewTop && elMid <= viewBottom) return
-    if (Math.abs(elMid - viewMid) < 24) return
-
-    const top = Math.max(0, elMid - parent.clientHeight / 2)
-    programScrollRef.current = true
-    parent.scrollTo({ top, behavior: 'auto' })
-    window.setTimeout(() => {
-      programScrollRef.current = false
-    }, 80)
-  }, [activeIndex, follow])
-
-  return (
-    <div
-      ref={scrollRef}
-      className={`lyrics-scroll ${synced ? 'synced' : ''} ${
-        follow ? 'is-following' : 'is-free'
-      }`}
-      onTouchStart={() => {
-        touchActiveRef.current = true
-        release()
-      }}
-      onTouchEnd={() => {
-        touchActiveRef.current = false
-      }}
-      onWheel={release}
-      onScroll={() => {
-        if (programScrollRef.current) return
-        if (touchActiveRef.current) release()
-      }}
-    >
-      {lines.map((line, i) => {
-        const translation =
-          showTranslation && line.translation?.trim()
-            ? line.translation.trim()
-            : null
-        const isActive = i === activeIndex
-        const isPassed = synced && i < activeIndex
-        return (
-          <div
-            key={i}
-            ref={isActive ? activeRef : undefined}
-            className={`lyrics-line ${isActive ? 'active' : ''} ${
-              isPassed ? 'passed' : ''
-            } ${translation ? 'has-tr' : ''}`}
-          >
-            <button
-              type="button"
-              className="lyrics-line-main"
-              onClick={() => onSeekLine(line)}
-            >
-              <span className="lyrics-line-text">
-                {synced ? (
-                  <SyncedLyricText
-                    line={line}
-                    active={isActive}
-                    passed={isPassed}
-                    offset={offset}
-                    mode="list"
-                  />
-                ) : (
-                  line.text
-                )}
-              </span>
-              {translation ? (
-                <span className="lyrics-line-tr">{translation}</span>
-              ) : null}
-            </button>
-            <button
-              type="button"
-              className="lyrics-line-copy"
-              title="Copy line"
-              aria-label="Copy lyric line"
-              onClick={() => onCopyLine(line)}
-            >
-              <IconPlus size={12} />
-            </button>
-          </div>
-        )
-      })}
-    </div>
-  )
-})
-
 /** Distraction-free lyric list used by the focus overlay. */
 const FocusLyricsList = memo(function FocusLyricsList({
   lines,
@@ -876,7 +740,6 @@ export function NowPlaying({
   const muted = usePlayerStore((s) => s.muted)
   const setVolume = usePlayerStore((s) => s.setVolume)
   const toggleMute = usePlayerStore((s) => s.toggleMute)
-  const setQueueOpen = usePlayerStore((s) => s.setQueueOpen)
   const queueSource = usePlayerStore((s) => s.queueSource)
   const queueSourceLabel = usePlayerStore((s) => s.queueSourceLabel)
   const autoplay = usePlayerStore((s) => s.autoplay)
@@ -975,8 +838,6 @@ export function NowPlaying({
   const [translating, setTranslating] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [source, setSource] = useState<string | null>(null)
-  const [matchHint, setMatchHint] = useState<string | null>(null)
-  const [tab, setTab] = useState<NpTab>('lyrics')
   const [coverExpanded, setCoverExpanded] = useState(false)
   /** Native-safe cover URL for the blurred stage backdrop (not CoverArt). */
   const [backdropSrc, setBackdropSrc] = useState<string | null>(null)
@@ -986,7 +847,6 @@ export function NowPlaying({
   const [followLyrics, setFollowLyrics] = useState(lyricsFollowPref === 'auto')
   const [lyricsFocus, setLyricsFocus] = useState(false)
   const [albumDetail, setAlbumDetail] = useState<Album | null>(null)
-  const [albumLoading, setAlbumLoading] = useState(false)
   const [addPlaylist, setAddPlaylist] = useState(false)
   const [noteDraft, setNoteDraft] = useState(note)
   const [abA, setAbA] = useState<number | null>(null)
@@ -1418,47 +1278,41 @@ export function NowPlaying({
     if (next) void runTranslate({ force: true })
   }, [lyricsShowTranslation, setLyricsShowTranslation, runTranslate])
 
-  // Prefetch album for Album tab + artistId fallback (many songs omit artistId).
+  // Prefetch album for the artistId fallback (many songs omit artistId).
   // Heal stale albumId via path-stable getSong after local retag/rescans.
   useEffect(() => {
     if (!server) {
       setAlbumDetail(null)
-      setAlbumLoading(false)
       return
     }
     let cancelled = false
-    setAlbumLoading(true)
     void (async () => {
-      try {
-        let albumId = song.albumId
-        if (albumId) {
-          const a = await getAlbum(server, albumId).catch(() => null)
-          if (cancelled) return
-          if (a) {
-            setAlbumDetail(a)
-            return
-          }
-        }
-        const { getSong } = await import('../api/subsonic')
-        const fresh = await getSong(server, song.id).catch(() => null)
+      let albumId = song.albumId
+      if (albumId) {
+        const a = await getAlbum(server, albumId).catch(() => null)
         if (cancelled) return
-        if (fresh?.albumId && fresh.albumId !== albumId) {
-          usePlayerStore.getState().patchSongInQueue(song.id, {
-            albumId: fresh.albumId,
-            artistId: fresh.artistId ?? song.artistId,
-            album: fresh.album ?? song.album,
-            artist: fresh.artist ?? song.artist,
-            coverArt: fresh.coverArt ?? song.coverArt,
-          })
-          albumId = fresh.albumId
-          const a = await getAlbum(server, albumId).catch(() => null)
-          if (!cancelled) setAlbumDetail(a ?? null)
+        if (a) {
+          setAlbumDetail(a)
           return
         }
-        if (!cancelled) setAlbumDetail(null)
-      } finally {
-        if (!cancelled) setAlbumLoading(false)
       }
+      const { getSong } = await import('../api/subsonic')
+      const fresh = await getSong(server, song.id).catch(() => null)
+      if (cancelled) return
+      if (fresh?.albumId && fresh.albumId !== albumId) {
+        usePlayerStore.getState().patchSongInQueue(song.id, {
+          albumId: fresh.albumId,
+          artistId: fresh.artistId ?? song.artistId,
+          album: fresh.album ?? song.album,
+          artist: fresh.artist ?? song.artist,
+          coverArt: fresh.coverArt ?? song.coverArt,
+        })
+        albumId = fresh.albumId
+        const a = await getAlbum(server, albumId).catch(() => null)
+        if (!cancelled) setAlbumDetail(a ?? null)
+        return
+      }
+      if (!cancelled) setAlbumDetail(null)
     })()
     return () => {
       cancelled = true
@@ -1488,14 +1342,12 @@ export function NowPlaying({
         setLines(lines)
         setSynced(result.synced)
         setSource(result.source)
-        setMatchHint(result.matchHint)
         setError(null)
         if (result.synced) updateCachedLyricsLines(songId, lines)
       } else if (result.unavailable) {
         setLines([])
         setSynced(false)
         setSource(null)
-        setMatchHint(null)
         setError(LYRICS_UNAVAILABLE_MSG)
       }
       setLoading(false)
@@ -1515,7 +1367,6 @@ export function NowPlaying({
     setLines([])
     setSynced(false)
     setSource(null)
-    setMatchHint(null)
 
     // A provider that timed out / errored isn't cached — ask again a few times
     // so a blip doesn't leave the song on plain lyrics
@@ -1596,18 +1447,6 @@ export function NowPlaying({
     })
   }, [server, song, albumDetail?.artistId, handleClose])
 
-  const copyLine = (line: LyricLine) => {
-    const stamp =
-      line.start != null ? `[${formatTime(line.start)}] ` : ''
-    const body = line.translation?.trim()
-      ? `${line.text}\n${line.translation.trim()}`
-      : line.text
-    const text = `${stamp}${body}\n— ${displayTitle} · ${displayArtist}`
-    void navigator.clipboard?.writeText(text).then(
-      () => toast('Lyric copied'),
-      () => toast('Could not copy'),
-    )
-  }
 
   const moodRadio = async (mode: 'more' | 'less' | 'vibe' | 'surprise') => {
     if (!server) return
@@ -1659,7 +1498,6 @@ export function NowPlaying({
           ? 'Queue filled with similar tracks'
           : 'Queue steered away',
     )
-    setTab('upnext')
   }
 
   // Playback rate on the real <audio> element
@@ -1753,30 +1591,16 @@ export function NowPlaying({
     }
   }, [server, coverId])
 
-  const openLyrics = () => {
-    if (isMobile) setLyricsFocus(true)
-    else {
-      setTab('lyrics')
-      setLyricsFocus(true)
-    }
-  }
+  const openLyrics = () => setLyricsFocus(true)
 
   const openMore = () => {
-    if (isMobile) {
-      setMobileSheet('more')
-      setSheetFull(false)
-    } else {
-      setTab('more')
-    }
+    setMobileSheet('more')
+    setSheetFull(false)
   }
 
   const openQueue = () => {
-    if (isMobile) {
-      setMobileSheet('upnext')
-      setSheetFull(false)
-    } else {
-      setQueueOpen(true)
-    }
+    setMobileSheet('upnext')
+    setSheetFull(false)
   }
 
   const cycleViz = () => {
@@ -2193,6 +2017,11 @@ export function NowPlaying({
                 <div className="np-stage-info">
                   <div className="np-meta-row">
                     <div className="np-meta-text">
+                      {!isMobile && (
+                        <span className="np-meta-kicker">
+                          Playing on {castTarget?.name || getDeviceName()}
+                        </span>
+                      )}
                       <h2 className="np-meta-title">
                         {explicit && <ExplicitBadge className="explicit-badge--sm" />}
                         <span>{displayTitle}</span>
@@ -2374,119 +2203,83 @@ export function NowPlaying({
             )}
           </div>
 
-          {/* Phones get the bottom sheets below instead. This whole panel used
-              to be mounted and hidden with CSS, so a phone still paid to
-              render the lyric list, the queue and every album track. */}
-          {!isMobile && (
-          <div className="now-playing-side desktop-only">
-            <div className="np-tabs" role="tablist" aria-label="Now playing panels">
-              {(
-                [
-                  ['lyrics', 'Lyrics', IconLyrics],
-                  ['upnext', 'Up next', IconList],
-                  ['album', 'Album', IconDisc],
-                  ['more', 'More', IconMore],
-                ] as const
-              ).map(([id, label, Icon]) => (
-                <button
-                  key={id}
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === id}
-                  className={`np-tab ${tab === id ? 'on' : ''}`}
-                  onClick={() => setTab(id)}
-                >
-                  <Icon size={14} />
-                  {label}
-                  {id === 'upnext' && upNext.length > 0 && (
-                    <span className="np-tab-count">{upNext.length}</span>
-                  )}
-                </button>
-              ))}
-            </div>
-
-            <div className="np-tab-panel" role="tabpanel">
-              {tab === 'lyrics' && (
-                <div className="now-playing-lyrics">
-                  <div className="lyrics-head">
-                    <h3>
-                      <IconLyrics size={16} /> Lyrics
-                      {source && <span className="lyrics-source">{source}</span>}
-                    </h3>
-                    <div className="lyrics-head-actions">
-                      {synced && lines.length > 0 && (
-                        <>
-                          <div className="lyric-offset-stepper" title="Lyric sync timing adjustment">
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-xs"
-                              onClick={() => setLyricOffset(Number((lyricOffset - 0.2).toFixed(1)))}
-                            >
-                              -0.2s
-                            </button>
-                            <span className="lyric-offset-val">
-                              {lyricOffset > 0 ? `+${lyricOffset.toFixed(1)}s` : `${lyricOffset.toFixed(1)}s`}
-                            </span>
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-xs"
-                              onClick={() => setLyricOffset(Number((lyricOffset + 0.2).toFixed(1)))}
-                            >
-                              +0.2s
-                            </button>
-                          </div>
-                          <button
-                            type="button"
-                            className={`lyrics-follow-chip ${followLyrics ? 'on' : ''}`}
-                            onClick={() => setFollowLyrics((v) => !v)}
-                          >
-                            {followLyrics ? 'Following' : 'Follow'}
-                          </button>
-                        </>
-                      )}
-                      {lines.length > 0 && (
+          {/* Desktop: lyrics beside the player, like /remote. Up next and More
+              open as the same sheets phones use. Focus moves the lyrics into
+              the player column instead. */}
+          {!isMobile && !lyricsFocus && (
+            <section className="now-playing-side np-room-lyrics desktop-only" aria-label="Lyrics">
+              <header className="np-room-lyrics-head">
+                <h2 className="np-room-heading" title={source || undefined}>
+                  Lyrics
+                </h2>
+                <div className="lyrics-head-actions">
+                  {synced && lines.length > 0 && (
+                    <>
+                      <div className="lyric-offset-stepper" title="Lyric sync timing adjustment">
                         <button
                           type="button"
-                          className={`lyrics-translate-btn ${
-                            lyricsShowTranslation ? 'on' : ''
-                          } ${translating ? 'is-loading' : ''}`}
-                          onClick={toggleTranslate}
-                          title={
-                            lyricsShowTranslation
-                              ? 'Hide translation'
-                              : 'Show translation'
-                          }
-                          aria-label={
-                            lyricsShowTranslation
-                              ? 'Hide translation'
-                              : 'Show translation'
-                          }
-                          aria-pressed={lyricsShowTranslation}
+                          className="btn btn-ghost btn-xs"
+                          aria-label="Lyrics later"
+                          onClick={() => setLyricOffset(Number((lyricOffset - 0.2).toFixed(1)))}
                         >
-                          <IconTranslate size={15} />
+                          −
                         </button>
-                      )}
+                        <span className="lyric-offset-val">
+                          {lyricOffset > 0 ? `+${lyricOffset.toFixed(1)}s` : `${lyricOffset.toFixed(1)}s`}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-xs"
+                          aria-label="Lyrics earlier"
+                          onClick={() => setLyricOffset(Number((lyricOffset + 0.2).toFixed(1)))}
+                        >
+                          +
+                        </button>
+                      </div>
                       <button
                         type="button"
-                        className="btn btn-ghost btn-sm"
-                        onClick={() => setLyricsFocus(true)}
-                        title="Distraction-free lyrics"
+                        className={`lyrics-follow-chip ${followLyrics ? 'on' : ''}`}
+                        onClick={() => setFollowLyrics((v) => !v)}
                       >
-                        Focus
+                        {followLyrics ? 'Following' : 'Follow'}
                       </button>
-                    </div>
-                  </div>
-                  {matchHint && <p className="lyrics-match-hint">{matchHint}</p>}
-                  {loading && (
-                    <div className="loading lyrics-loading">Looking up lyrics…</div>
+                    </>
                   )}
-                  {error && !loading && (
-                    <div className="empty lyrics-empty">{error}</div>
+                  {lines.length > 0 && (
+                    <button
+                      type="button"
+                      className={`lyrics-translate-btn ${
+                        lyricsShowTranslation ? 'on' : ''
+                      } ${translating ? 'is-loading' : ''}`}
+                      onClick={toggleTranslate}
+                      title={lyricsShowTranslation ? 'Hide translation' : 'Show translation'}
+                      aria-label={lyricsShowTranslation ? 'Hide translation' : 'Show translation'}
+                      aria-pressed={lyricsShowTranslation}
+                    >
+                      <IconTranslate size={15} />
+                    </button>
                   )}
-                  {!loading && !error && lines.length === 0 && (
-                    <div className="empty lyrics-empty">No lyrics available</div>
-                  )}
-                  <LyricsScroller
+                  <button
+                    type="button"
+                    className="lyrics-translate-btn"
+                    onClick={() => setLyricsFocus(true)}
+                    title="Distraction-free lyrics"
+                    aria-label="Focus lyrics"
+                  >
+                    <IconExpand size={14} />
+                  </button>
+                </div>
+              </header>
+              <div className="np-room-lyrics-body">
+                {loading && <div className="np-lyrics-focus-status">Looking up lyrics…</div>}
+                {error && !loading && (
+                  <div className="np-lyrics-focus-status is-error">{error}</div>
+                )}
+                {!loading && !error && lines.length === 0 && (
+                  <div className="np-lyrics-focus-status">No lyrics for this track</div>
+                )}
+                {!loading && !error && lines.length > 0 && (
+                  <FocusLyricsList
                     lines={lines}
                     synced={synced}
                     offset={lyricOffset}
@@ -2494,22 +2287,135 @@ export function NowPlaying({
                     showTranslation={lyricsShowTranslation}
                     onReleaseFollow={releaseFollow}
                     onSeekLine={seekToLine}
-                    onCopyLine={copyLine}
                   />
-                </div>
-              )}
+                )}
+              </div>
+            </section>
+          )}
+        </div>
+      </div>
 
-              {tab === 'upnext' && (
-                <div className="np-upnext">
-                  <div className="np-panel-head">
-                    <h3>
-                      <IconList size={16} /> Up next
-                    </h3>
-                    <div className="np-panel-head-actions">
-                      <span className="muted">{upNext.length} tracks</span>
-                      <QueueSyncToggle />
+      <BottomSheet
+        open={outputOpen}
+        onClose={() => setOutputOpen(false)}
+        title="Play on"
+      >
+        <OutputPicker onDone={() => setOutputOpen(false)} />
+      </BottomSheet>
+
+      {/* Up next / More sheets (desktop gets its fuller panels) */}
+        <BottomSheet
+          open={mobileSheet === 'upnext'}
+          onClose={() => setMobileSheet(null)}
+          title={`Up next · ${upNext.length}`}
+          expanded={sheetFull}
+          onToggleExpand={() => setSheetFull((v) => !v)}
+          header={
+            <div className="bottom-sheet-head">
+              <h3 className="bottom-sheet-title">
+                Up next · {upNext.length}
+              </h3>
+              <div className="bottom-sheet-head-actions">
+                <QueueSyncToggle className="icon-btn touch-44" size={20} />
+                <button
+                  type="button"
+                  className="icon-btn touch-44"
+                  onClick={() => setMobileSheet(null)}
+                  aria-label="Close"
+                >
+                  <IconX size={20} />
+                </button>
+              </div>
+            </div>
+          }
+        >
+          {isMobile ? (
+          <>
+          {upNext.length === 0 ? (
+            <div className="empty lyrics-empty">
+              Nothing after this track.
+              <div style={{ marginTop: '0.75rem' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary touch-44"
+                  onClick={() => void startRadio(server, song).catch(() => {})}
+                >
+                  <IconRadio size={16} /> Start radio
+                </button>
+              </div>
+            </div>
+          ) : (
+            <ul className="np-mobile-upnext">
+              {upNext.map(({ song: s, index }) => (
+                <li
+                  key={`m-${s.id}-${index}`}
+                  className="np-mobile-upnext-row"
+                  onTouchStart={(e) => {
+                    touchStartX.current = e.touches[0]?.clientX ?? null
+                    swipeId.current = s.id
+                  }}
+                  onTouchEnd={(e) => {
+                    const start = touchStartX.current
+                    touchStartX.current = null
+                    if (start == null || swipeId.current !== s.id) return
+                    const end = e.changedTouches[0]?.clientX ?? start
+                    if (start - end > 72) removeFromQueue(index)
+                  }}
+                >
+                  <span className="np-drag-handle" aria-hidden>
+                    ⋮⋮
+                  </span>
+                  <button
+                    type="button"
+                    className="np-mobile-upnext-main touch-44"
+                    onClick={() => playQueue(queue, index)}
+                    {...songPress(s)}
+                  >
+                    <CoverArt
+                      id={s.coverArt || s.albumId}
+                      size={80}
+                      className="np-mobile-upnext-cover"
+                      alt=""
+                    />
+                    <div className="np-upnext-meta">
+                      <div className="np-upnext-title">
+                        {s.title}
+                        {isExplicit(s) && (
+                          <ExplicitBadge className="explicit-badge--sm" />
+                        )}
+                      </div>
+                      <div className="np-upnext-sub">{s.artist}</div>
                     </div>
-                  </div>
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn touch-44"
+                    title="Play next"
+                    aria-label={`Play next: ${s.title}`}
+                    onClick={() => {
+                      const target = queueIndex + 1
+                      if (index !== target) moveInQueue(index, target)
+                    }}
+                  >
+                    <IconQueue size={18} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn touch-44"
+                    title="More"
+                    aria-label={`More for ${s.title}`}
+                    onClick={() => openActionSheet({ kind: 'song', song: s })}
+                  >
+                    <IconMore size={18} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="muted np-swipe-hint">Swipe left on a row to remove</p>
+          </>
+          ) : (
+            <div className="np-upnext">
                   {upNext.length === 0 ? (
                     <div className="empty lyrics-empty">
                       Nothing queued after this track
@@ -2593,130 +2499,253 @@ export function NowPlaying({
                       ))}
                     </ul>
                   )}
-                </div>
-              )}
+            </div>
+          )}
+        </BottomSheet>
 
-              {tab === 'album' && (
-                <div className="np-album">
-                  <div className="np-panel-head">
-                    <h3>
-                      <IconDisc size={16} /> Album
-                    </h3>
-                    {(albumDetail?.id || song.albumId) && (
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        onClick={() => {
-                          goToAlbum(server, albumDetail?.id || song.albumId)
-                          handleClose()
-                        }}
-                      >
-                        Open
-                      </button>
-                    )}
-                  </div>
-                  {albumLoading ? (
-                    <div className="loading">Loading album…</div>
-                  ) : !song.albumId && !albumDetail ? (
-                    <div className="empty lyrics-empty">
-                      Album unavailable — try Search if the library was retagged.
-                    </div>
-                  ) : !albumDetail ? (
-                    <div className="empty lyrics-empty">
-                      Album unavailable — link may be out of date after a library scan.
-                    </div>
-                  ) : (
-                    <>
-                      <div className="np-album-hero">
-                        <CoverArt
-                          album={albumDetail}
-                          id={
-                            albumDetail?.coverArt ||
-                            song.coverArt ||
-                            song.albumId
+        <BottomSheet
+          open={mobileSheet === 'more'}
+          onClose={() => setMobileSheet(null)}
+          title="More"
+          expanded={sheetFull}
+          onToggleExpand={() => setSheetFull((v) => !v)}
+        >
+          {isMobile ? (
+          <div className="np-more np-more--sheet">
+            {(
+              [
+                ['actions', 'Actions'],
+                ['mood', 'Mood'],
+                ['details', 'Track details'],
+                ['playback', 'Playback'],
+                ['sleep', 'Sleep'],
+                ['notes', 'Note'],
+              ] as const
+            ).map(([id, label]) => (
+              <section key={id} className="np-acc">
+                <button
+                  type="button"
+                  className="np-acc-toggle touch-44"
+                  aria-expanded={moreOpen[id]}
+                  onClick={() => toggleMore(id)}
+                >
+                  <span>{label}</span>
+                  <span className="np-acc-chevron">{moreOpen[id] ? '▾' : '▸'}</span>
+                </button>
+                {moreOpen[id] && (
+                  <div className="np-acc-body">
+                    {id === 'actions' && (
+                      <div className="np-action-grid">
+                        <button
+                          type="button"
+                          className="np-action touch-44"
+                          onClick={() => playNext(song)}
+                        >
+                          <IconQueue size={16} /> Play next
+                        </button>
+                        <button
+                          type="button"
+                          className="np-action touch-44"
+                          onClick={() => addToQueue(song)}
+                        >
+                          <IconPlus size={16} /> Queue
+                        </button>
+                        <button
+                          type="button"
+                          className="np-action touch-44"
+                          onClick={() => setAddPlaylist(true)}
+                        >
+                          <IconPlusCircle size={16} /> Playlist
+                        </button>
+                        <button
+                          type="button"
+                          className="np-action touch-44"
+                          onClick={() =>
+                            void startRadio(server, song).catch(() => {})
                           }
-                          size={200}
-                          className="np-album-cover"
-                          alt=""
-                        />
-                        <div>
-                          <div className="np-album-name">
-                            {albumDetail?.name || song.album || 'Album'}
-                          </div>
-                          <div className="muted">
-                            {albumDetail?.artist || song.artist}
-                            {(albumDetail?.year || song.year)
-                              ? ` · ${albumDetail?.year || song.year}`
-                              : ''}
-                          </div>
-                          <div className="muted" style={{ fontSize: '0.8rem' }}>
-                            {albumDetail?.songCount != null
-                              ? `${albumDetail.songCount} tracks`
-                              : ''}
-                            {albumDetail?.duration
-                              ? ` · ${formatDuration(albumDetail.duration)}`
-                              : ''}
-                          </div>
-                        </div>
-                      </div>
-                      <ul className="np-album-tracks">
-                        {(albumDetail?.song ?? []).map((t, i) => (
-                          <li key={t.id}>
-                            <button
-                              type="button"
-                              className={`np-album-track ${
-                                t.id === song.id ? 'active' : ''
-                              }`}
-                              onClick={() => {
-                                const songs = albumDetail?.song ?? [t]
-                                const idx = songs.findIndex((x) => x.id === t.id)
-                                playQueue(songs, idx >= 0 ? idx : 0, {
-                                  source: 'album',
-                                  sourceLabel: albumDetail?.name || song.album,
-                                })
-                              }}
-                              {...songPress(t)}
-                            >
-                              <span className="np-album-num">
-                                {t.track || i + 1}
-                              </span>
-                              <span className="np-album-t">
-                                {t.title}
-                                {isExplicit(t) && (
-                                  <ExplicitBadge className="explicit-badge--sm" />
-                                )}
-                              </span>
-                              <span className="np-album-d">
-                                {formatDuration(t.duration)}
-                              </span>
-                            </button>
-                          </li>
-                        ))}
-                      </ul>
-                      {canOpenArtist && (
-                        <div className="np-artist-trail">
+                        >
+                          <IconRadio size={16} /> Radio
+                        </button>
+                        {song.albumId && (
                           <button
                             type="button"
-                            className="btn btn-secondary btn-sm"
+                            className="np-action touch-44"
+                            onClick={() => {
+                              goToAlbum(server, song.albumId)
+                              handleClose()
+                            }}
+                          >
+                            <IconDisc size={16} /> Album
+                          </button>
+                        )}
+                        {canOpenArtist && (
+                          <button
+                            type="button"
+                            className="np-action touch-44"
                             onClick={openArtist}
                           >
-                            <IconUsers size={14} /> More from {displayArtist}
+                            <IconUsers size={16} /> Artist
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {id === 'mood' && (
+                      <div className="np-mood-row">
+                        <button
+                          type="button"
+                          className="btn btn-secondary touch-44"
+                          onClick={() => void moodRadio('more')}
+                        >
+                          More like this
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary touch-44"
+                          onClick={() => void moodRadio('less')}
+                        >
+                          Less like this
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary touch-44"
+                          onClick={() => void moodRadio('vibe')}
+                        >
+                          Keep this vibe
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary touch-44"
+                          onClick={() => void moodRadio('surprise')}
+                        >
+                          Surprise next
+                        </button>
+                      </div>
+                    )}
+                    {id === 'details' && (
+                      <dl className="np-meta-grid">
+                        <div>
+                          <dt>Format</dt>
+                          <dd>
+                            {song.suffix?.toUpperCase() ||
+                              song.contentType ||
+                              '—'}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>Bitrate</dt>
+                          <dd>
+                            {song.bitRate ? `${song.bitRate} kbps` : '—'}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>Playing</dt>
+                          <dd>
+                            {formatBadge}
+                            {stream.transcoded ? ' · TC' : ''}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>Source file</dt>
+                          <dd>{stream.sourceLabel}</dd>
+                        </div>
+                        <div>
+                          <dt>Source</dt>
+                          <dd>{sourceBadge}</dd>
+                        </div>
+                        <div>
+                          <dt>Plays</dt>
+                          <dd>{song.playCount ?? '—'}</dd>
+                        </div>
+                        <div>
+                          <dt>Path</dt>
+                          <dd className="np-path">{song.path || '—'}</dd>
+                        </div>
+                      </dl>
+                    )}
+                    {id === 'playback' && (
+                      <>
+                        <div className="np-rate-row">
+                          {[0.75, 1, 1.25, 1.5].map((r) => (
+                            <button
+                              key={r}
+                              type="button"
+                              className={`library-chip touch-44 ${
+                                playbackRate === r ? 'on' : ''
+                              }`}
+                              onClick={() => setPlaybackRate(r)}
+                            >
+                              {r === 1 ? '1×' : `${r}×`}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="np-ab-controls">
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost touch-44"
+                            onClick={() => setAbA(getClockTime())}
+                          >
+                            A {abA != null ? formatTime(abA) : ''}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost touch-44"
+                            onClick={() => setAbB(getClockTime())}
+                          >
+                            B {abB != null ? formatTime(abB) : ''}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-secondary touch-44"
+                            disabled={
+                              abA == null || abB == null || abB <= (abA ?? 0)
+                            }
+                            onClick={() => setAbOn((v) => !v)}
+                          >
+                            {abOn ? 'Loop on' : 'A–B'}
                           </button>
                         </div>
-                      )}
-                    </>
-                  )}
-                </div>
-              )}
-
-              {tab === 'more' && (
-                <div className="np-more">
-                  <div className="np-panel-head">
-                    <h3>
-                      <IconMore size={16} /> More
-                    </h3>
+                      </>
+                    )}
+                    {id === 'sleep' && (
+                      <div className="np-sleep-row">
+                        {SLEEP_OPTS.map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            className={`library-chip touch-44 ${
+                              sleepMinutes === m ? 'on' : ''
+                            }`}
+                            onClick={() => {
+                              if (!m) clearSleep()
+                              else
+                                setSleep(m, () => {
+                                  setPlaying(false)
+                                  toast('Sleep timer — paused')
+                                })
+                            }}
+                          >
+                            {m === 0 ? 'Off' : `${m}m`}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {id === 'notes' && (
+                      <textarea
+                        className="np-note"
+                        rows={3}
+                        placeholder="Private note…"
+                        value={noteDraft}
+                        onChange={(e) => setNoteDraft(e.target.value)}
+                        onBlur={() => setNote(song.id, noteDraft)}
+                      />
+                    )}
                   </div>
-
+                )}
+              </section>
+            ))}
+          </div>
+          ) : (
+            <div className="np-more">
                   <section className="np-more-section">
                     <h4>Actions</h4>
                     <div className="np-action-grid">
@@ -3070,377 +3099,9 @@ export function NowPlaying({
                       onBlur={() => setNote(song.id, noteDraft)}
                     />
                   </section>
-                </div>
-              )}
             </div>
-          </div>
           )}
-        </div>
-      </div>
-
-      <BottomSheet
-        open={outputOpen}
-        onClose={() => setOutputOpen(false)}
-        title="Play on"
-      >
-        <OutputPicker onDone={() => setOutputOpen(false)} />
-      </BottomSheet>
-
-      {/* Mobile sheets — Up next / More */}
-      {isMobile && (
-        <BottomSheet
-          open={mobileSheet === 'upnext'}
-          onClose={() => setMobileSheet(null)}
-          title={`Up next · ${upNext.length}`}
-          expanded={sheetFull}
-          onToggleExpand={() => setSheetFull((v) => !v)}
-          header={
-            <div className="bottom-sheet-head">
-              <h3 className="bottom-sheet-title">
-                Up next · {upNext.length}
-              </h3>
-              <div className="bottom-sheet-head-actions">
-                <QueueSyncToggle className="icon-btn touch-44" size={20} />
-                <button
-                  type="button"
-                  className="icon-btn touch-44"
-                  onClick={() => setMobileSheet(null)}
-                  aria-label="Close"
-                >
-                  <IconX size={20} />
-                </button>
-              </div>
-            </div>
-          }
-        >
-          {upNext.length === 0 ? (
-            <div className="empty lyrics-empty">
-              Nothing after this track.
-              <div style={{ marginTop: '0.75rem' }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary touch-44"
-                  onClick={() => void startRadio(server, song).catch(() => {})}
-                >
-                  <IconRadio size={16} /> Start radio
-                </button>
-              </div>
-            </div>
-          ) : (
-            <ul className="np-mobile-upnext">
-              {upNext.map(({ song: s, index }) => (
-                <li
-                  key={`m-${s.id}-${index}`}
-                  className="np-mobile-upnext-row"
-                  onTouchStart={(e) => {
-                    touchStartX.current = e.touches[0]?.clientX ?? null
-                    swipeId.current = s.id
-                  }}
-                  onTouchEnd={(e) => {
-                    const start = touchStartX.current
-                    touchStartX.current = null
-                    if (start == null || swipeId.current !== s.id) return
-                    const end = e.changedTouches[0]?.clientX ?? start
-                    if (start - end > 72) removeFromQueue(index)
-                  }}
-                >
-                  <span className="np-drag-handle" aria-hidden>
-                    ⋮⋮
-                  </span>
-                  <button
-                    type="button"
-                    className="np-mobile-upnext-main touch-44"
-                    onClick={() => playQueue(queue, index)}
-                    {...songPress(s)}
-                  >
-                    <CoverArt
-                      id={s.coverArt || s.albumId}
-                      size={80}
-                      className="np-mobile-upnext-cover"
-                      alt=""
-                    />
-                    <div className="np-upnext-meta">
-                      <div className="np-upnext-title">
-                        {s.title}
-                        {isExplicit(s) && (
-                          <ExplicitBadge className="explicit-badge--sm" />
-                        )}
-                      </div>
-                      <div className="np-upnext-sub">{s.artist}</div>
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn touch-44"
-                    title="Play next"
-                    aria-label={`Play next: ${s.title}`}
-                    onClick={() => {
-                      const target = queueIndex + 1
-                      if (index !== target) moveInQueue(index, target)
-                    }}
-                  >
-                    <IconQueue size={18} />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn touch-44"
-                    title="More"
-                    aria-label={`More for ${s.title}`}
-                    onClick={() => openActionSheet({ kind: 'song', song: s })}
-                  >
-                    <IconMore size={18} />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          <p className="muted np-swipe-hint">Swipe left on a row to remove</p>
         </BottomSheet>
-      )}
-
-      {isMobile && (
-        <BottomSheet
-          open={mobileSheet === 'more'}
-          onClose={() => setMobileSheet(null)}
-          title="More"
-          expanded={sheetFull}
-          onToggleExpand={() => setSheetFull((v) => !v)}
-        >
-          <div className="np-more np-more--sheet">
-            {(
-              [
-                ['actions', 'Actions'],
-                ['mood', 'Mood'],
-                ['details', 'Track details'],
-                ['playback', 'Playback'],
-                ['sleep', 'Sleep'],
-                ['notes', 'Note'],
-              ] as const
-            ).map(([id, label]) => (
-              <section key={id} className="np-acc">
-                <button
-                  type="button"
-                  className="np-acc-toggle touch-44"
-                  aria-expanded={moreOpen[id]}
-                  onClick={() => toggleMore(id)}
-                >
-                  <span>{label}</span>
-                  <span className="np-acc-chevron">{moreOpen[id] ? '▾' : '▸'}</span>
-                </button>
-                {moreOpen[id] && (
-                  <div className="np-acc-body">
-                    {id === 'actions' && (
-                      <div className="np-action-grid">
-                        <button
-                          type="button"
-                          className="np-action touch-44"
-                          onClick={() => playNext(song)}
-                        >
-                          <IconQueue size={16} /> Play next
-                        </button>
-                        <button
-                          type="button"
-                          className="np-action touch-44"
-                          onClick={() => addToQueue(song)}
-                        >
-                          <IconPlus size={16} /> Queue
-                        </button>
-                        <button
-                          type="button"
-                          className="np-action touch-44"
-                          onClick={() => setAddPlaylist(true)}
-                        >
-                          <IconPlusCircle size={16} /> Playlist
-                        </button>
-                        <button
-                          type="button"
-                          className="np-action touch-44"
-                          onClick={() =>
-                            void startRadio(server, song).catch(() => {})
-                          }
-                        >
-                          <IconRadio size={16} /> Radio
-                        </button>
-                        {song.albumId && (
-                          <button
-                            type="button"
-                            className="np-action touch-44"
-                            onClick={() => {
-                              goToAlbum(server, song.albumId)
-                              handleClose()
-                            }}
-                          >
-                            <IconDisc size={16} /> Album
-                          </button>
-                        )}
-                        {canOpenArtist && (
-                          <button
-                            type="button"
-                            className="np-action touch-44"
-                            onClick={openArtist}
-                          >
-                            <IconUsers size={16} /> Artist
-                          </button>
-                        )}
-                      </div>
-                    )}
-                    {id === 'mood' && (
-                      <div className="np-mood-row">
-                        <button
-                          type="button"
-                          className="btn btn-secondary touch-44"
-                          onClick={() => void moodRadio('more')}
-                        >
-                          More like this
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-secondary touch-44"
-                          onClick={() => void moodRadio('less')}
-                        >
-                          Less like this
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-secondary touch-44"
-                          onClick={() => void moodRadio('vibe')}
-                        >
-                          Keep this vibe
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-secondary touch-44"
-                          onClick={() => void moodRadio('surprise')}
-                        >
-                          Surprise next
-                        </button>
-                      </div>
-                    )}
-                    {id === 'details' && (
-                      <dl className="np-meta-grid">
-                        <div>
-                          <dt>Format</dt>
-                          <dd>
-                            {song.suffix?.toUpperCase() ||
-                              song.contentType ||
-                              '—'}
-                          </dd>
-                        </div>
-                        <div>
-                          <dt>Bitrate</dt>
-                          <dd>
-                            {song.bitRate ? `${song.bitRate} kbps` : '—'}
-                          </dd>
-                        </div>
-                        <div>
-                          <dt>Playing</dt>
-                          <dd>
-                            {formatBadge}
-                            {stream.transcoded ? ' · TC' : ''}
-                          </dd>
-                        </div>
-                        <div>
-                          <dt>Source file</dt>
-                          <dd>{stream.sourceLabel}</dd>
-                        </div>
-                        <div>
-                          <dt>Source</dt>
-                          <dd>{sourceBadge}</dd>
-                        </div>
-                        <div>
-                          <dt>Plays</dt>
-                          <dd>{song.playCount ?? '—'}</dd>
-                        </div>
-                        <div>
-                          <dt>Path</dt>
-                          <dd className="np-path">{song.path || '—'}</dd>
-                        </div>
-                      </dl>
-                    )}
-                    {id === 'playback' && (
-                      <>
-                        <div className="np-rate-row">
-                          {[0.75, 1, 1.25, 1.5].map((r) => (
-                            <button
-                              key={r}
-                              type="button"
-                              className={`library-chip touch-44 ${
-                                playbackRate === r ? 'on' : ''
-                              }`}
-                              onClick={() => setPlaybackRate(r)}
-                            >
-                              {r === 1 ? '1×' : `${r}×`}
-                            </button>
-                          ))}
-                        </div>
-                        <div className="np-ab-controls">
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-ghost touch-44"
-                            onClick={() => setAbA(getClockTime())}
-                          >
-                            A {abA != null ? formatTime(abA) : ''}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-ghost touch-44"
-                            onClick={() => setAbB(getClockTime())}
-                          >
-                            B {abB != null ? formatTime(abB) : ''}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-secondary touch-44"
-                            disabled={
-                              abA == null || abB == null || abB <= (abA ?? 0)
-                            }
-                            onClick={() => setAbOn((v) => !v)}
-                          >
-                            {abOn ? 'Loop on' : 'A–B'}
-                          </button>
-                        </div>
-                      </>
-                    )}
-                    {id === 'sleep' && (
-                      <div className="np-sleep-row">
-                        {SLEEP_OPTS.map((m) => (
-                          <button
-                            key={m}
-                            type="button"
-                            className={`library-chip touch-44 ${
-                              sleepMinutes === m ? 'on' : ''
-                            }`}
-                            onClick={() => {
-                              if (!m) clearSleep()
-                              else
-                                setSleep(m, () => {
-                                  setPlaying(false)
-                                  toast('Sleep timer — paused')
-                                })
-                            }}
-                          >
-                            {m === 0 ? 'Off' : `${m}m`}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    {id === 'notes' && (
-                      <textarea
-                        className="np-note"
-                        rows={3}
-                        placeholder="Private note…"
-                        value={noteDraft}
-                        onChange={(e) => setNoteDraft(e.target.value)}
-                        onBlur={() => setNote(song.id, noteDraft)}
-                      />
-                    )}
-                  </div>
-                )}
-              </section>
-            ))}
-          </div>
-        </BottomSheet>
-      )}
 
       {coverExpanded && (
         <div

@@ -16521,27 +16521,55 @@ html[data-platform='tvos'] .login-card button {
 }
 
 /* ═══════════════════════════════════════════════════════════════════
-   DESKTOP NOW PLAYING — the phone player as a column beside a glass
-   panel of lyrics / up next / album / more
+   DESKTOP NOW PLAYING — same room as /remote: dark blurred cover,
+   player column, glass lyrics panel. Up next / More open as sheets.
    ═══════════════════════════════════════════════════════════════════ */
+.now-playing--desktop,
+.now-playing--desktop .np-backdrop {
+  background: #0b0b0d;
+}
+
+.now-playing--desktop .np-backdrop-img {
+  filter: blur(80px) saturate(1.4);
+  opacity: 0.45;
+}
+
+.now-playing--desktop .np-backdrop-tint {
+  display: none;
+}
+
+.now-playing--desktop .np-backdrop-veil {
+  background: linear-gradient(180deg, rgba(8, 8, 10, 0.35), rgba(8, 8, 10, 0.8));
+}
+
 .now-playing--desktop .np-stage {
-  padding: 0 2.5rem 1.75rem;
+  padding: 0 1.25rem 1.25rem;
+}
+
+.now-playing--desktop .np-stage-grab {
+  height: 40px;
 }
 
 .now-playing--desktop .np-stage .now-playing-body--room {
-  grid-template-columns: minmax(320px, 400px) minmax(0, 1fr) !important;
-  gap: 2.5rem;
+  grid-template-columns: minmax(360px, 1fr) minmax(320px, 1.1fr) !important;
+  gap: 1.25rem;
   width: 100%;
-  max-width: 1320px;
+  max-width: 1600px;
   margin: 0 auto;
 }
 
+/* ── Player column ── */
 .now-playing--desktop .np-stage-art {
   justify-content: safe center;
-  gap: 0.9rem;
+  align-items: center;
+  gap: 1rem;
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: none;
+}
+
+.now-playing--desktop .np-stage-art:not(.is-lyrics) > * {
+  width: min(100%, 460px);
 }
 
 .now-playing--desktop .np-stage-art.is-lyrics {
@@ -16550,15 +16578,15 @@ html[data-platform='tvos'] .login-card button {
 
 .now-playing--desktop .np-stage-main {
   flex: 0 0 auto;
-  gap: 0.9rem;
+  gap: 1rem;
   overflow: visible;
 }
 
 .now-playing--desktop .np-stage .np-cover-frame {
-  --np-cover-size: max(200px, min(400px, calc(100vh - 470px)));
+  --np-cover-size: max(200px, min(460px, 44vh, calc(100vh - 510px)));
   max-width: none;
   border-radius: 14px;
-  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
 }
 
 .now-playing--desktop .np-stage .np-cover-frame .now-playing-cover-btn,
@@ -16578,16 +16606,35 @@ html[data-platform='tvos'] .login-card button {
   padding: 0;
 }
 
+.np-meta-kicker {
+  display: block;
+  margin-bottom: 0.35rem;
+  overflow: hidden;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: rgba(255, 255, 255, 0.5);
+}
+
 .now-playing--desktop .np-meta-title {
-  font-size: 1.35rem;
+  font-size: clamp(1.4rem, 2.2vw, 2rem);
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
 }
 
 .now-playing--desktop .np-meta-artist {
-  font-size: 0.95rem;
+  margin-top: 0.2rem;
+  font-size: 1.05rem;
+  color: rgba(255, 255, 255, 0.8);
 }
 
-.now-playing--desktop .np-stage-grab {
-  height: 40px;
+.now-playing--desktop .np-meta-album {
+  font-size: 0.85rem;
+  color: rgba(255, 255, 255, 0.5);
 }
 
 .now-playing--desktop .np-star-row {
@@ -16600,22 +16647,7 @@ html[data-platform='tvos'] .login-card button {
   min-height: 30px;
 }
 
-.now-playing--desktop .np-lyrics-volume {
-  padding-top: 0.1rem;
-  padding-bottom: 0;
-}
-
-.now-playing--desktop .np-lyrics-tabs {
-  padding-top: 0.35rem;
-  padding-bottom: 0;
-}
-
-.now-playing--desktop .np-lyrics-tab {
-  width: 42px;
-  height: 42px;
-}
-
-/* The side panel already carries lyrics and these actions */
+/* The lyrics panel and ⋮ sheet already carry these */
 .now-playing--desktop .np-lyric-peek,
 .now-playing--desktop .np-quality-row,
 .now-playing--desktop .np-quick-actions,
@@ -16627,72 +16659,125 @@ html[data-platform='tvos'] .login-card button {
   padding: 0;
 }
 
-/* ── Side panel ── */
-.now-playing--desktop .np-stage .now-playing-side {
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 22px;
-  background: rgba(0, 0, 0, 0.26);
-  backdrop-filter: blur(24px) saturate(1.4);
-  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+.now-playing--desktop .np-stage-dock .now-playing-progress input[type='range'] {
+  height: 4px;
+  background: linear-gradient(
+    90deg,
+    #fff 0%,
+    #fff var(--progress, 0%),
+    rgba(255, 255, 255, 0.2) var(--progress, 0%),
+    rgba(255, 255, 255, 0.2) 100%
+  );
 }
 
-.now-playing--desktop .np-tabs {
-  gap: 0.4rem;
-  padding: 0.85rem 1rem 0.35rem;
-  border-bottom: none;
+.now-playing--desktop .np-stage-dock .now-playing-progress input[type='range']::-webkit-slider-thumb {
+  width: 14px;
+  height: 14px;
 }
 
-.now-playing--desktop .np-tab {
-  padding: 0.5rem 0.95rem;
-  background: rgba(255, 255, 255, 0.08);
-  color: rgba(255, 255, 255, 0.82);
-  font-size: 0.86rem;
+.now-playing--desktop .np-lyrics-transport {
+  padding-top: 0.5rem;
 }
 
-.now-playing--desktop .np-tab:hover {
-  background: rgba(255, 255, 255, 0.14);
-  color: #fff;
-}
-
-.now-playing--desktop .np-tab.on {
+.now-playing--desktop .np-stage-dock .np-ctl-play {
+  width: 64px;
+  height: 64px;
   background: #fff;
   color: #000;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  transition: transform var(--dur-fast, 0.15s) var(--ease-out, ease-out);
 }
 
-.now-playing--desktop .np-tab.on .np-tab-count {
-  background: rgba(0, 0, 0, 0.12);
+.now-playing--desktop .np-stage-dock .np-ctl-play svg {
+  width: 30px;
+  height: 30px;
 }
 
-.now-playing--desktop .np-tab-panel {
-  padding: 0.75rem 1.1rem 1rem;
+.now-playing--desktop .np-stage-dock .np-ctl-play:hover {
+  transform: scale(1.05);
 }
 
-.now-playing--desktop .np-panel-head h3,
-.now-playing--desktop .now-playing-lyrics .lyrics-head h3 {
-  font-size: 0;
-  gap: 0;
+.now-playing--desktop .np-stage-dock .np-ctl-play:active {
+  transform: scale(0.96);
 }
 
-.now-playing--desktop .np-panel-head h3 > svg,
-.now-playing--desktop .now-playing-lyrics .lyrics-head h3 > svg {
-  display: none;
+.now-playing--desktop .np-lyrics-volume {
+  padding-top: 0.25rem;
+  padding-bottom: 0;
 }
 
-.now-playing--desktop .lyrics-source {
-  font-size: 0.68rem;
+.now-playing--desktop .np-lyrics-tabs {
+  padding-top: 0.25rem;
+  padding-bottom: 0;
 }
 
-.now-playing--desktop .lyrics-match-hint {
-  display: none;
+.now-playing--desktop .np-lyrics-tab {
+  width: 42px;
+  height: 42px;
 }
 
-.now-playing--desktop .lyrics-head,
-.now-playing--desktop .lyrics-head-actions {
+/* ── Lyrics panel ── */
+.now-playing--desktop .np-stage .np-room-lyrics {
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.05);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+}
+
+.np-room-lyrics-head {
+  display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 1rem 0.75rem 0.25rem 1.1rem;
+}
+
+.np-room-heading {
+  margin: 0;
+  padding: 0 0.35rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.np-room-lyrics-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.np-room-lyrics .np-lyrics-rail {
+  max-width: 40rem;
+}
+
+.now-playing--desktop .np-lyrics-rail {
+  scrollbar-width: none;
+}
+
+.now-playing--desktop .np-lyrics-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.np-room-lyrics .np-lyric {
+  font-size: clamp(1.2rem, 1.7vw, 1.65rem);
+}
+
+.np-room-lyrics .np-lyrics-focus-status {
+  margin: auto;
 }
 
 .now-playing--desktop .lyrics-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
+  gap: 0.35rem;
   margin-left: auto;
 }
 
@@ -16710,8 +16795,7 @@ html[data-platform='tvos'] .login-card button {
 }
 
 .now-playing--desktop .lyrics-follow-chip,
-.now-playing--desktop .lyrics-translate-btn,
-.now-playing--desktop .now-playing-lyrics .lyrics-head-actions > .btn {
+.now-playing--desktop .lyrics-translate-btn {
   min-height: 30px;
   height: 30px;
   border: none;
@@ -16734,109 +16818,10 @@ html[data-platform='tvos'] .login-card button {
   color: rgba(255, 255, 255, 0.85);
 }
 
-/* Lyrics read like the phone's focus view: big, bold, dimmed until sung */
-.now-playing--desktop .lyrics-scroll {
-  padding: 0.5rem 0 40%;
-  border: none;
-  border-radius: 0;
-  background: none;
-}
-
-.now-playing--desktop .lyrics-line {
-  padding: 0.45rem 0;
-  font-size: 1.45rem;
-  font-weight: 750;
-  line-height: 1.3;
-  letter-spacing: -0.015em;
-  color: rgba(255, 255, 255, 0.42);
-}
-
-.now-playing--desktop .lyrics-scroll.synced .lyrics-line.passed {
-  opacity: 1;
-  color: rgba(255, 255, 255, 0.55);
-}
-
-.now-playing--desktop .lyrics-line.active {
-  color: #fff;
-  -webkit-text-fill-color: #fff;
-  font-weight: 800;
-}
-
-.now-playing--desktop .np-upnext-item {
-  border-radius: 12px;
-}
-
-.now-playing--desktop .np-upnext-item:hover {
-  background: rgba(255, 255, 255, 0.08);
-}
-
-.now-playing--desktop .np-upnext-main {
-  gap: 0.8rem;
-  padding: 0.45rem 0.5rem;
-}
-
-.now-playing--desktop .np-upnext-cover {
-  width: 48px;
-  height: 48px;
-  border-radius: 8px;
-}
-
-.now-playing--desktop .np-upnext-title {
-  font-size: 0.98rem;
-  font-weight: 650;
-}
-
-.now-playing--desktop .np-upnext-sub,
-.now-playing--desktop .np-upnext-dur {
-  font-size: 0.84rem;
-}
-
-.now-playing--desktop .np-album-cover {
-  width: 96px;
-  height: 96px;
-  border-radius: 12px;
-}
-
-.now-playing--desktop .np-album-name {
-  font-size: 1.25rem;
-  font-weight: 750;
-}
-
-.now-playing--desktop .np-album-track {
-  padding: 0.6rem 0.55rem;
-  border-radius: 10px;
-  font-size: 0.95rem;
-}
-
-.now-playing--desktop .np-action,
-.now-playing--desktop .np-mood-row .btn {
-  border: none;
-  background: rgba(255, 255, 255, 0.08);
-  color: #fff;
-}
-
-.now-playing--desktop .np-action {
-  min-height: 42px;
-  border-radius: 12px;
-}
-
-.now-playing--desktop .np-mood-row .btn {
-  border-radius: 999px;
-}
-
-.now-playing--desktop .np-action:hover,
-.now-playing--desktop .np-mood-row .btn:hover {
-  background: rgba(255, 255, 255, 0.15);
-}
-
 /* Focus: lyrics take the stage on their own, controls stay phone-width */
 .now-playing--desktop.now-playing--lyrics-focus .np-stage .now-playing-body--room {
   grid-template-columns: minmax(0, 820px) !important;
   justify-content: center;
-}
-
-.now-playing--desktop.now-playing--lyrics-focus .now-playing-side {
-  display: none;
 }
 
 .now-playing--desktop .np-lyrics-top {
@@ -16848,7 +16833,7 @@ html[data-platform='tvos'] .login-card button {
 
 .now-playing--desktop.now-playing--lyrics-focus .np-stage-dock {
   width: 100%;
-  max-width: 420px;
+  max-width: 460px;
   align-self: center;
 }
 
@@ -16860,46 +16845,68 @@ html[data-platform='tvos'] .login-card button {
   font-size: 1.85rem;
 }
 
-@media (max-width: 960px) {
-  .now-playing--desktop .np-stage {
-    padding: 0 1.25rem 1.25rem;
+/* ── Up next / More sheets: a centred card instead of a full-width tray ── */
+@media (min-width: 721px) {
+  .bottom-sheet {
+    width: min(100% - 2rem, 560px);
+    margin: 0 auto;
+    border-radius: 22px 22px 0 0;
+    background: color-mix(in srgb, var(--bg-elevated) 92%, transparent);
+    backdrop-filter: blur(28px) saturate(1.4);
+    -webkit-backdrop-filter: blur(28px) saturate(1.4);
   }
 
+  .bottom-sheet--half {
+    height: min(70dvh, 640px);
+  }
+
+  .bottom-sheet .np-upnext-item {
+    border-radius: 12px;
+  }
+
+  .bottom-sheet .np-upnext-item:hover {
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  .bottom-sheet .np-action,
+  .bottom-sheet .np-mood-row .btn {
+    border: none;
+    background: rgba(255, 255, 255, 0.08);
+    color: #fff;
+  }
+
+  .bottom-sheet .np-action {
+    min-height: 42px;
+    border-radius: 12px;
+  }
+
+  .bottom-sheet .np-mood-row .btn {
+    border-radius: 999px;
+  }
+
+  .bottom-sheet .np-action:hover,
+  .bottom-sheet .np-mood-row .btn:hover {
+    background: rgba(255, 255, 255, 0.15);
+  }
+}
+
+@media (max-width: 960px) {
   .now-playing--desktop .np-stage .now-playing-body--room {
-    grid-template-columns: minmax(280px, 340px) minmax(0, 1fr) !important;
-    gap: 1.25rem;
+    grid-template-columns: minmax(300px, 1fr) minmax(280px, 1fr) !important;
   }
 
   .now-playing--desktop .np-stage .np-cover-frame {
-    --np-cover-size: max(200px, min(340px, calc(100vh - 470px)));
-  }
-
-  .now-playing--desktop .lyrics-source {
-    display: none;
-  }
-
-  .now-playing--desktop .np-tabs {
-    gap: 0.3rem;
-    padding-inline: 0.75rem;
-  }
-
-  .now-playing--desktop .np-tab {
-    padding: 0.45rem 0.7rem;
-  }
-
-  .now-playing--desktop .np-tab > svg {
-    display: none;
-  }
-
-  .now-playing--desktop .lyrics-line {
-    font-size: 1.15rem;
+    --np-cover-size: max(200px, min(360px, 40vh, calc(100vh - 510px)));
   }
 }
 
-.now-playing--desktop .lyrics-line .lyrics-line-copy {
-  opacity: 0;
-}
+@media (max-height: 680px) {
+  .now-playing--desktop .np-stage .np-cover-frame {
+    --np-cover-size: max(96px, calc(100vh - 470px));
+  }
 
-.now-playing--desktop .lyrics-line:hover .lyrics-line-copy {
-  opacity: 0.7;
+  .now-playing--desktop .np-meta-album,
+  .now-playing--desktop .np-lyrics-tech-wrap {
+    display: none;
+  }
 }
