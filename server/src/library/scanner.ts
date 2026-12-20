@@ -47,6 +47,8 @@ const IGNORE_DIR = new Set([
   '.git',
   'cache',
 ])
+/** Misidentified audio parked out of the library, e.g. `_quarantine-misID/`. */
+const IGNORE_DIR_PREFIX = ['_quarantine']
 
 export type ScanProgress = {
   status: 'idle' | 'scanning' | 'done' | 'error'
@@ -207,7 +209,8 @@ async function walk(
     if (name.startsWith('.') && name !== '.') continue
     const full = join(dir, name)
     if (ent.isDirectory()) {
-      if (IGNORE_DIR.has(name.toLowerCase())) continue
+      const lower = name.toLowerCase()
+      if (IGNORE_DIR.has(lower) || IGNORE_DIR_PREFIX.some((p) => lower.startsWith(p))) continue
       await walk(full, onFile)
     } else if (ent.isFile()) {
       try {
