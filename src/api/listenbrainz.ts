@@ -79,6 +79,9 @@ export interface LbListen {
       release_mbid?: string
       recording_mbid?: string
       submission_client?: string
+      /** Set on listens stored by Cirrus */
+      cirrus_song_id?: string
+      cirrus_source?: 'cirrus' | 'import' | 'listenbrainz' | 'spotify'
     }
     mbid_mapping?: {
       recording_mbid?: string
@@ -140,10 +143,11 @@ export async function getListenCount(user: string): Promise<number> {
 export async function getRecentListens(
   user: string,
   count = 25,
-  opts?: { fresh?: boolean },
+  opts?: { fresh?: boolean; maxTs?: number },
 ): Promise<LbListen[]> {
+  const before = opts?.maxTs ? `&max_ts=${opts.maxTs}` : ''
   const body = await lbGet<{ payload?: { listens?: LbListen[] } }>(
-    `/1/user/${enc(user)}/listens?count=${count}`,
+    `/1/user/${enc(user)}/listens?count=${count}${before}`,
     opts,
   )
   return body?.payload?.listens ?? []

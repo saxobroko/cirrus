@@ -115,7 +115,7 @@ function timeAgo(ts: number): string {
  * Prefer library CoverArt (native cache on iOS) over Cover Art Archive http
  * URLs — raw CAA/Subsonic `<img>` src often paints empty in the Capacitor shell.
  */
-function LbCover({
+export function LbCover({
   song,
   caa,
   alt = '',
@@ -790,7 +790,18 @@ export function ListenBrainzStats() {
             </ol>
           ))}
 
-          <h3 className="subhead">Recent listens</h3>
+          <div className="section-title-row">
+            <h3 className="subhead">Recent listens</h3>
+            {(data.recent?.length ?? 0) > 0 && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => navigate('listens')}
+              >
+                See all
+              </button>
+            )}
+          </div>
           {data.recent === undefined ? (
             skeleton
           ) : data.recent.length === 0 ? (
@@ -819,6 +830,15 @@ export function ListenBrainzStats() {
                 )
               })}
             </ul>
+          )}
+          {(data.recent?.length ?? 0) > 0 && (
+            <button
+              type="button"
+              className="btn btn-secondary listen-see-all"
+              onClick={() => navigate('listens')}
+            >
+              See all listens
+            </button>
           )}
 
           <p className="hint lb-foot">

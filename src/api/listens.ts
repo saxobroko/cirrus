@@ -31,7 +31,7 @@ export interface LocalListenSummary {
   count: number
   firstListenedAt: number | null
   lastListenedAt: number | null
-  sources: Partial<Record<'cirrus' | 'import' | 'listenbrainz', number>>
+  sources: Partial<Record<'cirrus' | 'import' | 'listenbrainz' | 'spotify', number>>
   loved: number
   lastSyncAt: number | null
   lastSyncError: string | null
@@ -44,6 +44,33 @@ const enc = encodeURIComponent
 export function getLocalSummary(lbUser?: string): Promise<LocalListenSummary> {
   const q = lbUser ? `?lbUser=${enc(lbUser)}` : ''
   return api<LocalListenSummary>(`/api/listens/summary${q}`)
+}
+
+export type ListenSourceId = 'cirrus' | 'import' | 'listenbrainz' | 'spotify'
+
+export interface ListenHistoryPage {
+  listens: LbListen[]
+  /** Pass back to fetch the next (older) page; null at the end */
+  cursor: string | null
+  /** Matching listens across all pages (first page only) */
+  total: number | null
+}
+
+export function getListenHistory(opts: {
+  count?: number
+  cursor?: string | null
+  from?: number
+  to?: number
+  q?: string
+  source?: ListenSourceId | null
+}): Promise<ListenHistoryPage> {
+  const p = new URLSearchParams({ count: String(opts.count ?? 50) })
+  if (opts.cursor) p.set('cursor', opts.cursor)
+  if (opts.from != null) p.set('from', String(opts.from))
+  if (opts.to != null) p.set('to', String(opts.to))
+  if (opts.q?.trim()) p.set('q', opts.q.trim())
+  if (opts.source) p.set('source', opts.source)
+  return api<ListenHistoryPage>(`/api/listens/history?${p}`)
 }
 
 export function syncLocalListens(lbUser?: string): Promise<{ added: number }> {

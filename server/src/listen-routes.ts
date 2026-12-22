@@ -7,6 +7,7 @@ import {
   fromSpotifyRow,
   insertFeedback,
   insertListens,
+  listenHistory,
   listenSummary,
   playingNowAsLb,
   recentListens,
@@ -60,6 +61,22 @@ export function registerListenRoutes(app: FastifyInstance, { authUser }: Deps) {
       })
       .parse(req.query)
     return { payload: { listens: recentListens(user.id, q.count, q.max_ts) } }
+  })
+
+  app.get('/api/listens/history', async (req, reply) => {
+    const user = authUser(req)
+    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    const q = z
+      .object({
+        count: z.coerce.number().int().min(1).max(200).default(50),
+        cursor: z.string().max(40).optional(),
+        from: z.coerce.number().int().min(0).optional(),
+        to: z.coerce.number().int().positive().optional(),
+        q: z.string().max(200).optional(),
+        source: z.enum(['cirrus', 'import', 'listenbrainz', 'spotify']).optional(),
+      })
+      .parse(req.query)
+    return listenHistory(user.id, q)
   })
 
   app.get('/api/listens/playing-now', async (req, reply) => {

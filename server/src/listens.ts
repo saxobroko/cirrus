@@ -507,6 +507,64 @@ export function recentListens(userId: string, count: number, maxTs?: number) {
   return rows.map(toLbListen)
 }
 
+export type HistoryQuery = {
+  count: number
+  /** `listened_at:id` of the last row already shown */
+  cursor?: string
+  from?: number
+  to?: number
+  q?: string
+  source?: ListenSource
+}
+
+/** Newest-first listen pages with optional range / source / text filters */
+export function listenHistory(userId: string, opts: HistoryQuery) {
+  const where = ['user_id = ?']
+  const args: (string | number)[] = [userId]
+  if (opts.from != null) {
+    where.push('listened_at >= ?')
+    args.push(opts.from)
+  }
+  if (opts.to != null) {
+    where.push('listened_at < ?')
+    args.push(opts.to)
+  }
+  if (opts.source) {
+    where.push('source = ?')
+    args.push(opts.source)
+  }
+  for (const word of normKey(opts.q ?? '').split(' ').filter(Boolean).slice(0, 8)) {
+    where.push(
+      `(instr(track_key, ?) > 0 OR instr(artist_key, ?) > 0 OR instr(COALESCE(release_key, ''), ?) > 0)`,
+    )
+    args.push(word, word, word)
+  }
+  const d = getListensDb()
+  const filtered = where.join(' AND ')
+  const page = [...where]
+  const pageArgs = [...args]
+  const [ts, id] = (opts.cursor ?? '').split(':').map(Number)
+  if (Number.isFinite(ts) && Number.isFinite(id)) {
+    page.push('(listened_at < ? OR (listened_at = ? AND id < ?))')
+    pageArgs.push(ts!, ts!, id!)
+  }
+  const rows = d
+    .prepare(
+      `SELECT * FROM listens WHERE ${page.join(' AND ')}
+       ORDER BY listened_at DESC, id DESC LIMIT ?`,
+    )
+    .all(...pageArgs, opts.count) as (ListenRow & { id: number })[]
+  const last = rows[rows.length - 1]
+  return {
+    listens: rows.map(toLbListen),
+    cursor: rows.length === opts.count && last ? `${last.listened_at}:${last.id}` : null,
+    // Only the first page pays for the count
+    total: opts.cursor
+      ? null
+      : (d.prepare(`SELECT COUNT(*) AS n FROM listens WHERE ${filtered}`).get(...args) as { n: number }).n,
+  }
+}
+
 export function listenSummary(userId: string) {
   const d = getListensDb()
   const agg = d

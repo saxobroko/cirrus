@@ -53,6 +53,7 @@ function isLibrarySubtree(view: ViewId): boolean {
     view === 'stars' ||
     view === 'history' ||
     view === 'stats' ||
+    view === 'listens' ||
     view === 'libraryHealth'
   )
 }
@@ -81,6 +82,7 @@ function isSlotActive(
   if (slot === 'stars') return view === 'stars'
   if (slot === 'history') return view === 'history'
   if (slot === 'downloads') return view === 'downloads'
+  if (slot === 'stats') return view === 'stats' || view === 'listens'
   if (slot === 'home')
     return (
       view === 'home' ||

@@ -94,6 +94,7 @@ import { offlineSupported } from '../lib/offline-media'
 import { LIKED_KEY } from '../stores/downloads'
 import { ImportNavidrome } from './ImportNavidrome'
 import { ListenBrainzStats } from './ListenBrainzStats'
+import { ListenHistoryPage } from './ListenHistoryPage'
 import { ListenHistorySettings } from './ListenHistorySettings'
 import { LibraryTools } from './LibraryTools'
 import { GetMusic } from './GetMusic'
@@ -373,6 +374,7 @@ export function MainView() {
     view === 'dailyMix' ||
     view === 'moods' ||
     view === 'moodMix' ||
+    view === 'listens' ||
     view === 'libraryTools'
   useSwipeBack(paneRef, () => goBackRef.current(), swipeBackEnabled)
   useLayoutEffect(() => {
@@ -521,6 +523,7 @@ export function MainView() {
       'rediscoverSongs',
       'dailyMix',
       'moodMix',
+      'listens',
     ])
     const listViews = new Set([
       'albums',
@@ -609,6 +612,10 @@ export function MainView() {
       navigate('moods')
       return
     }
+    if (view === 'listens') {
+      navigate('stats')
+      return
+    }
     navigate(
       view === 'album'
         ? 'albums'
@@ -657,6 +664,7 @@ export function MainView() {
           view === 'dailyMix' ||
           view === 'moods' ||
           view === 'moodMix' ||
+          view === 'listens' ||
           view === 'libraryTools') && (
           <button
             type="button"
@@ -802,6 +810,11 @@ export function MainView() {
         {view === 'stats' && (
           <div className="mobile-page-title">
             <h1>Stats</h1>
+          </div>
+        )}
+        {view === 'listens' && (
+          <div className="mobile-page-title">
+            <h1>Listens</h1>
           </div>
         )}
         {view === 'libraryTools' && (
@@ -1606,6 +1619,7 @@ export function MainView() {
       {view === 'downloads' && <DownloadsView />}
 
       {view === 'stats' && <ListenBrainzStats />}
+      {view === 'listens' && <ListenHistoryPage />}
 
       {view === 'forYou' && <ForYouPage />}
       {view === 'discover' && <MixPage kind="discover" />}

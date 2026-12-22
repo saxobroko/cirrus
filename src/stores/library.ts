@@ -77,6 +77,7 @@ export type ViewId =
   | 'genre'
   | 'history'
   | 'stats'
+  | 'listens'
   | 'libraryHealth'
   | 'downloads'
   | 'libraryTools'
