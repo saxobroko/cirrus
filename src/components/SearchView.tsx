@@ -697,9 +697,16 @@ export function SearchView({
         })}
       </div>
 
-      {searchLoading && <LoadingState variant="list" label="Searching…" rows={6} />}
+      {searchLoading && !hasResults && (
+        <LoadingState variant="list" label="Searching…" rows={6} />
+      )}
 
-      <div ref={listRef} className="search-results-kb" tabIndex={-1}>
+      <div
+        ref={listRef}
+        className={`search-results-kb${searchLoading ? ' is-refreshing' : ''}`}
+        tabIndex={-1}
+        aria-busy={searchLoading}
+      >
         {sectionOrder.map((section) => {
           if (
             section === 'song' &&

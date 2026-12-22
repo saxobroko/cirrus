@@ -304,6 +304,8 @@ type LibrarySnapshot = Partial<Pick<LibraryState, (typeof SNAPSHOT_KEYS)[number]
 
 const inflight = new Set<string>()
 const fetchedAt = new Map<string, number>()
+/** Bumped per search so a slow earlier keystroke can't overwrite newer results */
+let searchGen = 0
 
 function isFresh(syncedAt: number | null, ttl: number): boolean {
   return syncedAt !== null && Date.now() - syncedAt < ttl
@@ -1152,6 +1154,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     set((s) => ({ playlistMeta: { ...s.playlistMeta, [meta.id]: meta } })),
 
   search: async (config, query) => {
+    const gen = ++searchGen
+    const stale = () => gen !== searchGen
     set({
       searchQuery: query,
       searchLoading: true,
@@ -1180,6 +1184,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       const count = qLen <= 3 ? 100 : 40
       const suggestPromise = fetchLibrarySuggest(query)
       let remote = await search3(config, query, count)
+      if (stale()) return
       const st = get()
       const gatherLocal = (q: string) => {
         const localSongs = [
@@ -1194,6 +1199,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       let matchQuery = query
       let correctedTo: string | null = null
       let suggestions = await suggestPromise
+      if (stale()) return
       let r = mergeSearchResults(remote, gatherLocal(query))
       // Empty / weak hit → retry with top spellcheck rewrite
       // ("escatism" → "escapism", "tin toes" → "ten toes").
@@ -1204,6 +1210,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       if (suggestions[0] && (searchResultEmpty(r) || bestSongRank >= 8)) {
         const alt = suggestions[0]!
         const altRemote = await search3(config, alt, count).catch(() => remote)
+        if (stale()) return
         const altMerged = mergeSearchResults(altRemote, gatherLocal(alt))
         if (!searchResultEmpty(altMerged)) {
           r = altMerged
@@ -1217,6 +1224,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       )
         .filter((p) => entityMatchesQuery('playlist', p, matchQuery))
         .slice(0, 20)
+      if (stale()) return
       const playlists = (r.playlist?.length ? r.playlist : playlistHits).filter((p) =>
         entityMatchesQuery('playlist', p, matchQuery),
       )
@@ -1248,6 +1256,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         searchLoading: false,
       })
     } catch (e) {
+      if (stale()) return
       if (isNetworkError(e)) {
         // Offline: token AND + spaceless so "skywalker" hits "Sky Walker"
         const st = get()

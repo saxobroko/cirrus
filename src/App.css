@@ -8189,6 +8189,12 @@ button.np-meta-link:active {
 .search-empty-block {
   margin-top: 0.5rem;
 }
+.search-results-kb {
+  transition: opacity 0.15s ease;
+}
+.search-results-kb.is-refreshing {
+  opacity: 0.6;
+}
 .search-did-you-mean {
   display: flex;
   flex-wrap: wrap;

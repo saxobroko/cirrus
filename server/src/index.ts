@@ -31,7 +31,7 @@ import {
 } from './db.js'
 import { registerBeetsRoutes } from './library/beets.js'
 import { getLibraryDb, libraryEnabled, libraryStats } from './library/db.js'
-import { suggestCorrections } from './library/word-index.js'
+import { suggestCorrections, warmWordIndex } from './library/word-index.js'
 import { importFromNavidrome } from './library/import-navidrome.js'
 import { getArtistPopularTracks } from './library/popular-tracks.js'
 import { getScanProgress, startLibraryScan } from './library/scanner.js'
@@ -2060,6 +2060,7 @@ async function main() {
 
   await app.listen({ port: PORT, host: HOST })
   serverDiag('server-started', { build: readWebBuild(webDist) })
+  if (libraryEnabled()) setTimeout(warmWordIndex, 2000)
   const lib = libraryStats()
   console.log(`
   ╔══════════════════════════════════════╗

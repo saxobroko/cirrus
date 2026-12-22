@@ -23,6 +23,7 @@ import {
   type StoredLyrics,
 } from './lyrics.js'
 import { splitArtistCreditNames } from './artist-credits.js'
+import { warmWordIndex } from './word-index.js'
 
 const AUDIO_EXT = new Set([
   '.mp3',
@@ -113,6 +114,7 @@ export async function startLibraryScan(force = false): Promise<ScanProgress> {
     metaSet('last_scan_status', 'done')
     metaSet('last_scan_at', progress.finishedAt)
     metaSet('last_scan_error', '')
+    setTimeout(warmWordIndex, 0)
     console.log(
       `[cirrus-library] Scan done: seen=${progress.filesSeen} indexed=${progress.filesIndexed} removed=${progress.filesRemoved}`,
     )
