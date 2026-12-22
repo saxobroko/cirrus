@@ -77,7 +77,8 @@ export function registerListenRoutes(app: FastifyInstance, { authUser }: Deps) {
       return reply.code(404).send({ error: 'Unknown stats kind' })
     }
     const q = rangeQuery.parse(req.query)
-    const to = q.to ?? Math.floor(Date.now() / 1000) + 86_400
+    // Open-ended (all time) gets a fixed bound so every visit shares one cache entry
+    const to = q.to ?? Number.MAX_SAFE_INTEGER
     return topStats(user.id, kind, q.from, to, q.count)
   })
 

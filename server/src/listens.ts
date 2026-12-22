@@ -62,6 +62,8 @@ export function getListensDb(): DatabaseSync {
   db = new DatabaseSync(join(DATA_DIR, 'listens.db'))
   db.exec('PRAGMA journal_mode = WAL;')
   db.exec('PRAGMA foreign_keys = ON;')
+  // All-time stats walk the whole history; the 8 MB default cache thrashes on it
+  db.exec('PRAGMA cache_size = -65536;')
   db.exec(`
     CREATE TABLE IF NOT EXISTS listens (
       id INTEGER PRIMARY KEY,
@@ -87,6 +89,10 @@ export function getListensDb(): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_listens_user_time ON listens(user_id, listened_at);
     CREATE INDEX IF NOT EXISTS idx_listens_dedupe
       ON listens(user_id, artist_key, track_key, listened_at);
+    -- Covering indexes so top albums / source counts never read whole rows
+    CREATE INDEX IF NOT EXISTS idx_listens_release
+      ON listens(user_id, artist_key, release_key, listened_at);
+    CREATE INDEX IF NOT EXISTS idx_listens_source ON listens(user_id, source);
 
     -- Every credited artist per listen (feat. artists count too, like ListenBrainz)
     CREATE TABLE IF NOT EXISTS listen_artists (
@@ -531,7 +537,10 @@ export function listenSummary(userId: string) {
 
 type StatsKind = 'artists' | 'releases' | 'recordings'
 
-const statsCache = new Map<string, { version: number; data: unknown }>()
+const statsCache = new Map<string, { version: number; data: unknown; ms: number }>()
+const statsRefreshing = new Set<string>()
+/** Slower than this, a result outdated by new listens is served while it recomputes */
+const STALE_OK_MS = 100
 
 /** Top artists/releases/recordings for listens in [from, to) */
 export function topStats(userId: string, kind: StatsKind, from: number, to: number, count: number) {
@@ -539,6 +548,35 @@ export function topStats(userId: string, kind: StatsKind, from: number, to: numb
   const cacheKey = `${userId}|${kind}|${from}|${to}|${count}`
   const hit = statsCache.get(cacheKey)
   if (hit && hit.version === version) return hit.data
+  // A scrobble shouldn't make the next Stats visit pay for an all-time recompute
+  if (hit && hit.ms > STALE_OK_MS) {
+    if (!statsRefreshing.has(cacheKey)) {
+      statsRefreshing.add(cacheKey)
+      setTimeout(() => {
+        try {
+          computeTopStats(cacheKey, userId, kind, from, to, count)
+        } catch (err) {
+          console.warn('[listens] stats refresh failed', err)
+        } finally {
+          statsRefreshing.delete(cacheKey)
+        }
+      }, 0)
+    }
+    return hit.data
+  }
+  return computeTopStats(cacheKey, userId, kind, from, to, count)
+}
+
+function computeTopStats(
+  cacheKey: string,
+  userId: string,
+  kind: StatsKind,
+  from: number,
+  to: number,
+  count: number,
+) {
+  const started = performance.now()
+  const version = versions.get(userId) ?? 0
   const d = getListensDb()
   const where = 'user_id = ? AND listened_at >= ? AND listened_at < ?'
   const args = [userId, from, to] as const
@@ -550,45 +588,45 @@ export function topStats(userId: string, kind: StatsKind, from: number, to: numb
     return { caa_id: Number(id), caa_release_mbid: mbid }
   }
   let data: unknown
-  if (kind === 'recordings') {
-    const rows = d
+  if (kind === 'recordings' || kind === 'releases') {
+    // Rank groups from the covering index first, then read display columns for the winners only
+    const groupKey = kind === 'recordings' ? 'track_key' : 'release_key'
+    const extraWhere = kind === 'releases' ? ' AND release_key IS NOT NULL' : ''
+    const top = d
       .prepare(
-        `SELECT MAX(track_name) AS track_name, MAX(artist_name) AS artist_name,
-                MAX(release_name) AS release_name, MAX(recording_mbid) AS recording_mbid,
-                MAX(release_mbid) AS release_mbid, ${cover}, COUNT(*) AS listen_count
-         FROM listens WHERE ${where}
-         GROUP BY artist_key, track_key
+        `SELECT artist_key, ${groupKey} AS group_key, COUNT(*) AS listen_count
+         FROM listens WHERE ${where}${extraWhere}
+         GROUP BY artist_key, ${groupKey}
          ORDER BY listen_count DESC, MAX(listened_at) DESC LIMIT ?`,
       )
-      .all(...args, count) as (Record<string, unknown> & { cover: string | null })[]
+      .all(...args, count) as { artist_key: string; group_key: string; listen_count: number }[]
+    const columns =
+      kind === 'recordings'
+        ? `MAX(track_name) AS track_name, MAX(artist_name) AS artist_name,
+           MAX(release_name) AS release_name, MAX(recording_mbid) AS recording_mbid,
+           MAX(release_mbid) AS release_mbid`
+        : `MAX(release_name) AS release_name, MAX(artist_name) AS artist_name,
+           MAX(release_mbid) AS release_mbid`
+    const detail = d.prepare(
+      `SELECT ${columns}, ${cover} FROM listens
+       WHERE ${where} AND artist_key = ? AND ${groupKey} = ?`,
+    )
+    const rows = top.map((g) => {
+      const { cover: c, ...r } = detail.get(...args, g.artist_key, g.group_key) as Record<
+        string,
+        unknown
+      > & { cover: string | null }
+      return { ...r, ...splitCover(c), listen_count: g.listen_count }
+    })
     const total = d
       .prepare(
-        `SELECT COUNT(*) AS n FROM (SELECT 1 FROM listens WHERE ${where} GROUP BY artist_key, track_key)`,
+        `SELECT COUNT(*) AS n FROM (SELECT 1 FROM listens WHERE ${where}${extraWhere} GROUP BY artist_key, ${groupKey})`,
       )
       .get(...args) as { n: number }
-    data = {
-      recordings: rows.map(({ cover: c, ...r }) => ({ ...r, ...splitCover(c) })),
-      total_recording_count: total.n,
-    }
-  } else if (kind === 'releases') {
-    const rows = d
-      .prepare(
-        `SELECT MAX(release_name) AS release_name, MAX(artist_name) AS artist_name,
-                MAX(release_mbid) AS release_mbid, ${cover}, COUNT(*) AS listen_count
-         FROM listens WHERE ${where} AND release_key IS NOT NULL
-         GROUP BY artist_key, release_key
-         ORDER BY listen_count DESC, MAX(listened_at) DESC LIMIT ?`,
-      )
-      .all(...args, count) as (Record<string, unknown> & { cover: string | null })[]
-    const total = d
-      .prepare(
-        `SELECT COUNT(*) AS n FROM (SELECT 1 FROM listens WHERE ${where} AND release_key IS NOT NULL GROUP BY artist_key, release_key)`,
-      )
-      .get(...args) as { n: number }
-    data = {
-      releases: rows.map(({ cover: c, ...r }) => ({ ...r, ...splitCover(c) })),
-      total_release_count: total.n,
-    }
+    data =
+      kind === 'recordings'
+        ? { recordings: rows, total_recording_count: total.n }
+        : { releases: rows, total_release_count: total.n }
   } else {
     const credited = `listen_artists la JOIN listens l ON l.id = la.listen_id
       WHERE l.user_id = ? AND l.listened_at >= ? AND l.listened_at < ?`
@@ -607,7 +645,8 @@ export function topStats(userId: string, kind: StatsKind, from: number, to: numb
     data = { artists: rows, total_artist_count: total.n }
   }
   const out = { payload: { ...(data as object), last_updated: Math.floor(Date.now() / 1000) } }
-  statsCache.set(cacheKey, { version, data: out })
+  statsCache.delete(cacheKey)
+  statsCache.set(cacheKey, { version, data: out, ms: performance.now() - started })
   if (statsCache.size > 200) statsCache.delete(statsCache.keys().next().value!)
   return out
 }
