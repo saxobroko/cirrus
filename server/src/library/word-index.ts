@@ -428,6 +428,25 @@ function fuzzyWordsFor(t: string): string[] {
 /** Rows where `fieldFuzzyHasToken` would hold for this token in some column. */
 function markTokenRows(idx: TableIndex, token: string, marks: Uint8Array) {
   const t = fuzzyNorm(token)
+  if (/[^a-z0-9]/.test(t)) {
+    // Mirrors fieldFuzzyHasToken: literal hit, or every alphanumeric part matches
+    const parts = fuzzyWords(t)
+    if (!parts.length) {
+      if (!/[\p{L}\p{N}]/u.test(t)) marks.fill(1)
+      else markSubstring(idx, t, marks)
+      return
+    }
+    let all: Uint8Array | null = null
+    for (const p of parts) {
+      const m = new Uint8Array(marks.length)
+      markTokenRows(idx, p, m)
+      if (all) for (let r = 0; r < m.length; r++) all[r] = all[r]! & m[r]!
+      else all = m
+    }
+    for (let r = 0; r < marks.length; r++) if (all![r]) marks[r] = 1
+    markSubstring(idx, t, marks)
+    return
+  }
   const mark = (w: string) => {
     for (const r of idx.postings.get(w) ?? []) marks[r] = 1
   }
@@ -444,11 +463,13 @@ function markTokenRows(idx: TableIndex, token: string, marks: Uint8Array) {
   for (let k = lo; k < words.length && words[k]!.startsWith(t); k++) mark(words[k]!)
   for (const w of fuzzyWordsFor(t)) mark(w)
   // Glued queries ("skywalker" vs "sky walker") for longer tokens only.
-  if (t.length >= 5) {
-    const glued = haystack(t)
-    for (let r = 0; r < idx.hay.length; r++) {
-      if (!marks[r] && idx.hay[r]!.includes(glued)) marks[r] = 1
-    }
+  if (t.length >= 5) markSubstring(idx, t, marks)
+}
+
+function markSubstring(idx: TableIndex, t: string, marks: Uint8Array) {
+  const glued = haystack(t)
+  for (let r = 0; r < idx.hay.length; r++) {
+    if (!marks[r] && idx.hay[r]!.includes(glued)) marks[r] = 1
   }
 }
 

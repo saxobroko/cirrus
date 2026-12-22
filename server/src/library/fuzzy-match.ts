@@ -191,6 +191,15 @@ export function fieldFuzzyHasToken(field: string | null | undefined, token: stri
   if (!t) return false
   const f = fuzzyNorm(field)
   if (!f) return false
+  // Punctuated tokens ("i'm", "me?") never equal a field word — match their
+  // alphanumeric parts instead (also bridges ' vs ’).
+  if (/[^a-z0-9]/.test(t)) {
+    if (f.includes(t)) return true
+    const parts = fuzzyWords(t)
+    // Bare punctuation ("-") is ignorable; non-Latin words ("東京") are not
+    if (!parts.length) return !/[\p{L}\p{N}]/u.test(t)
+    return parts.every((p) => fieldFuzzyHasToken(f, p))
+  }
   const words = fuzzyWords(f)
   // Short / glue tokens must be whole words — not letters inside "him"/"hand".
   if (t.length <= 2 || EXACT_ONLY.has(t)) return words.includes(t)
