@@ -1225,6 +1225,15 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
         .filter((p) => entityMatchesQuery('playlist', p, matchQuery))
         .slice(0, 20)
       if (stale()) return
+      // An exact / prefix name hit means the query wasn't a typo — no "Did you mean"
+      // ("Money in the grave" must not offer "monty in the grave").
+      if (!correctedTo) {
+        const exactHit =
+          (r.song ?? []).some((s) => matchRank(s.title, query, s.artist) <= 3) ||
+          (r.album ?? []).some((a) => matchRank(a.name, query, a.artist) <= 3) ||
+          (r.artist ?? []).some((a) => matchRank(a.name, query) <= 3)
+        if (exactHit) suggestions = []
+      }
       const playlists = (r.playlist?.length ? r.playlist : playlistHits).filter((p) =>
         entityMatchesQuery('playlist', p, matchQuery),
       )
