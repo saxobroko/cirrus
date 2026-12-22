@@ -163,6 +163,9 @@ export function substringCandidates(
   const q = query.trim().toLowerCase()
   const groups = tokenGroups.map((syns) => [...new Set(syns.map(haystack).filter(Boolean))])
   if (!groups.length || groups.some((g) => !g.length)) return []
+  // Fewest / longest synonyms first so most rows fail on the cheapest check.
+  const minLen = (g: string[]) => Math.min(...g.map((s) => s.length))
+  groups.sort((a, b) => a.length - b.length || minLen(b) - minLen(a))
 
   const exact: IndexRow[] = []
   const prefix: IndexRow[] = []
