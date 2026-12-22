@@ -1345,7 +1345,7 @@ export function RemoteNowPlaying({
                 )
               })}
             </div>
-            <p className="remote-desk-keys">
+            <p className="remote-desk-keys kb-only">
               <kbd>Space</kbd> play/pause · <kbd>←</kbd>
               <kbd>→</kbd> seek · <kbd>↑</kbd>
               <kbd>↓</kbd> volume · <kbd>F</kbd> devices · <kbd>L</kbd> lyrics

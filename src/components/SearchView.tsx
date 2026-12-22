@@ -531,8 +531,11 @@ export function SearchView({
         <h2 className="section-title search-power-title">Search</h2>
         <div className="search-hub">
           <p className="hint section-hint">
-            Search songs, albums, artists, and playlists — type above or press{' '}
-            <kbd>⌘K</kbd>. Filters: <kbd>1</kbd>–<kbd>5</kbd>
+            Search songs, albums, artists, and playlists
+            <span className="kb-only">
+              {' '}
+              — type above or press <kbd>⌘K</kbd>. Filters: <kbd>1</kbd>–<kbd>5</kbd>
+            </span>
           </p>
           {recentSearches.length > 0 && (
             <div className="recent-searches">
@@ -1160,7 +1163,7 @@ export function SearchView({
         </p>
       )}
 
-      <p className="search-kb-hint muted">
+      <p className="search-kb-hint muted kb-only">
         <kbd>↑</kbd>
         <kbd>↓</kbd> move · <kbd>Enter</kbd> play/open · <kbd>⌥Enter</kbd> play
         next · <kbd>1</kbd>–<kbd>5</kbd> filters

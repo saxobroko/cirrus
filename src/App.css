@@ -51,6 +51,13 @@
   /* visible by default on desktop */
 }
 
+/* Keyboard shortcut hints — meaningless on touch-only phones/tablets */
+@media (hover: none), (max-width: 720px) {
+  .kb-only {
+    display: none !important;
+  }
+}
+
 .mobile-nav {
   display: none;
 }
