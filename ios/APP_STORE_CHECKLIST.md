@@ -19,8 +19,8 @@
 | 4 | **Account deletion (Guideline 5.1.1)** | **Done** — You → Delete account → `DELETE /api/me`. |
 | 5 | **Privacy policy URL** | **Done** — `https://cirrus-review.saxobroko.com/privacy`. |
 | 6 | **Pricing + availability** | **Done** — Free (USA base) + available in all territories. |
-| 7 | **Screenshots + metadata** | Refresh iPhone 6.7" + iPad 13" SoundHelix shots for 1.1.3; What’s New rewritten. Music / 4+ / privacy URL set. |
-| 8 | **Store build** | Upload **1.1.3 (20)** and attach. Do **not** submit until reviewed. |
+| 7 | **Screenshots + metadata** | **Done** — iPhone 6.7" (5) + iPad 13" (3) SoundHelix shots COMPLETE; What’s New rewritten for 1.1.3. Music / 4+ / privacy URL set. |
+| 8 | **Store build** | **Done** — build **20** attached. Version remains **Prepare for Submission** — not sent for review. |
 | 9 | **Demo host** | `https://cirrus-review.saxobroko.com` — login `appreview` (password in ASC Demo Account + `tmp/review-credentials.txt`). |
 
 ## Warnings (review friction)
