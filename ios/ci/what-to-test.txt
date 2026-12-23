@@ -1,14 +1,17 @@
-Cirrus 1.1.3 (19)
+Cirrus 1.1.3 (20)
 
 What’s new
 • Volume trim: always-on boost or cut in 0.1 dB steps, even with ReplayGain off
 • Mood mixes on Home, scored from your taste
-• Playback tab: volume trim sits above ReplayGain
-• Native iPhone playback can apply gain above unity
-• Cover wash, search, and Now Playing polish from recent builds
+• Faster search, including titles with punctuation like “I’m” and “Me?”
+• Stats loads quicker, plus an All listens history page
+• Cirrus on Mac opens as a resizable desktop window
+• Cover wash, Now Playing, and iPhone search polish
 
 Things to poke
 • You → Playback → Volume trim: try +1.5 dB and −2.0 dB while a song is playing
 • Confirm ReplayGain still works with trim
 • Open Moods from Home and play a mix
+• Search for a title with punctuation
+• Stats → See all listens
 • Force-quit relaunch — last track ready, paused

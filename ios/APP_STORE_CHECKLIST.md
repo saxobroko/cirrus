@@ -3,24 +3,24 @@
 **Bundle ID:** `io.github.saxonbrooker.cirrus`  
 **Widget:** `io.github.saxonbrooker.cirrus.CirrusWidget`  
 **Team:** `F2AHYWP9BX` (Saxon Brooker — Individual)  
-**Version (repo):** marketing `1.1.3` · build `19` (iPhone only)
+**Version (repo):** marketing `1.1.3` · build `20` (iPhone + iPad)
 
 ---
 
-## Submission status (2026-10-22)
+## Submission status (2026-12-24)
 
-**1.1.1** is **READY_FOR_SALE**. **1.1.2 build 16** submitted — **WAITING_FOR_REVIEW** (submission `b92d583a-8ed0-4d43-af65-ff3e5f944e32`).
+**1.1.2** is **READY_FOR_SALE** (build 16). **1.1.3** is **PREPARE_FOR_SUBMISSION** — listing prepared for review, **not submitted**.
 
 | # | Item | Status / action |
 |---|------|-----------------|
-| 1 | **GM Xcode / CI** | **Done** — `ios-testflight.yml` on macos-15 with Xcode 26.3 / iOS 26.2 SDK (run `39820617843`). |
+| 1 | **GM Xcode / CI** | **Done** — `ios-testflight.yml` on macos-15 with Xcode 26.3. Local Xcode is 27 beta (TestFlight-only); store uploads go through CI. |
 | 2 | **Distribution signing** | Handled by CI automatic signing + ASC API key. |
-| 3 | **App Store Connect app record** | **Cirrus Music** (`6818104137`) — version 1.1.2 **Waiting for Review** (1.1.1 live). |
-| 4 | **Account deletion (Guideline 5.1.1)** | **Done** — You → Delete account → `DELETE /api/me` (in build 12). |
+| 3 | **App Store Connect app record** | **Cirrus Music** (`6818104137`) — version 1.1.3 Prepare for Submission (1.1.2 live). |
+| 4 | **Account deletion (Guideline 5.1.1)** | **Done** — You → Delete account → `DELETE /api/me`. |
 | 5 | **Privacy policy URL** | **Done** — `https://cirrus-review.saxobroko.com/privacy`. |
 | 6 | **Pricing + availability** | **Done** — Free (USA base) + available in all territories. |
-| 7 | **Screenshots + metadata** | iPhone 6.7" SoundHelix screenshots COMPLETE; Music / 4+ / privacy URL set. App Privacy “Data Not Collected” published in ASC UI. |
-| 8 | **Store build** | **Done** — build **12** attached and submitted. |
+| 7 | **Screenshots + metadata** | Refresh iPhone 6.7" + iPad 13" SoundHelix shots for 1.1.3; What’s New rewritten. Music / 4+ / privacy URL set. |
+| 8 | **Store build** | Upload **1.1.3 (20)** and attach. Do **not** submit until reviewed. |
 | 9 | **Demo host** | `https://cirrus-review.saxobroko.com` — login `appreview` (password in ASC Demo Account + `tmp/review-credentials.txt`). |
 
 ## Warnings (review friction)
@@ -38,7 +38,7 @@
 
 - Display name **Cirrus**, category **Music**
 - `ITSAppUsesNonExemptEncryption` = false
-- Marketing version **1.1.1** matches `package.json`
+- Marketing version **1.1.3** matches `package.json`
 - App icons 1024³ (light/dark/tinted); dark icon alpha flattened for store
 - LaunchScreen + splash assets present
 - App Group `group.io.github.saxonbrooker.cirrus` on app + widget
@@ -60,7 +60,7 @@
 3. **App Privacy:** Nutrition labels — at minimum declare data linked to user if accounts exist (e.g. Contact Info / User ID / Product Interaction as applicable to *your* server). Cirrus itself is a client to a user-run server; be accurate.  
 4. **Age rating:** questionnaire — typically **4+** if no UGC chat, no unrestricted web browsing UI, no gambling; answer “No” to unrestricted web unless you embed arbitrary browsing. Music libraries may include user content — answer UGC items carefully (users’ own libraries, not social feed).  
 5. **App Review Information:** contact email/phone; demo account **or** notes explaining self-hosted (see draft below).  
-6. **Version 1.1.1** → prepare for submission → upload build via Xcode / Transporter / Xcode Cloud.
+6. **Version 1.1.3** → prepare for submission → upload build via Xcode / Transporter / GitHub Actions. Do not click Submit until the listing is reviewed.
 
 ### Auth on this Mac (as of audit)
 
