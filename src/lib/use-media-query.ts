@@ -19,7 +19,14 @@ export function useMediaQuery(query: string): boolean {
   return matches
 }
 
-/** Phone / small tablet portrait — matches CSS max-width: 720px */
+/**
+ * Compact phone chrome. Matches the CSS shell breakpoint.
+ * iPhone Duo's inner portrait is ~669×951 — regular width, so it uses the
+ * wider layout. Short landscape windows stay compact even when wider than 599px.
+ */
+export const COMPACT_LAYOUT_QUERY =
+  '(max-width: 599px), (max-width: 720px) and (max-height: 699px)'
+
 export function useIsMobile(): boolean {
-  return useMediaQuery('(max-width: 720px)')
+  return useMediaQuery(COMPACT_LAYOUT_QUERY)
 }

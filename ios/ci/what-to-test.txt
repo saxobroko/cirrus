@@ -1,6 +1,7 @@
-Cirrus 1.1.3 (20)
+Cirrus 1.1.3 (21)
 
 What’s new
+• iPhone Duo layout: outer display stays phone chrome, inner display uses the wider layout
 • Volume trim: always-on boost or cut in 0.1 dB steps, even with ReplayGain off
 • Mood mixes on Home, scored from your taste
 • Faster search, including titles with punctuation like “I’m” and “Me?”
@@ -9,6 +10,7 @@ What’s new
 • Cover wash, Now Playing, and iPhone search polish
 
 Things to poke
+• On iPhone Duo, fold and unfold while a song is playing
 • You → Playback → Volume trim: try +1.5 dB and −2.0 dB while a song is playing
 • Confirm ReplayGain still works with trim
 • Open Moods from Home and play a mix

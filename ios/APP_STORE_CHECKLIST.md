@@ -3,7 +3,7 @@
 **Bundle ID:** `io.github.saxonbrooker.cirrus`  
 **Widget:** `io.github.saxonbrooker.cirrus.CirrusWidget`  
 **Team:** `F2AHYWP9BX` (Saxon Brooker — Individual)  
-**Version (repo):** marketing `1.1.3` · build `20` (iPhone + iPad)
+**Version (repo):** marketing `1.1.3` · build `21` (iPhone + iPad)
 
 ---
 
@@ -13,14 +13,14 @@
 
 | # | Item | Status / action |
 |---|------|-----------------|
-| 1 | **GM Xcode / CI** | **Done** — `ios-testflight.yml` on macos-15 with Xcode 26.3. Local Xcode is 27 beta (TestFlight-only); store uploads go through CI. |
+| 1 | **GM Xcode / CI** | **Updated** — `ios-testflight.yml` now targets `xcode-27` and requires the iOS 27.1 SDK so a new store build can be optimized for iPhone Duo. Local Xcode is 27.0 beta; the attached build **20** was produced before that SDK requirement. |
 | 2 | **Distribution signing** | Handled by CI automatic signing + ASC API key. |
 | 3 | **App Store Connect app record** | **Cirrus Music** (`6818104137`) — version 1.1.3 Prepare for Submission (1.1.2 live). |
 | 4 | **Account deletion (Guideline 5.1.1)** | **Done** — You → Delete account → `DELETE /api/me`. |
 | 5 | **Privacy policy URL** | **Done** — `https://cirrus-review.saxobroko.com/privacy`. |
 | 6 | **Pricing + availability** | **Done** — Free (USA base) + available in all territories. |
-| 7 | **Screenshots + metadata** | **Done** — iPhone 6.7" (5) + iPad 13" (3) SoundHelix shots COMPLETE; What’s New rewritten for 1.1.3. Music / 4+ / privacy URL set. |
-| 8 | **Store build** | **Done** — build **20** attached. Version remains **Prepare for Submission** — not sent for review. |
+| 7 | **Screenshots + metadata** | **Done** — iPhone 6.7" (9) + iPad 13" (9) + iPhone Duo outer/inner (9) fictional demo-library shots COMPLETE; What’s New rewritten for 1.1.3. Music / 4+ / privacy URL set. |
+| 8 | **Store build** | **In progress** — build **21** is the iOS 27.1 Duo build. Version remains **Prepare for Submission** — not sent for review. |
 | 9 | **Demo host** | `https://cirrus-review.saxobroko.com` — login `appreview` (password in ASC Demo Account + `tmp/review-credentials.txt`). |
 
 ## Warnings (review friction)
@@ -123,7 +123,7 @@ Cover: account credentials stored for the user’s Cirrus/Subsonic host, optiona
 
 ### App Review Notes
 
-**Demo host (copyright-safe SoundHelix library only):**
+**Demo host (copyright-safe fictional library; audio is SoundHelix):**
 
 | Field | Value |
 |-------|--------|
@@ -138,7 +138,7 @@ DEMO SERVER (copyright-safe)
 • Server URL: https://cirrus-review.saxobroko.com
 • Username: appreview
 • Password: (Demo Account Password field)
-• Library contains ONLY freely redistributable SoundHelix demo tracks — no commercial/copyrighted catalog.
+• Library is a fictional demo catalog (Harbor Lights, Northline, and others) with original covers. Audio is freely redistributable SoundHelix — no commercial/copyrighted catalog.
 
 HOW TO TEST
 1. On first launch, enter the demo Server URL above.

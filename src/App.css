@@ -12,6 +12,9 @@
   overscroll-behavior: none;
   /* Keep chrome above aurora / dynamic cover washes */
   z-index: 1;
+  /* iPhone Duo can park the status bar on a side edge. */
+  padding-left: var(--safe-left);
+  padding-right: var(--safe-right);
 }
 
 .app-shell--setup {
@@ -34,6 +37,7 @@
   position: relative;
   isolation: isolate;
   overflow: hidden;
+  padding-top: var(--safe-top);
   background: linear-gradient(
     180deg,
     rgba(11, 13, 18, 0.15) 0%,
@@ -52,7 +56,7 @@
 }
 
 /* Keyboard shortcut hints — meaningless on touch-only phones/tablets */
-@media (hover: none), (max-width: 720px) {
+@media (hover: none), (max-width: 599px), (max-width: 720px) and (max-height: 699px) {
   .kb-only {
     display: none !important;
   }
@@ -428,7 +432,7 @@
   border-right: 1px solid rgba(108, 140, 255, 0.08);
   box-shadow: 4px 0 40px rgba(108, 140, 255, 0.04);
   backdrop-filter: blur(14px) saturate(1.2);
-  padding: 1.1rem 0.75rem;
+  padding: max(1.1rem, var(--safe-top)) 0.75rem max(1.1rem, var(--safe-bottom));
   position: relative;
   z-index: 2;
 }
@@ -1200,8 +1204,8 @@ html.swipe-back-settle .rail-song {
 
 .player-bar {
   position: fixed;
-  left: var(--sidebar-w);
-  right: 0;
+  left: calc(var(--sidebar-w) + var(--safe-left));
+  right: var(--safe-right);
   bottom: 0;
   height: var(--player-h);
   display: grid;
@@ -1865,7 +1869,7 @@ input[type='range']::-moz-range-thumb {
 /* ─── Responsive ─────────────────────────────────────── */
 
 /* Tablet: icon rail only (between phone app shell and full desktop) */
-@media (min-width: 721px) and (max-width: 900px) {
+@media (min-width: 721px) and (max-width: 900px), (min-width: 600px) and (max-width: 720px) and (min-height: 700px) {
   .sidebar {
     width: 72px;
     padding: 0.75rem 0.4rem;
@@ -1889,7 +1893,7 @@ input[type='range']::-moz-range-thumb {
   }
 
   .player-bar {
-    left: 72px;
+    left: calc(72px + var(--safe-left));
     grid-template-columns: 1fr 1.2fr auto;
   }
 
@@ -1899,9 +1903,9 @@ input[type='range']::-moz-range-thumb {
 }
 
 /* ═══════════════════════════════════════════════════════
-   MOBILE APP SHELL (≤720px) — native-like layout
+   MOBILE APP SHELL — compact windows, including iPhone Duo outer display
    ═══════════════════════════════════════════════════════ */
-@media (max-width: 720px) {
+@media (max-width: 599px), (max-width: 720px) and (max-height: 699px) {
   :root {
     --player-h: 64px;
     --mobile-nav-h: 56px;
@@ -2102,8 +2106,8 @@ input[type='range']::-moz-range-thumb {
 
   /* ── Mini player (Spotify-style) ──────────────────── */
   .player-bar {
-    left: 8px;
-    right: 8px;
+    left: max(8px, var(--safe-left));
+    right: max(8px, var(--safe-right));
     bottom: calc(var(--mobile-nav-h) + var(--safe-bottom) + var(--player-float-gap));
     height: var(--player-h);
     min-height: var(--player-h);
@@ -4553,7 +4557,7 @@ html.reduce-motion .intro-splash--exit {
   color: var(--text-muted);
 }
 
-@media (max-width: 720px) {
+@media (max-width: 599px), (max-width: 720px) and (max-height: 699px) {
   .home-quick-actions {
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 0.4rem;
@@ -4644,7 +4648,7 @@ html.reduce-motion .intro-splash--exit {
   font-size: 0.95rem;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 599px), (max-width: 720px) and (max-height: 699px) {
   .rail-section--compact .rail-card {
     width: 100px;
   }
@@ -5267,7 +5271,7 @@ html.reduce-motion .intro-splash--exit {
   margin-top: 1rem;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 599px), (max-width: 720px) and (max-height: 699px) {
   .smart-editor {
     max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 1.5rem);
   }
@@ -5407,7 +5411,7 @@ html.reduce-motion .intro-splash--exit {
   margin-top: 0.75rem;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 599px), (max-width: 720px) and (max-height: 699px) {
   .lib-filter-row,
   .letter-index {
     padding-left: 1rem;
@@ -8109,7 +8113,7 @@ button.np-meta-link:active {
     margin-right: 400px;
   }
 }
-@media (max-width: 720px) {
+@media (max-width: 599px), (max-width: 720px) and (max-height: 699px) {
   .queue-dock {
     top: auto;
     height: min(70vh, 520px);
@@ -9842,7 +9846,7 @@ button.np-meta-link:active {
 }
 
 /* ─── Mobile Now Playing ─────────────────────────────── */
-@media (max-width: 720px) {
+@media (max-width: 599px), (max-width: 720px) and (max-height: 699px) {
   .desktop-only {
     display: none !important;
   }
@@ -10075,7 +10079,7 @@ button.np-meta-link:active {
   }
 }
 
-@media (min-width: 721px) {
+@media (min-width: 721px), (min-width: 600px) and (min-height: 700px) {
   .player-mini-transport {
     display: none !important;
   }
@@ -12007,7 +12011,7 @@ button.np-meta-link:active {
   height: auto;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 599px), (max-width: 720px) and (max-height: 699px) {
   :root {
     --bg: #000;
     --bg-elevated: #111113;
@@ -12770,7 +12774,7 @@ button.np-meta-link:active {
   font-size: 0.8rem;
   cursor: pointer;
 }
-@media (max-width: 720px) {
+@media (max-width: 599px), (max-width: 720px) and (max-height: 699px) {
   .offline-banner {
     margin: 0 1rem 0.75rem;
   }
@@ -13024,7 +13028,7 @@ button.np-meta-link:active {
 .listen-history-count {
   margin: 0;
 }
-@media (max-width: 720px) {
+@media (max-width: 599px), (max-width: 720px) and (max-height: 699px) {
   .listen-history-title {
     display: none;
   }
@@ -13096,7 +13100,7 @@ button.np-meta-link:active {
   letter-spacing: 0.05em;
   color: var(--text-muted);
 }
-@media (max-width: 720px) {
+@media (max-width: 599px), (max-width: 720px) and (max-height: 699px) {
   .lb-summary {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -13337,7 +13341,7 @@ button.np-meta-link:active {
 .lb-foot {
   margin-top: 1.5rem;
 }
-@media (max-width: 720px) {
+@media (max-width: 599px), (max-width: 720px) and (max-height: 699px) {
   .lb-albums {
     display: flex;
     overflow-x: auto;
@@ -13900,7 +13904,7 @@ button.np-meta-link:active {
   width: 100%;
 }
 
-@media (min-width: 721px) {
+@media (min-width: 721px), (min-width: 600px) and (min-height: 700px) {
   .moods-grid {
     grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
     gap: 1rem 0.9rem;
@@ -13978,7 +13982,7 @@ button.np-meta-link:active {
   }
 }
 
-@media (max-width: 720px) {
+@media (max-width: 599px), (max-width: 720px) and (max-height: 699px) {
   .rec-card {
     border: none;
     border-radius: 14px;
@@ -14287,7 +14291,7 @@ button.np-meta-link:active {
   font-weight: 600;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 599px), (max-width: 720px) and (max-height: 699px) {
   /* ── Buttons ── */
   .btn-primary,
   .btn-primary:hover:not(:disabled) {
@@ -14742,7 +14746,7 @@ button.np-meta-link:active {
   }
 }
 
-@media (max-width: 720px) and (prefers-reduced-motion: reduce) {
+@media (max-width: 599px) and (prefers-reduced-motion: reduce), (max-width: 720px) and (max-height: 699px) and (prefers-reduced-motion: reduce) {
   .detail--washed::before,
   .matte-empty > * {
     animation: none;
@@ -14906,7 +14910,7 @@ html.lively-ui .sync-pill--syncing {
   }
 }
 
-@media (max-width: 720px) {
+@media (max-width: 599px), (max-width: 720px) and (max-height: 699px) {
   html.lively-ui .prefs-card-head {
     display: flex;
     align-items: center;
@@ -15008,7 +15012,7 @@ html.cover-bg .output-row {
   background: rgba(0, 0, 0, 0.22);
 }
 
-@media (max-width: 720px) {
+@media (max-width: 599px), (max-width: 720px) and (max-height: 699px) {
   html.cover-bg {
     --chrome-glass: var(--wash-chrome);
     --bg-elevated: var(--wash-sheet);
@@ -15306,7 +15310,7 @@ html.cover-bg .output-row {
   gap: 0.4rem;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 599px), (max-width: 720px) and (max-height: 699px) {
   .acq-page {
     padding: 0 0.75rem 1.5rem;
     gap: 0.75rem;
@@ -15734,7 +15738,7 @@ html[data-platform='tvos'] .login-card button {
   margin-left: 0.35rem;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 599px), (max-width: 720px) and (max-height: 699px) {
   .rate-swipe-page {
     min-height: calc(100dvh - var(--chrome-bottom, 7.5rem) - var(--safe-top, 0px) - 2.5rem);
   }
@@ -15858,7 +15862,7 @@ html[data-platform='tvos'] .login-card button {
   }
 }
 
-@media (max-width: 720px) {
+@media (max-width: 599px), (max-width: 720px) and (max-height: 699px) {
   /* Keep Get visible — default song-table hides .col-actions on phones */
   .popular-tracks .popular-tracks-missing-row.with-actions {
     grid-template-columns: 36px 40px 1fr auto;
@@ -15886,7 +15890,7 @@ html[data-platform='tvos'] .login-card button {
    phone. Only the layout widens; the older desktop layers above
    (dashboard hero, chip header, navy glass) are superseded here.
    ═══════════════════════════════════════════════════════════════ */
-@media (min-width: 721px) {
+@media (min-width: 721px), (min-width: 600px) and (min-height: 700px) {
   :root {
     --bg: #000;
     --bg-elevated: #111113;
@@ -16522,7 +16526,7 @@ html[data-platform='tvos'] .login-card button {
 }
 
 /* Tablet: icon rail — labels, group headings and account text fold away */
-@media (min-width: 721px) and (max-width: 900px) {
+@media (min-width: 721px) and (max-width: 900px), (min-width: 600px) and (max-width: 720px) and (min-height: 700px) {
   :root {
     --sidebar-w: 72px;
   }
@@ -16562,6 +16566,54 @@ html[data-platform='tvos'] .login-card button {
 
   .player-bar {
     left: calc(var(--sidebar-w) + var(--player-float));
+    right: max(var(--player-float), var(--safe-right));
+    grid-template-columns: minmax(7.5rem, 1fr) auto auto;
+  }
+
+  .player-track,
+  .player-controls,
+  .player-extra {
+    min-width: 0;
+  }
+
+  /* Keep the title visible beside the icon rail on the inner Duo display. */
+  .player-extra .icon-btn[title*="utoplay"],
+  .player-extra .icon-btn[aria-label="Equalizer"],
+  .player-controls .player-btn-secondary[title="Shuffle"],
+  .player-controls .player-btn-secondary[title^="Repeat"] {
+    display: none;
+  }
+
+  .player-progress .time,
+  .player-bar .eq,
+  .player-expand-hint {
+    display: none;
+  }
+}
+
+/* Duo inner landscape and similar widths: keep the track title beside transport. */
+@media (min-width: 721px) and (max-width: 1199px) {
+  .player-bar {
+    grid-template-columns: minmax(10rem, 1.2fr) minmax(0, 1fr) auto;
+  }
+
+  .player-track,
+  .player-controls,
+  .player-extra {
+    min-width: 0;
+  }
+
+  .player-controls,
+  .player-progress {
+    max-width: 100%;
+    overflow: hidden;
+  }
+
+  .player-progress .time,
+  .player-extra .volume-slider,
+  .player-extra .icon-btn[title*="utoplay"],
+  .player-extra .icon-btn[aria-label="Equalizer"] {
+    display: none;
   }
 }
 
@@ -16902,7 +16954,7 @@ html[data-platform='tvos'] .login-card button {
 }
 
 /* ── Up next / More sheets: a centred card instead of a full-width tray ── */
-@media (min-width: 721px) {
+@media (min-width: 721px), (min-width: 600px) and (min-height: 700px) {
   .bottom-sheet {
     width: min(100% - 2rem, 560px);
     margin: 0 auto;

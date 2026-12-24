@@ -59,16 +59,13 @@ export function isLandscapeViewport(): boolean {
   }
 }
 
-/** True when the phone is on its side even if the UI is still portrait-locked. */
+/**
+ * True when the app window is wider than it is tall.
+ * iPhone Duo can report a device orientation that does not match the window,
+ * so layout follows the viewport rather than UIDevice orientation.
+ */
 export async function isDeviceLandscape(): Promise<boolean> {
-  if (!isNativeShell()) return isLandscapeViewport()
-  try {
-    const cur = await Native.current()
-    if (typeof cur.deviceLandscape === 'boolean') return cur.deviceLandscape
-    return cur.landscape
-  } catch {
-    return isLandscapeViewport()
-  }
+  return isLandscapeViewport()
 }
 
 /** Subscribe to viewport orientation changes. */
