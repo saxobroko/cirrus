@@ -13,14 +13,14 @@
 
 | # | Item | Status / action |
 |---|------|-----------------|
-| 1 | **GM Xcode / CI** | **Updated** — `ios-testflight.yml` now targets `xcode-27` and requires the iOS 27.1 SDK so a new store build can be optimized for iPhone Duo. Local Xcode is 27.0 beta; the attached build **20** was produced before that SDK requirement. |
+| 1 | **GM Xcode / CI** | **Done** — build **21** was archived on `xcode-27` with Xcode 27.1 and the iOS 27.1 SDK. Local Xcode remains 27.0 beta. |
 | 2 | **Distribution signing** | Handled by CI automatic signing + ASC API key. |
 | 3 | **App Store Connect app record** | **Cirrus Music** (`6818104137`) — version 1.1.3 Prepare for Submission (1.1.2 live). |
 | 4 | **Account deletion (Guideline 5.1.1)** | **Done** — You → Delete account → `DELETE /api/me`. |
 | 5 | **Privacy policy URL** | **Done** — `https://cirrus-review.saxobroko.com/privacy`. |
 | 6 | **Pricing + availability** | **Done** — Free (USA base) + available in all territories. |
 | 7 | **Screenshots + metadata** | **Done** — iPhone 6.7" (9) + iPad 13" (9) + iPhone Duo outer/inner (9) fictional demo-library shots COMPLETE; What’s New rewritten for 1.1.3. Music / 4+ / privacy URL set. |
-| 8 | **Store build** | **In progress** — build **21** is the iOS 27.1 Duo build. Version remains **Prepare for Submission** — not sent for review. |
+| 8 | **Store build** | **Done** — build **21** attached (iOS 27.1 SDK). Version remains **Prepare for Submission** — not sent for review. |
 | 9 | **Demo host** | `https://cirrus-review.saxobroko.com` — login `appreview` (password in ASC Demo Account + `tmp/review-credentials.txt`). |
 
 ## Warnings (review friction)
