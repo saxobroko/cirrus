@@ -16,50 +16,42 @@ Source: [github.com/saxobroko/cirrus](https://github.com/saxobroko/cirrus) · Is
 
 ## Screenshots
 
-Shots use the copyright-safe demo library (fictional artists and original covers).
+Shots use the copyright-safe demo library (fictional artists and original covers). Click a shot to open it full size.
+
+<details open>
+<summary>Show or hide screenshots</summary>
 
 ### iPhone
 
 <p>
-  <img src="docs/screenshots/iphone-home.png" alt="Cirrus Home on iPhone" width="220" />
-  <img src="docs/screenshots/iphone-albums.png" alt="Cirrus Albums on iPhone" width="220" />
-  <img src="docs/screenshots/iphone-now-playing.png" alt="Cirrus Now Playing on iPhone" width="220" />
+  <img src="docs/screenshots/iphone-home.png" alt="Cirrus Home on iPhone" width="220" /><img src="docs/screenshots/iphone-albums.png" alt="Cirrus Albums on iPhone" width="220" /><img src="docs/screenshots/iphone-now-playing.png" alt="Cirrus Now Playing on iPhone" width="220" />
 </p>
 
 ### iPad
 
 <p>
-  <img src="docs/screenshots/ipad-home.png" alt="Cirrus Home on iPad" width="360" />
-  <img src="docs/screenshots/ipad-now-playing.png" alt="Cirrus Now Playing with lyrics on iPad" width="360" />
+  <img src="docs/screenshots/ipad-home.png" alt="Cirrus Home on iPad" width="360" /><img src="docs/screenshots/ipad-now-playing.png" alt="Cirrus Now Playing with lyrics on iPad" width="360" />
 </p>
 
 ### iPhone Duo
 
 <p>
-  <img src="docs/screenshots/duo-outer-albums.png" alt="Cirrus Albums on iPhone Duo outer display" width="200" />
-  <img src="docs/screenshots/duo-outer-now-playing.png" alt="Cirrus Now Playing on iPhone Duo outer display" width="200" />
-  <img src="docs/screenshots/duo-inner-home.png" alt="Cirrus Home on iPhone Duo inner display" width="280" />
-  <img src="docs/screenshots/duo-inner-now-playing.png" alt="Cirrus Now Playing on iPhone Duo inner display" width="280" />
+  <img src="docs/screenshots/duo-outer-albums.png" alt="Cirrus Albums on iPhone Duo outer display" width="190" /><img src="docs/screenshots/duo-outer-now-playing.png" alt="Cirrus Now Playing on iPhone Duo outer display" width="190" /><img src="docs/screenshots/duo-inner-home.png" alt="Cirrus Home on iPhone Duo inner display" width="190" /><img src="docs/screenshots/duo-inner-now-playing.png" alt="Cirrus Now Playing on iPhone Duo inner display" width="190" />
 </p>
 
 ### Android
 
 <p>
-  <img src="docs/screenshots/android-home.png" alt="Cirrus Home on Android" width="220" />
-  <img src="docs/screenshots/android-now-playing.png" alt="Cirrus Now Playing on Android" width="220" />
+  <img src="docs/screenshots/android-home.png" alt="Cirrus Home on Android" width="220" /><img src="docs/screenshots/android-now-playing.png" alt="Cirrus Now Playing on Android" width="220" />
 </p>
 
 ### Desktop and Mac
 
 <p>
-  <img src="docs/screenshots/desktop-home.png" alt="Cirrus Home on desktop" width="720" />
+  <img src="docs/screenshots/desktop-home.png" alt="Cirrus Home on desktop" width="256" /><img src="docs/screenshots/desktop-albums.png" alt="Cirrus Albums on desktop" width="256" /><img src="docs/screenshots/desktop-now-playing.png" alt="Cirrus Now Playing with lyrics on desktop" width="256" />
 </p>
-<p>
-  <img src="docs/screenshots/desktop-albums.png" alt="Cirrus Albums on desktop" width="720" />
-</p>
-<p>
-  <img src="docs/screenshots/desktop-now-playing.png" alt="Cirrus Now Playing with lyrics on desktop" width="720" />
-</p>
+
+</details>
 
 ## Why Cirrus?
 
