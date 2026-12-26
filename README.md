@@ -12,6 +12,8 @@ Feishin and most Subsonic clients break when your music server sits behind [Clou
 ![License](https://img.shields.io/badge/license-MIT-blue)
 ![Stack](https://img.shields.io/badge/stack-React%20%2B%20TypeScript%20%2B%20Vite-6c8cff)
 
+Source: [github.com/saxobroko/cirrus](https://github.com/saxobroko/cirrus) · Issues: [github.com/saxobroko/cirrus/issues](https://github.com/saxobroko/cirrus/issues) · Privacy: [PRIVACY.md](PRIVACY.md)
+
 ## Why Cirrus?
 
 | Problem with typical clients | Cirrus |
@@ -111,7 +113,7 @@ Open http://localhost:5173 (API proxied to :9180).
 ### Production / Docker
 
 ```bash
-# Build & run (or pull from GHCR after multi-arch push)
+# Build & run
 export CIRRUS_SECRET='a-long-random-secret'
 docker compose up -d --build
 ```
@@ -244,12 +246,9 @@ Any server implementing Subsonic / OpenSubsonic APIs, including:
 - Passwords are used only to compute Subsonic tokens (`md5(password + salt)`) unless legacy auth is enabled.
 - The service worker only injects headers for the configured music server **origin**.
 
-## Roadmap ideas
+## Contributing
 
-- Offline cache / downloads
-- Jellyfin backend
-- Desktop shell (Tauri/Electron) reusing the same Zero Trust path
-- Multi-server profiles
+See [CONTRIBUTING.md](CONTRIBUTING.md). Security reports: [SECURITY.md](SECURITY.md).
 
 ## License
 

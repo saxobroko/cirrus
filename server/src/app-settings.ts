@@ -9,7 +9,7 @@ export type AppSettings = {
   /**
    * Optional MusicBrainz web-service base (LAN mirror). Empty = public
    * musicbrainz.org via the music downloads dashboard.
-   * Example: http://192.168.2.203:30600
+   * Example: http://192.168.1.20:30600
    */
   musicbrainzUrl: string
 }

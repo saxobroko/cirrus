@@ -302,7 +302,7 @@ export function GetMusic() {
           <p className="field-hint acq-hint">
             Music requests aren&apos;t set up on this Cirrus server. Set{' '}
             <code>CIRRUS_MUSICDASH_URL</code> to the downloads dashboard (for example{' '}
-            <code>http://192.168.2.203:30590</code>) and restart Cirrus.
+            <code>http://192.168.1.20:30590</code>) and restart Cirrus.
           </p>
         </div>
       </section>

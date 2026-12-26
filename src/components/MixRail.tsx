@@ -793,6 +793,9 @@ export function DailyMixPage() {
   const toast = useToastStore((s) => s.show)
   const mix = mixes.find((m) => m.id === mixId) ?? null
   const { openId, toggle, rate } = useQuickRate(mix?.title ?? 'Daily Mix')
+  const songs = mix?.songs ?? []
+  const lead = songs[0]
+  const wash = useCoverWash(lead ? lead.coverArt || lead.albumId : null)
 
   useEffect(() => {
     if (server) void load(server)
@@ -814,10 +817,6 @@ export function DailyMixPage() {
       </section>
     )
   }
-
-  const songs = mix.songs
-  const lead = songs[0]
-  const wash = useCoverWash(lead ? lead.coverArt || lead.albumId : null)
   const totalDuration = songs.reduce((sum, s) => sum + (s.duration ?? 0), 0)
   const play = (list: Song[], opts?: { shuffle?: boolean }) => {
     if (list.length) {
@@ -1141,6 +1140,9 @@ export function MoodMixPage() {
   const navigate = useLibraryStore((s) => s.navigate)
   const mix = mixes.find((m) => m.id === mixId) ?? null
   const { openId, toggle, rate } = useQuickRate(mix?.title ?? 'Mood mix')
+  const songs = mix?.songs ?? []
+  const lead = songs[0]
+  const wash = useCoverWash(lead ? lead.coverArt || lead.albumId : null)
 
   useEffect(() => {
     if (server) void load(server)
@@ -1167,10 +1169,6 @@ export function MoodMixPage() {
       </section>
     )
   }
-
-  const songs = mix.songs
-  const lead = songs[0]
-  const wash = useCoverWash(lead ? lead.coverArt || lead.albumId : null)
   const totalDuration = songs.reduce((sum, s) => sum + (s.duration ?? 0), 0)
   const play = (list: Song[], opts?: { shuffle?: boolean }) => {
     if (list.length) {

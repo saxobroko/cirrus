@@ -1,27 +1,36 @@
 #!/usr/bin/env bash
-# Build + deploy Cirrus to TrueNAS (Castiel Apps), next to Navidrome.
+# Build + deploy Cirrus to a TrueNAS host. Copy docker/deploy-nas.env.example
+# to docker/deploy-nas.env (gitignored) and fill in your LAN values.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-IMAGE_NAME="cirrus"
-NAS_USER="smb"
-NAS_HOST="192.168.2.203"
+if [[ -f "$SCRIPT_DIR/deploy-nas.env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "$SCRIPT_DIR/deploy-nas.env"
+  set +a
+fi
+
+IMAGE_NAME="${CIRRUS_IMAGE_NAME:-cirrus}"
+NAS_USER="${CIRRUS_NAS_USER:?Set CIRRUS_NAS_USER in docker/deploy-nas.env}"
+NAS_HOST="${CIRRUS_NAS_HOST:?Set CIRRUS_NAS_HOST in docker/deploy-nas.env}"
 SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=yes)
-NAS_APP_ROOT="/mnt/SSDs/Castiel/Apps/cirrus"
+NAS_APP_ROOT="${CIRRUS_NAS_APP_ROOT:?Set CIRRUS_NAS_APP_ROOT in docker/deploy-nas.env}"
 NAS_DATA_DIR="$NAS_APP_ROOT/data"
-NAS_MUSIC="/mnt/HDDs/Morpheus/Media/Music"
-TRUENAS_APP_NAME="cirrus"
+NAS_MUSIC="${CIRRUS_NAS_MUSIC:?Set CIRRUS_NAS_MUSIC in docker/deploy-nas.env}"
+TRUENAS_APP_NAME="${CIRRUS_TRUENAS_APP_NAME:-cirrus}"
 CIRRUS_PORT="${CIRRUS_PORT:-9180}"
-LRCLIB_URL="${CIRRUS_LRCLIB_URL:-https://lrclib.saxobroko.com}"
-PUBLIC_HOST="${CIRRUS_PUBLIC_HOST:-cirrus.saxobroko.com}"
+LRCLIB_URL="${CIRRUS_LRCLIB_URL:-https://lrclib.net}"
+PUBLIC_HOST="${CIRRUS_PUBLIC_HOST:-}"
 # DLNA receivers to probe directly — SSDP multicast can't leave the bridged container
-RENDERERS="${CIRRUS_RENDERERS:-192.168.2.30}"
-MUSICDASH_URL="${CIRRUS_MUSICDASH_URL:-http://$NAS_HOST:30590}"
+RENDERERS="${CIRRUS_RENDERERS:-}"
+MUSICDASH_URL="${CIRRUS_MUSICDASH_URL:-}"
 # Optional local MusicBrainz mirror (enable in Admin or set CIRRUS_MUSICBRAINZ_URL)
 MUSICBRAINZ_URL="${CIRRUS_MUSICBRAINZ_URL:-}"
 LRCSMITH_IMAGE="${LRCSMITH_IMAGE:-lrcsmith:xpu}"
-LRCSMITH_ROOT="/mnt/SSDs/Castiel/Apps/lrcsmith"
+LRCSMITH_ROOT="${CIRRUS_LRCSMITH_ROOT:-$NAS_APP_ROOT/lrcsmith}"
+CIRRUS_TZ="${CIRRUS_TZ:-UTC}"
 
 info() { echo "[INFO] $*"; }
 err() { echo "[ERROR] $*" >&2; }
@@ -31,7 +40,7 @@ ssh_cmd() {
 }
 
 info "Creating NAS directories..."
-ssh_cmd "sudo mkdir -p '$NAS_DATA_DIR' '$NAS_APP_ROOT' && sudo chown -R smb:root '$NAS_APP_ROOT'"
+ssh_cmd "sudo mkdir -p '$NAS_DATA_DIR' '$NAS_APP_ROOT' && sudo chown -R '$NAS_USER:root' '$NAS_APP_ROOT'"
 
 info "Uploading project sources..."
 tar -C "$PROJECT_DIR" \
@@ -74,7 +83,7 @@ fi
 
 info "Writing .env on NAS..."
 SECRET_FOR_ENV="${CIRRUS_SECRET:-}"
-ssh_cmd "APP_ROOT='$NAS_APP_ROOT' LRCLIB_URL='$LRCLIB_URL' CIRRUS_PORT='$CIRRUS_PORT' SECRET_FOR_ENV='$SECRET_FOR_ENV' RENDERERS='$RENDERERS' LAN_URL='http://$NAS_HOST:$CIRRUS_PORT' MUSICDASH_URL='$MUSICDASH_URL' MUSICBRAINZ_URL='$MUSICBRAINZ_URL' python3 -" <<'PY'
+ssh_cmd "APP_ROOT='$NAS_APP_ROOT' LRCLIB_URL='$LRCLIB_URL' CIRRUS_PORT='$CIRRUS_PORT' SECRET_FOR_ENV='$SECRET_FOR_ENV' RENDERERS='$RENDERERS' LAN_URL='http://$NAS_HOST:$CIRRUS_PORT' MUSICDASH_URL='$MUSICDASH_URL' MUSICBRAINZ_URL='$MUSICBRAINZ_URL' CIRRUS_TZ='$CIRRUS_TZ' python3 -" <<'PY'
 import os, secrets
 from pathlib import Path
 
@@ -103,7 +112,7 @@ lines = [
     f"CIRRUS_LAN_URL={os.environ['LAN_URL']}",
     f"CIRRUS_MUSICDASH_URL={os.environ['MUSICDASH_URL']}",
     f"CIRRUS_MUSICBRAINZ_URL={mb}",
-    "TZ=Australia/Melbourne",
+    f"TZ={os.environ.get('CIRRUS_TZ', 'UTC')}",
 ]
 env_path.write_text("\n".join(lines) + "\n")
 env_path.chmod(0o600)
@@ -151,14 +160,14 @@ compose = {
                 "CIRRUS_SECRET": env.get("CIRRUS_SECRET", "change-me"),
                 "CIRRUS_ALLOW_REGISTER": env.get("CIRRUS_ALLOW_REGISTER", "false"),
                 "CIRRUS_MUSIC_PATH": "/music",
-                "CIRRUS_LRCLIB_URL": env.get("CIRRUS_LRCLIB_URL", "https://lrclib.saxobroko.com"),
+                "CIRRUS_LRCLIB_URL": env.get("CIRRUS_LRCLIB_URL", "https://lrclib.net"),
                 "CIRRUS_RENDERERS": env.get("CIRRUS_RENDERERS", ""),
                 "CIRRUS_LAN_URL": env.get("CIRRUS_LAN_URL", f"http://{nas_host}:{port}"),
                 "CIRRUS_MUSICDASH_URL": env.get("CIRRUS_MUSICDASH_URL", ""),
                 "CIRRUS_MUSICBRAINZ_URL": env.get("CIRRUS_MUSICBRAINZ_URL", ""),
                 # Drained by the lrcsmith-worker container (see below)
                 "CIRRUS_LRCSMITH_QUEUE_DIR": "/app/data/lrcsmith",
-                "TZ": env.get("TZ", "Australia/Melbourne"),
+                "TZ": env.get("TZ", "UTC"),
                 "NODE_ENV": "production",
             },
             "labels": {
@@ -261,5 +270,7 @@ ssh_cmd "sudo docker logs cirrus --tail 40" || true
 
 info "Done."
 info "  LAN:    http://${NAS_HOST}:${CIRRUS_PORT}"
-info "  Public: https://${PUBLIC_HOST} (if Dockflare picks up the label)"
+if [[ -n "$PUBLIC_HOST" ]]; then
+  info "  Public: https://${PUBLIC_HOST} (if Dockflare picks up the label)"
+fi
 info "  Phone:  set Cirrus URL to one of the above, create admin on first launch."

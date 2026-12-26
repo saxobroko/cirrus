@@ -2,7 +2,7 @@
  * LAN-first routing with WAN fallback.
  *
  * Both the Cirrus host and the music server can have an optional LAN URL
- * (e.g. http://192.168.2.203:4533) alongside their public URL. We probe the LAN
+ * (e.g. http://192.168.1.20:4533) alongside their public URL. We probe the LAN
  * URL with a short timeout; while it answers, traffic goes there directly —
  * for Navidrome that also skips Cloudflare Access and the Cirrus proxy.
  * Re-probed on resume / network change / periodically, and dropped to WAN as

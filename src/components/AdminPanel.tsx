@@ -220,7 +220,7 @@ export function AdminPanel() {
       </div>
       <p className="field-hint admin-lead">
         Song search in Get music hits MusicBrainz. Point this at a local mirror
-        (for example <code>http://192.168.2.203:30600</code>) to skip the public
+        (for example <code>http://192.168.1.20:30600</code>) to skip the public
         API rate limit. Leave off to use musicbrainz.org.
       </p>
       <label className="prefs-toggle">
@@ -244,7 +244,7 @@ export function AdminPanel() {
             type="url"
             value={mbUrl}
             onChange={(e) => setMbUrl(e.target.value)}
-            placeholder="http://192.168.2.203:30600"
+            placeholder="http://192.168.1.20:30600"
             autoCapitalize="none"
             autoCorrect="off"
             spellCheck={false}

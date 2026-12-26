@@ -1,8 +1,7 @@
 services:
   cirrus:
-    image: ghcr.io/err-no-response/cirrus:latest
-    # Or build locally:
-    # build: .
+    build: .
+    image: cirrus:local
     container_name: cirrus
     restart: unless-stopped
     ports:
@@ -26,9 +25,9 @@ services:
       # Run beets elsewhere instead of the bundled one:
       # - CIRRUS_BEETS_CMD=docker exec -i beets beet
       # Optional Lidarr/Soularr "music downloads" dashboard — enables Get music
-      # - CIRRUS_MUSICDASH_URL=http://192.168.2.203:30590
+      # - CIRRUS_MUSICDASH_URL=http://192.168.1.20:30590
       # Optional local MusicBrainz web service (song search). Also toggleable in Admin.
-      # - CIRRUS_MUSICBRAINZ_URL=http://192.168.2.203:30600
+      # - CIRRUS_MUSICBRAINZ_URL=http://192.168.1.20:30600
       # Optional lrcsmith command; the library path is appended:
       # - CIRRUS_LRCSMITH_CMD=ssh gpu-box uv run --directory /opt/lrcsmith lrcsmith
     volumes:

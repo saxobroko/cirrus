@@ -10,7 +10,7 @@ import {
 
 const DEEZER = 'https://api.deezer.com'
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000
-const USER_AGENT = 'Cirrus/1.0 (https://cirrus.saxobroko.com; self-hosted music)'
+const USER_AGENT = 'Cirrus/1.0 (https://github.com/saxobroko/cirrus; self-hosted music)'
 
 export type PopularSongPayload = {
   id: string

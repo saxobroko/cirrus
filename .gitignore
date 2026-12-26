@@ -21,6 +21,26 @@ tvos/CirrusTV/public/**
 tvos/**/xcuserdata/
 tvos/*.xcworkspace/xcuserdata/
 
+# Secrets and local env
+.env
+.env.*
+!.env.example
+*.p8
+*.pem
+*.p12
+*.mobileprovision
+
+# Local / generated
+test-results/
+*.pdf
+App-PrivacyReport*
+
+# Maintainer-only (App Store ops, NAS deploy, device IDs)
+ios/APP_STORE_CHECKLIST.md
+docker/deploy-nas.env
+.cursor/rules/deploy-nas-always.mdc
+.cursor/rules/ios-deploy-ui-loop.mdc
+
 # Editor
 .vscode/*
 !.vscode/extensions.json
