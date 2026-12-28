@@ -358,6 +358,37 @@ export function soundFeatures(server: string): Map<string, SoundFeatures | null>
   return map
 }
 
+const loading = new Map<string, Promise<Map<string, SoundFeatures | null>>>()
+
+/** Same as `soundFeatures`, but reads a large index in pages so the event loop keeps turning */
+export function loadSoundFeatures(server: string): Promise<Map<string, SoundFeatures | null>> {
+  const have = loaded.get(server)
+  if (have) return Promise.resolve(have)
+  let pending = loading.get(server)
+  if (pending) return pending
+  pending = (async () => {
+    const map = new Map<string, SoundFeatures | null>()
+    const stmt = soundDb().prepare(
+      `SELECT song_id, data FROM sound_features
+       WHERE server = ? AND version = ? AND song_id > ? ORDER BY song_id LIMIT 4000`,
+    )
+    let after = ''
+    for (;;) {
+      const rows = stmt.all(server, SOUND_VERSION, after) as { song_id: string; data: string | null }[]
+      for (const r of rows) map.set(r.song_id, r.data ? (JSON.parse(r.data) as SoundFeatures) : null)
+      if (rows.length < 4000) break
+      after = rows[rows.length - 1]!.song_id
+      await new Promise((r) => setImmediate(r))
+    }
+    const raced = loaded.get(server)
+    if (raced) return raced
+    loaded.set(server, map)
+    return map
+  })().finally(() => loading.delete(server))
+  loading.set(server, pending)
+  return pending
+}
+
 function store(server: string, songId: string, data: SoundFeatures | null, error: string | null) {
   soundDb()
     .prepare(
@@ -456,6 +487,14 @@ export function ensureSoundIndex(
   if (!pending.length) return
   jobs.set(server, { queue: pending, active: 0, up, cfg, failures: 0 })
   pump(server)
+}
+
+/** Keep a running job pointed at the current upstream */
+export function refreshSoundIndex(server: string, up: Upstream, cfg: ServerConfigStored) {
+  const job = jobs.get(server)
+  if (!job) return
+  job.up = up
+  job.cfg = cfg
 }
 
 export function soundIndexStatus(server: string, librarySize: number) {

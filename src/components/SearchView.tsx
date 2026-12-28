@@ -52,6 +52,8 @@ import {
 } from './Icons'
 
 const MISSING_CAP = 8
+const MISSING_MIN_CHARS = 3
+const MISSING_DEBOUNCE_MS = 600
 
 type MissingLabels = { title: string; sub: string; artist: string; album: string }
 
@@ -452,38 +454,38 @@ export function SearchView({
       (searchResults.playlist?.length ?? 0) >
     0
 
-  // Kick off MusicBrainz in parallel with library search — don't wait for
-  // Subsonic to finish before starting the catalogue check.
+  // Catalogue check runs alongside library search, but waits for typing to
+  // settle so half-typed prefixes don't queue up ahead of the real query.
   useEffect(() => {
-    if (!q.trim() || !canRequest) {
-      missingGenRef.current += 1
-      setMissingResults(null)
-      setMissingLoading(false)
-      setMissingError(null)
-      setMissingSent({})
-      return
-    }
+    const term = q.trim()
     const gen = ++missingGenRef.current
-    setMissingLoading(true)
     setMissingResults(null)
     setMissingError(null)
     setMissingSent({})
-    void searchAcquire('song', q.trim())
-      .then((r) => {
-        if (gen !== missingGenRef.current) return
-        setMissingResults((r.results ?? []).slice(0, MISSING_CAP))
-      })
-      .catch((e) => {
-        if (gen !== missingGenRef.current) return
-        setMissingResults([])
-        setMissingError(
-          e instanceof Error ? e.message : 'Couldn’t reach MusicBrainz',
-        )
-      })
-      .finally(() => {
-        if (gen !== missingGenRef.current) return
-        setMissingLoading(false)
-      })
+    if (term.length < MISSING_MIN_CHARS || !canRequest) {
+      setMissingLoading(false)
+      return
+    }
+    setMissingLoading(true)
+    const timer = window.setTimeout(() => {
+      void searchAcquire('song', term)
+        .then((r) => {
+          if (gen !== missingGenRef.current) return
+          setMissingResults((r.results ?? []).slice(0, MISSING_CAP))
+        })
+        .catch((e) => {
+          if (gen !== missingGenRef.current) return
+          setMissingResults([])
+          setMissingError(
+            e instanceof Error ? e.message : 'Couldn’t reach MusicBrainz',
+          )
+        })
+        .finally(() => {
+          if (gen !== missingGenRef.current) return
+          setMissingLoading(false)
+        })
+    }, MISSING_DEBOUNCE_MS)
+    return () => window.clearTimeout(timer)
   }, [q, canRequest])
 
   // Warm Apple CDN image cache the moment results land (URLs usually already enriched)

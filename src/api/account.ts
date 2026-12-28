@@ -7,8 +7,8 @@ import {
   setStoredApiBase,
   validateApiBaseUrl,
 } from '../lib/api-base'
-import { cirrusFetch, type CirrusFetchInit } from '../lib/cirrus-fetch'
-import { activeHostLanBase, reportLanFailure } from '../lib/lan-route'
+import { cirrusFetch, RequestTimeoutError, type CirrusFetchInit } from '../lib/cirrus-fetch'
+import { activeHostLanBase, probeHostLan, reportLanFailure } from '../lib/lan-route'
 import { NetworkError } from '../lib/network'
 
 const TOKEN_KEY = 'cirrus-auth-token'
@@ -50,8 +50,12 @@ export async function api<T>(path: string, init?: CirrusFetchInit): Promise<T> {
     })
   } catch (err) {
     if (activeHostLanBase()) {
-      reportLanFailure('host')
-      return api<T>(path, init)
+      // A slow answer from a live LAN host shouldn't be resent over WAN
+      const slow = err instanceof RequestTimeoutError && (await probeHostLan()) === 'lan'
+      if (!slow) {
+        reportLanFailure('host')
+        return api<T>(path, init)
+      }
     }
     const detail = err instanceof Error ? err.message : String(err)
     throw new NetworkError(

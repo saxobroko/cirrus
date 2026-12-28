@@ -7,6 +7,7 @@ import {
   saveServerConfig,
 } from '../api/account'
 import { isDirectMode } from '../lib/connection-mode'
+import { sameJson } from '../lib/same-json'
 import { syncServiceWorkerAuth } from '../lib/sw-bridge'
 import {
   isNetworkError,
@@ -84,7 +85,7 @@ function saveCachedServerInfo(info: ServerInfo) {
 }
 
 function sameServer(a: ServerConfig | null, b: ServerConfig | null): boolean {
-  return JSON.stringify(a) === JSON.stringify(b)
+  return sameJson(a, b)
 }
 
 interface ConfigState {

@@ -206,6 +206,10 @@ async function enrichCovers(hits: DashHit[]): Promise<DashHit[]> {
   return hits
 }
 
+const SONG_SEARCH_TTL_MS = 10 * 60_000
+const songSearchCache = new Map<string, { at: number; results: DashHit[] }>()
+const songSearchInflight = new Map<string, Promise<DashHit[]>>()
+
 export function registerAcquireRoutes(app: FastifyInstance, { authUser }: Deps) {
   const fail = (reply: { code: (n: number) => { send: (b: unknown) => unknown } }, err: unknown) => {
     const status = err instanceof DashError ? err.status : 502
@@ -253,64 +257,59 @@ export function registerAcquireRoutes(app: FastifyInstance, { authUser }: Deps) 
     const parsed = searchQuery.safeParse(req.query)
     if (!parsed.success) return reply.code(400).send({ error: 'Invalid search' })
     // Optional LAN MusicBrainz mirror (admin setting / CIRRUS_MUSICBRAINZ_URL).
-    // Local solr can be empty/warming after restarts — fall back to public MB.
     const mb = parsed.data.kind === 'song' ? musicbrainzBaseUrl() : ''
-    const runSearch = (useMb: boolean, timeoutMs: number) => {
+    const runSearch = async (timeoutMs: number) => {
       const q = new URLSearchParams(parsed.data)
-      if (useMb && mb) q.set('mb', mb)
-      return dash<unknown[]>(`/api/search?${q}`, undefined, timeoutMs)
+      if (mb) q.set('mb', mb)
+      const results = await dash<unknown[]>(`/api/search?${q}`, undefined, timeoutMs)
+      return (Array.isArray(results) ? results : []) as DashHit[]
     }
-    // Album/Artist go through Lidarr's metadata lookup, which intermittently 503s.
-    // Song search: musicdash fail-fasts a wedged local mirror and falls back to
-    // public MB itself — keep our budget short so the phone never waits 45s.
-    const tryMbFirst = Boolean(mb)
-    const songTimeout = parsed.data.kind === 'song' ? 14_000 : 45_000
-    for (let attempt = 0; ; attempt++) {
-      const useMb = tryMbFirst && attempt < 2
-      try {
-        const results = await runSearch(useMb, useMb ? 10_000 : songTimeout)
-        let list = (Array.isArray(results) ? results : []) as DashHit[]
-        // Mirror empty/stale → same query without ?mb= (public)
-        if (useMb && list.length === 0 && mb) {
-          const publicResults = await runSearch(false, songTimeout)
-          list = (Array.isArray(publicResults) ? publicResults : []) as DashHit[]
-        }
-        if (parsed.data.kind === 'song' && list.length) {
-          list = await enrichCovers(list)
-        }
-        return { results: list }
-      } catch (caught) {
-        let err = caught
-        const msg = err instanceof Error ? err.message : String(err)
-        const upstreamBusy = /\b503\b/.test(msg)
-        const mirrorFailed =
-          useMb &&
-          (/\b503\b/.test(msg) ||
-            /\b502\b/.test(msg) ||
-            /unavailable/i.test(msg) ||
-            /timed out/i.test(msg))
-        if (mirrorFailed) {
-          try {
-            let publicResults = (await runSearch(false, songTimeout)) as DashHit[]
-            if (!Array.isArray(publicResults)) publicResults = []
-            if (parsed.data.kind === 'song' && publicResults.length) {
-              publicResults = await enrichCovers(publicResults)
+
+    // Song search: musicdash tries the mirror and falls back to public MB itself,
+    // so one call covers both sources.
+    if (parsed.data.kind === 'song') {
+      const key = `${mb}|${parsed.data.q.toLowerCase()}|${parsed.data.artist.toLowerCase()}`
+      const hit = songSearchCache.get(key)
+      if (hit && Date.now() - hit.at < SONG_SEARCH_TTL_MS) return { results: hit.results }
+      let pending = songSearchInflight.get(key)
+      if (!pending) {
+        pending = runSearch(25_000)
+          .then(async (list) => {
+            const results = list.length ? await enrichCovers(list) : list
+            if (songSearchCache.size >= 200) {
+              const oldest = songSearchCache.keys().next().value
+              if (oldest !== undefined) songSearchCache.delete(oldest)
             }
-            return { results: publicResults }
-          } catch (pubErr) {
-            err = pubErr
+            songSearchCache.set(key, { at: Date.now(), results })
+            return results
+          })
+          .finally(() => songSearchInflight.delete(key))
+        songSearchInflight.set(key, pending)
+      }
+      try {
+        return { results: await pending }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        if (/\b(503|429)\b|timed out/i.test(msg)) {
+          return reply.code(503).send({ error: 'MusicBrainz is busy right now. Try again in a minute.' })
+        }
+        return fail(reply, err)
+      }
+    }
+
+    // Album/Artist go through Lidarr's metadata lookup, which intermittently 503s.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return { results: await runSearch(45_000) }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        if (/\b503\b/.test(msg)) {
+          if (attempt < 1) {
+            await new Promise((r) => setTimeout(r, 1500))
+            continue
           }
-        }
-        if (upstreamBusy && attempt < 1 && parsed.data.kind !== 'song') {
-          await new Promise((r) => setTimeout(r, 1500))
-          continue
-        }
-        if (upstreamBusy) {
-          const source = parsed.data.kind === 'song' ? 'MusicBrainz' : "Lidarr's catalogue"
           return reply.code(503).send({
-            error: `${source} is busy right now. Try again in a minute${
-              parsed.data.kind === 'song' ? '' : ', or search on the Song tab'
-            }.`,
+            error: "Lidarr's catalogue is busy right now. Try again in a minute, or search on the Song tab.",
           })
         }
         return fail(reply, err)

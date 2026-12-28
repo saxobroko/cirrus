@@ -9,7 +9,7 @@
  * - Always attach stored Cirrus-host Access headers when configured.
  */
 
-import { CapacitorHttp, type HttpOptions, type HttpResponse } from '@capacitor/core'
+import { Capacitor, CapacitorHttp, type HttpOptions, type HttpResponse } from '@capacitor/core'
 import { getHostAccessHeaders, isNativeShell } from './api-base'
 
 export type CirrusFetchInit = RequestInit & {
@@ -66,6 +66,19 @@ function capacitorToResponse(res: HttpResponse): Response {
   })
 }
 
+/** The server took too long to answer; resending would only double its work */
+export class RequestTimeoutError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'RequestTimeoutError'
+  }
+}
+
+function isTimeout(err: unknown): boolean {
+  const e = err as { message?: string; name?: string } | null
+  return e?.name === 'TimeoutError' || /time(d)?[\s-]?out/i.test(e?.message ?? '')
+}
+
 /**
  * Fetch against the Cirrus host (or any URL), attaching host Access headers.
  * On native, prefers CapacitorHttp so CF service tokens work past Zero Trust.
@@ -88,7 +101,11 @@ export async function cirrusFetch(
         method,
         headers,
         responseType: 'text',
-        connectTimeout,
+        // iOS uses connectTimeout as the whole request timeout and ignores readTimeout
+        connectTimeout:
+          readTimeoutMs != null && Capacitor.getPlatform() === 'ios'
+            ? Math.max(connectTimeout, readTimeoutMs)
+            : connectTimeout,
         readTimeout,
         // Surface CF Access 302 instead of following to login HTML
         disableRedirects: rest.redirect === 'manual' || rest.redirect == null,
@@ -100,6 +117,9 @@ export async function cirrusFetch(
       const res = await CapacitorHttp.request(opts)
       return capacitorToResponse(res)
     } catch (err) {
+      if (isTimeout(err)) {
+        throw new RequestTimeoutError(err instanceof Error ? err.message : 'Request timed out')
+      }
       // Fall through to window.fetch if plugin unavailable (e.g. web preview)
       console.warn('[cirrus] CapacitorHttp failed, falling back to fetch', err)
     }

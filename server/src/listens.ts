@@ -12,6 +12,7 @@
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { DATA_DIR, ensureDataDir } from './db.js'
+import { normKey, titleCore } from './track-keys.js'
 
 const LB_API = 'https://api.listenbrainz.org'
 
@@ -124,17 +125,7 @@ export function getListensDb(): DatabaseSync {
   return db
 }
 
-export function normKey(s: string): string {
-  return s.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim()
-}
-
-/** Title without "(Remastered)", "- Radio Edit", "[feat. X]" — for matching across services */
-export function titleCore(s: string): string {
-  return normKey(s)
-    .replace(/\s*[([].*?[)\]]/g, '')
-    .replace(/\s+-\s+.*$/, '')
-    .trim()
-}
+export { normKey, titleCore }
 
 /** Spotify plays shorter than this don't count, matching scrobbler rules */
 const SPOTIFY_MIN_PLAYED_MS = 30_000
@@ -712,6 +703,12 @@ function computeTopStats(
 const trackPlaysCache = new Map<string, { version: number; data: Map<string, TrackPlays> }>()
 
 export type TrackPlays = { plays: number; last: number }
+
+/** Changes whenever this user's listens are written; also makes sure the table exists */
+export function listensVersion(userId: string): number {
+  getListensDb()
+  return versions.get(userId) ?? 0
+}
 
 /** Whole-history plays keyed `artistKey|titleCore`, so remasters and edits count together */
 export function playsByTrack(userId: string): Map<string, TrackPlays> {

@@ -424,7 +424,6 @@ const MIX_STATE: Record<
     status: keyof LibraryState
     loading: keyof LibraryState
     syncedAt: keyof LibraryState
-    inflight: string
   }
 > = {
   forYou: {
@@ -434,7 +433,6 @@ const MIX_STATE: Record<
     status: 'forYouStatus',
     loading: 'forYouLoading',
     syncedAt: 'forYouSyncedAt',
-    inflight: 'forYou',
   },
   discover: {
     songs: 'discover',
@@ -443,7 +441,6 @@ const MIX_STATE: Record<
     status: 'discoverStatus',
     loading: 'discoverLoading',
     syncedAt: 'discoverSyncedAt',
-    inflight: 'discover',
   },
   rediscover: {
     songs: 'rediscoverSongs',
@@ -452,8 +449,18 @@ const MIX_STATE: Record<
     status: 'rediscoverSongsStatus',
     loading: 'rediscoverSongsLoading',
     syncedAt: 'rediscoverSongsSyncedAt',
-    inflight: 'rediscoverSongs',
   },
+}
+
+/** Mix requests in flight; later callers (even forced ones) wait for the same one */
+const mixLoads = new Map<string, Promise<void>>()
+
+function shareMixLoad(key: string, run: () => Promise<void>): Promise<void> {
+  const running = mixLoads.get(key)
+  if (running) return running
+  const next = run().finally(() => mixLoads.delete(key))
+  mixLoads.set(key, next)
+  return next
 }
 
 async function loadNamedMix(
@@ -473,11 +480,7 @@ async function loadNamedMix(
   const status = st[keys.status] as MixStatus
   const syncedAt = st[keys.syncedAt] as number | null
   const songs = st[keys.songs] as Song[]
-  const reasons = st[keys.reasons] as Record<string, string>
-  const staleReasons =
-    Object.keys(reasons).length > 0 &&
-    Object.values(reasons).some((r) => /·\s*~\d+\s*BPM\b/.test(r) || /\bdriving beat\b/.test(r))
-  const force = Boolean(opts?.force || staleReasons)
+  const force = Boolean(opts?.force)
   const emptyOk = status === 'ok' && songs.length === 0
   const cached = (status === 'ok' && songs.length > 0) || status === 'needsRatings'
   if (!force && cached && (isFresh(syncedAt, HOME_FRESH_MS) || isOffline())) {
@@ -488,12 +491,6 @@ async function loadNamedMix(
   if (emptyOk && !force && !isOffline()) {
     /* fall through */
   }
-  if (inflight.has(keys.inflight)) {
-    // A hung prior attempt — allow force to take over
-    if (!force) return
-    inflight.delete(keys.inflight)
-  }
-  inflight.add(keys.inflight)
   set({ [keys.loading]: true } as Partial<LibraryState>)
   try {
     const r = await getRecommendations({ count: 40, mix, refresh: force })
@@ -518,8 +515,6 @@ async function loadNamedMix(
         ? ({ [keys.status]: 'unavailable', [keys.songs]: [] } as Partial<LibraryState>)
         : {}),
     } as Partial<LibraryState>)
-  } finally {
-    inflight.delete(keys.inflight)
   }
 }
 
@@ -603,12 +598,12 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   loadHome: async (config, opts) => {
     await restoreSnapshot(config)
     // Stagger heavy mix endpoints so one hung call doesn't starve the rest
-    void (async () => {
+    void shareMixLoad('home', async () => {
       await get().loadForYou(config, opts)
       await Promise.all([get().loadDiscover(config, opts), get().loadRediscoverSongs(config, opts)])
       await get().loadDailyMixes(config, opts)
       await get().loadMoodMixes(config, opts)
-    })()
+    })
     const { recentAlbums, recentAlbumsSyncedAt } = get()
     const cached = recentAlbums.length > 0
     if (!opts?.force && cached && (isFresh(recentAlbumsSyncedAt, HOME_FRESH_MS) || isOffline())) {
@@ -683,109 +678,94 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
 
   loadForYou: async (config, opts) => {
-    await loadNamedMix(set, get, config, 'forYou', opts)
+    await shareMixLoad('forYou', () => loadNamedMix(set, get, config, 'forYou', opts))
   },
 
   loadDiscover: async (config, opts) => {
-    await loadNamedMix(set, get, config, 'discover', opts)
+    await shareMixLoad('discover', () => loadNamedMix(set, get, config, 'discover', opts))
   },
 
   loadRediscoverSongs: async (config, opts) => {
-    await loadNamedMix(set, get, config, 'rediscover', opts)
+    await shareMixLoad('rediscover', () => loadNamedMix(set, get, config, 'rediscover', opts))
   },
 
-  loadDailyMixes: async (config, opts) => {
-    if (isLocalLibrary(config) || isDirectMode()) {
-      set({ dailyMixesStatus: 'unavailable', dailyMixes: [], dailyMixesLoading: false })
-      return
-    }
-    await restoreSnapshot(config)
-    const { dailyMixesSyncedAt, dailyMixesStatus, dailyMixes, dailyMixesLoading } = get()
-    const emptyOk = dailyMixesStatus === 'ok' && dailyMixes.length === 0
-    // Old blurbs were only "~127 BPM · high-energy" — refetch once for artist/genre lines
-    const staleBlurbs =
-      dailyMixes.length > 0 && dailyMixes.every((m) => /^~\d+\s*BPM\b/.test(m.subtitle.trim()))
-    const force = opts?.force || staleBlurbs
-    const cached =
-      (dailyMixesStatus === 'ok' && dailyMixes.length > 0) || dailyMixesStatus === 'needsRatings'
-    if (!force && cached && (isFresh(dailyMixesSyncedAt, HOME_FRESH_MS) || isOffline())) {
-      if (dailyMixesLoading) set({ dailyMixesLoading: false })
-      return
-    }
-    if (inflight.has('dailyMixes')) {
-      if (!force) return
-      inflight.delete('dailyMixes')
-    }
-    inflight.add('dailyMixes')
-    set({ dailyMixesLoading: true })
-    try {
-      const r = await getDailyMixes({ count: 30, refresh: force })
-      set({
-        dailyMixes: r.mixes,
-        dailyMixesStatus: r.status,
-        forYouAnalysis: r.analysis ?? get().forYouAnalysis,
-        dailyMixesSyncedAt: Date.now(),
-        dailyMixesLoading: false,
-      })
-      saveSnapshot(config)
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : ''
-      set({
-        dailyMixesLoading: false,
-        ...(emptyOk ? { dailyMixesStatus: 'idle' as const, dailyMixesSyncedAt: null } : {}),
-        ...(/need a Navidrome server|Connect a music server/i.test(msg)
-          ? { dailyMixesStatus: 'unavailable' as const, dailyMixes: [] }
-          : {}),
-      })
-    } finally {
-      inflight.delete('dailyMixes')
-    }
-  },
+  loadDailyMixes: (config, opts) =>
+    shareMixLoad('dailyMixes', async () => {
+      if (isLocalLibrary(config) || isDirectMode()) {
+        set({ dailyMixesStatus: 'unavailable', dailyMixes: [], dailyMixesLoading: false })
+        return
+      }
+      await restoreSnapshot(config)
+      const { dailyMixesSyncedAt, dailyMixesStatus, dailyMixes, dailyMixesLoading } = get()
+      const emptyOk = dailyMixesStatus === 'ok' && dailyMixes.length === 0
+      const force = opts?.force
+      const cached =
+        (dailyMixesStatus === 'ok' && dailyMixes.length > 0) || dailyMixesStatus === 'needsRatings'
+      if (!force && cached && (isFresh(dailyMixesSyncedAt, HOME_FRESH_MS) || isOffline())) {
+        if (dailyMixesLoading) set({ dailyMixesLoading: false })
+        return
+      }
+      set({ dailyMixesLoading: true })
+      try {
+        const r = await getDailyMixes({ count: 30, refresh: force })
+        set({
+          dailyMixes: r.mixes,
+          dailyMixesStatus: r.status,
+          forYouAnalysis: r.analysis ?? get().forYouAnalysis,
+          dailyMixesSyncedAt: Date.now(),
+          dailyMixesLoading: false,
+        })
+        saveSnapshot(config)
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : ''
+        set({
+          dailyMixesLoading: false,
+          ...(emptyOk ? { dailyMixesStatus: 'idle' as const, dailyMixesSyncedAt: null } : {}),
+          ...(/need a Navidrome server|Connect a music server/i.test(msg)
+            ? { dailyMixesStatus: 'unavailable' as const, dailyMixes: [] }
+            : {}),
+        })
+      }
+    }),
 
-  loadMoodMixes: async (config, opts) => {
-    if (isLocalLibrary(config) || isDirectMode()) {
-      set({ moodMixesStatus: 'unavailable', moodMixes: [], moodMixesLoading: false })
-      return
-    }
-    await restoreSnapshot(config)
-    const { moodMixesSyncedAt, moodMixesStatus, moodMixes, moodMixesLoading } = get()
-    const emptyOk = moodMixesStatus === 'ok' && moodMixes.length === 0
-    const force = opts?.force
-    const cached =
-      (moodMixesStatus === 'ok' && moodMixes.length > 0) || moodMixesStatus === 'needsRatings'
-    if (!force && cached && (isFresh(moodMixesSyncedAt, HOME_FRESH_MS) || isOffline())) {
-      if (moodMixesLoading) set({ moodMixesLoading: false })
-      return
-    }
-    if (inflight.has('moodMixes')) {
-      if (!force) return
-      inflight.delete('moodMixes')
-    }
-    inflight.add('moodMixes')
-    set({ moodMixesLoading: true })
-    try {
-      const r = await getMoodMixes({ count: 30, refresh: force })
-      set({
-        moodMixes: r.mixes,
-        moodMixesStatus: r.status,
-        forYouAnalysis: r.analysis ?? get().forYouAnalysis,
-        moodMixesSyncedAt: Date.now(),
-        moodMixesLoading: false,
-      })
-      saveSnapshot(config)
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : ''
-      set({
-        moodMixesLoading: false,
-        ...(emptyOk ? { moodMixesStatus: 'idle' as const, moodMixesSyncedAt: null } : {}),
-        ...(/need a Navidrome server|Connect a music server/i.test(msg)
-          ? { moodMixesStatus: 'unavailable' as const, moodMixes: [] }
-          : {}),
-      })
-    } finally {
-      inflight.delete('moodMixes')
-    }
-  },
+  loadMoodMixes: (config, opts) =>
+    shareMixLoad('moodMixes', async () => {
+      if (isLocalLibrary(config) || isDirectMode()) {
+        set({ moodMixesStatus: 'unavailable', moodMixes: [], moodMixesLoading: false })
+        return
+      }
+      await restoreSnapshot(config)
+      const { moodMixesSyncedAt, moodMixesStatus, moodMixes, moodMixesLoading } = get()
+      const emptyOk = moodMixesStatus === 'ok' && moodMixes.length === 0
+      const force = opts?.force
+      const cached =
+        (moodMixesStatus === 'ok' && moodMixes.length > 0) || moodMixesStatus === 'needsRatings'
+      if (!force && cached && (isFresh(moodMixesSyncedAt, HOME_FRESH_MS) || isOffline())) {
+        if (moodMixesLoading) set({ moodMixesLoading: false })
+        return
+      }
+      set({ moodMixesLoading: true })
+      try {
+        const r = await getMoodMixes({ count: 30, refresh: force })
+        set({
+          moodMixes: r.mixes,
+          moodMixesStatus: r.status,
+          forYouAnalysis: r.analysis ?? get().forYouAnalysis,
+          moodMixesSyncedAt: Date.now(),
+          moodMixesLoading: false,
+        })
+        saveSnapshot(config)
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : ''
+        set({
+          moodMixesLoading: false,
+          ...(emptyOk ? { moodMixesStatus: 'idle' as const, moodMixesSyncedAt: null } : {}),
+          ...(/need a Navidrome server|Connect a music server/i.test(msg)
+            ? { moodMixesStatus: 'unavailable' as const, moodMixes: [] }
+            : {}),
+        })
+      }
+    }),
 
   loadAlbums: async (config, opts) => {
     await restoreSnapshot(config)

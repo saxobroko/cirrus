@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { sameJson } from '../lib/same-json'
 import {
   type AccountUser,
   getToken,
@@ -140,7 +141,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
 /** Keep the current object when unchanged so a background re-check doesn't re-run boot effects */
 function sameUser(prev: AccountUser | null, next: AccountUser): AccountUser {
-  return prev && JSON.stringify(prev) === JSON.stringify(next) ? prev : next
+  return prev && sameJson(prev, next) ? prev : next
 }
 
 const CACHED_USER_KEY = 'cirrus-cached-user'
