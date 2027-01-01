@@ -256,16 +256,38 @@ export async function adminLibraryScan(force = false) {
 
 export type AdminAppSettings = {
   musicbrainzUrl: string
-  musicdashConfigured: boolean
   envDefaultMusicbrainzUrl: string | null
+  lidarrUrl: string
+  lidarrApiKeySet: boolean
+  slskdUrl: string
+  slskdApiKeySet: boolean
+  slskdDownloadDir: string
+  lidarrDownloadDir: string
+  lidarrRootFolder: string
+  qualityProfileId: number
+  metadataProfileId: number
+  acquireConfigured: boolean
+}
+
+export type AdminSettingsPatch = {
+  musicbrainzUrl?: string
+  lidarrUrl?: string
+  lidarrApiKey?: string
+  slskdUrl?: string
+  slskdApiKey?: string
+  slskdDownloadDir?: string
+  lidarrDownloadDir?: string
+  lidarrRootFolder?: string
+  qualityProfileId?: number
+  metadataProfileId?: number
 }
 
 export function adminGetSettings() {
   return api<AdminAppSettings>('/api/admin/settings')
 }
 
-export function adminPutSettings(body: { musicbrainzUrl: string }) {
-  return api<{ musicbrainzUrl: string }>('/api/admin/settings', {
+export function adminPutSettings(body: AdminSettingsPatch) {
+  return api<AdminAppSettings>('/api/admin/settings', {
     method: 'PUT',
     body: JSON.stringify(body),
   })
@@ -275,6 +297,20 @@ export function adminProbeMusicBrainz(url: string) {
   return api<{ ok: boolean; ms: number; error?: string }>('/api/admin/settings/musicbrainz-probe', {
     method: 'POST',
     body: JSON.stringify({ url }),
+  })
+}
+
+export function adminProbeLidarr(url: string, apiKey?: string) {
+  return api<{ ok: boolean; ms: number; error?: string }>('/api/admin/settings/lidarr-probe', {
+    method: 'POST',
+    body: JSON.stringify({ url, apiKey }),
+  })
+}
+
+export function adminProbeSlskd(url: string, apiKey?: string) {
+  return api<{ ok: boolean; ms: number; error?: string }>('/api/admin/settings/slskd-probe', {
+    method: 'POST',
+    body: JSON.stringify({ url, apiKey }),
   })
 }
 

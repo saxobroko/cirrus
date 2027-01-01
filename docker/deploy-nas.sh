@@ -25,9 +25,13 @@ LRCLIB_URL="${CIRRUS_LRCLIB_URL:-https://lrclib.net}"
 PUBLIC_HOST="${CIRRUS_PUBLIC_HOST:-}"
 # DLNA receivers to probe directly — SSDP multicast can't leave the bridged container
 RENDERERS="${CIRRUS_RENDERERS:-}"
-MUSICDASH_URL="${CIRRUS_MUSICDASH_URL:-}"
 # Optional local MusicBrainz mirror (enable in Admin or set CIRRUS_MUSICBRAINZ_URL)
 MUSICBRAINZ_URL="${CIRRUS_MUSICBRAINZ_URL:-}"
+LIDARR_URL="${CIRRUS_LIDARR_URL:-}"
+SLSKD_URL="${CIRRUS_SLSKD_URL:-}"
+SLSKD_DOWNLOAD_HOST="${CIRRUS_SLSKD_DOWNLOAD_HOST:-}"
+LIDARR_DOWNLOAD_DIR="${CIRRUS_LIDARR_DOWNLOAD_DIR:-}"
+SOULARR_CONFIG="${CIRRUS_SOULARR_CONFIG:-}"
 LRCSMITH_IMAGE="${LRCSMITH_IMAGE:-lrcsmith:xpu}"
 LRCSMITH_ROOT="${CIRRUS_LRCSMITH_ROOT:-$NAS_APP_ROOT/lrcsmith}"
 CIRRUS_TZ="${CIRRUS_TZ:-UTC}"
@@ -83,8 +87,8 @@ fi
 
 info "Writing .env on NAS..."
 SECRET_FOR_ENV="${CIRRUS_SECRET:-}"
-ssh_cmd "APP_ROOT='$NAS_APP_ROOT' LRCLIB_URL='$LRCLIB_URL' CIRRUS_PORT='$CIRRUS_PORT' SECRET_FOR_ENV='$SECRET_FOR_ENV' RENDERERS='$RENDERERS' LAN_URL='http://$NAS_HOST:$CIRRUS_PORT' MUSICDASH_URL='$MUSICDASH_URL' MUSICBRAINZ_URL='$MUSICBRAINZ_URL' CIRRUS_TZ='$CIRRUS_TZ' python3 -" <<'PY'
-import os, secrets
+ssh_cmd "APP_ROOT='$NAS_APP_ROOT' LRCLIB_URL='$LRCLIB_URL' CIRRUS_PORT='$CIRRUS_PORT' SECRET_FOR_ENV='$SECRET_FOR_ENV' RENDERERS='$RENDERERS' LAN_URL='http://$NAS_HOST:$CIRRUS_PORT' MUSICBRAINZ_URL='$MUSICBRAINZ_URL' LIDARR_URL='$LIDARR_URL' SLSKD_URL='$SLSKD_URL' SLSKD_DOWNLOAD_HOST='$SLSKD_DOWNLOAD_HOST' LIDARR_DOWNLOAD_DIR='$LIDARR_DOWNLOAD_DIR' SOULARR_CONFIG='$SOULARR_CONFIG' CIRRUS_TZ='$CIRRUS_TZ' python3 -" <<'PY'
+import configparser, os, secrets
 from pathlib import Path
 
 env_path = Path(os.environ["APP_ROOT"]) / ".env"
@@ -102,6 +106,33 @@ secret = os.environ.get("SECRET_FOR_ENV") or existing.get("CIRRUS_SECRET") or f"
 mb = existing.get("CIRRUS_MUSICBRAINZ_URL")
 if mb is None:
     mb = os.environ.get("MUSICBRAINZ_URL", "")
+
+def soularr_cfg():
+    candidates = [
+        os.environ.get("SOULARR_CONFIG") or "",
+        "/mnt/HDDs/Morpheus/Apps/soularr/config.ini",
+    ]
+    for path in candidates:
+        if path and Path(path).is_file():
+            cfg = configparser.ConfigParser()
+            cfg.read(path)
+            return cfg
+    return None
+
+cfg = soularr_cfg()
+lidarr_url = os.environ.get("LIDARR_URL") or existing.get("CIRRUS_LIDARR_URL") or (cfg.get("Lidarr", "host_url", fallback="") if cfg else "")
+lidarr_key = existing.get("CIRRUS_LIDARR_API_KEY") or (cfg.get("Lidarr", "api_key", fallback="") if cfg else "")
+slskd_url = os.environ.get("SLSKD_URL") or existing.get("CIRRUS_SLSKD_URL") or (cfg.get("Slskd", "host_url", fallback="") if cfg else "")
+slskd_key = existing.get("CIRRUS_SLSKD_API_KEY") or (cfg.get("Slskd", "api_key", fallback="") if cfg else "")
+download_host = os.environ.get("SLSKD_DOWNLOAD_HOST") or existing.get("CIRRUS_SLSKD_DOWNLOAD_HOST") or ""
+if not download_host:
+    for guess in ("/mnt/HDDs/Morpheus/Media/Downloads/slskd",):
+        if Path(guess).is_dir():
+            download_host = guess
+            break
+lidarr_dl = os.environ.get("LIDARR_DOWNLOAD_DIR") or existing.get("CIRRUS_LIDARR_DOWNLOAD_DIR") or (
+    cfg.get("Lidarr", "download_dir", fallback="") if cfg else ""
+)
 lines = [
     f"CIRRUS_SECRET={secret}",
     "CIRRUS_ALLOW_REGISTER=false",
@@ -110,13 +141,19 @@ lines = [
     f"PORT={os.environ['CIRRUS_PORT']}",
     f"CIRRUS_RENDERERS={os.environ['RENDERERS']}",
     f"CIRRUS_LAN_URL={os.environ['LAN_URL']}",
-    f"CIRRUS_MUSICDASH_URL={os.environ['MUSICDASH_URL']}",
     f"CIRRUS_MUSICBRAINZ_URL={mb}",
+    f"CIRRUS_LIDARR_URL={lidarr_url}",
+    f"CIRRUS_LIDARR_API_KEY={lidarr_key}",
+    f"CIRRUS_SLSKD_URL={slskd_url}",
+    f"CIRRUS_SLSKD_API_KEY={slskd_key}",
+    f"CIRRUS_SLSKD_DOWNLOAD_HOST={download_host}",
+    "CIRRUS_SLSKD_DOWNLOAD_DIR=/downloads" if download_host else "CIRRUS_SLSKD_DOWNLOAD_DIR=",
+    f"CIRRUS_LIDARR_DOWNLOAD_DIR={lidarr_dl}",
     f"TZ={os.environ.get('CIRRUS_TZ', 'UTC')}",
 ]
 env_path.write_text("\n".join(lines) + "\n")
 env_path.chmod(0o600)
-print("wrote", env_path, "secret_len=", len(secret), "mb=", mb or "(public)")
+print("wrote", env_path, "secret_len=", len(secret), "mb=", mb or "(public)", "lidarr=", lidarr_url or "(unset)")
 PY
 
 info "Building image on NAS (this may take a few minutes)..."
@@ -153,7 +190,7 @@ compose = {
                 f"{app_root / 'data'}:/app/data",
                 # Writable: Library tools (beets) tags and moves files here
                 f"{music_host}:/music",
-            ],
+            ] + ([f"{env['CIRRUS_SLSKD_DOWNLOAD_HOST']}:/downloads"] if env.get("CIRRUS_SLSKD_DOWNLOAD_HOST") else []),
             "environment": {
                 "PORT": port,
                 "CIRRUS_DATA": "/app/data",
@@ -163,8 +200,13 @@ compose = {
                 "CIRRUS_LRCLIB_URL": env.get("CIRRUS_LRCLIB_URL", "https://lrclib.net"),
                 "CIRRUS_RENDERERS": env.get("CIRRUS_RENDERERS", ""),
                 "CIRRUS_LAN_URL": env.get("CIRRUS_LAN_URL", f"http://{nas_host}:{port}"),
-                "CIRRUS_MUSICDASH_URL": env.get("CIRRUS_MUSICDASH_URL", ""),
                 "CIRRUS_MUSICBRAINZ_URL": env.get("CIRRUS_MUSICBRAINZ_URL", ""),
+                "CIRRUS_LIDARR_URL": env.get("CIRRUS_LIDARR_URL", ""),
+                "CIRRUS_LIDARR_API_KEY": env.get("CIRRUS_LIDARR_API_KEY", ""),
+                "CIRRUS_SLSKD_URL": env.get("CIRRUS_SLSKD_URL", ""),
+                "CIRRUS_SLSKD_API_KEY": env.get("CIRRUS_SLSKD_API_KEY", ""),
+                "CIRRUS_SLSKD_DOWNLOAD_DIR": env.get("CIRRUS_SLSKD_DOWNLOAD_DIR", ""),
+                "CIRRUS_LIDARR_DOWNLOAD_DIR": env.get("CIRRUS_LIDARR_DOWNLOAD_DIR", ""),
                 # Drained by the lrcsmith-worker container (see below)
                 "CIRRUS_LRCSMITH_QUEUE_DIR": "/app/data/lrcsmith",
                 "TZ": env.get("TZ", "UTC"),

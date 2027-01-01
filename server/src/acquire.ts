@@ -1,65 +1,25 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
-import { musicbrainzBaseUrl } from './app-settings.js'
+import { acquireConfigured, musicbrainzBaseUrl } from './app-settings.js'
 import type { UserRecord } from './db.js'
+import { AcquireError } from './acquire-http.js'
+import { lidarrImports, lidarrWantedCount } from './acquire-lidarr.js'
+import { searchCatalogue, type AcquireHit } from './acquire-search.js'
+import { slskdDownloads } from './acquire-slskd.js'
+import {
+  acquireWorkerStatus,
+  enqueueAcquireRequest,
+  listAcquireRequests,
+  startAcquireWorker,
+} from './acquire-worker.js'
 
 /**
- * Proxy to the NAS "music downloads" dashboard (Lidarr + Soularr + priority
- * worker). It has no auth and only listens on the LAN, so the app always goes
- * through Cirrus rather than talking to it directly.
+ * Get music talks to Lidarr and slskd directly. Search, the request queue,
+ * Soulseek grabs, and Lidarr import all run inside the Cirrus server.
  */
-const BASE = (process.env.CIRRUS_MUSICDASH_URL || '').trim().replace(/\/+$/, '')
 
 type Deps = {
   authUser: (req: FastifyRequest) => UserRecord | null
-}
-
-class DashError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
-    super(message)
-  }
-}
-
-async function dash<T>(path: string, init?: RequestInit, timeoutMs = 15_000): Promise<T> {
-  let res: Response
-  try {
-    res = await fetch(`${BASE}${path}`, {
-      ...init,
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(timeoutMs),
-    })
-  } catch (err) {
-    const timedOut = err instanceof Error && err.name === 'TimeoutError'
-    throw new DashError(timedOut ? 'Music dashboard timed out' : 'Music dashboard is unreachable', 502)
-  }
-  const text = await res.text()
-  let body: unknown = null
-  try {
-    body = text ? JSON.parse(text) : null
-  } catch {
-    /* non-JSON error page */
-  }
-  if (!res.ok) {
-    const msg =
-      body && typeof body === 'object' && 'error' in body
-        ? String((body as { error: unknown }).error)
-        : `Music dashboard returned HTTP ${res.status}`
-    throw new DashError(msg, res.status >= 500 ? 502 : res.status)
-  }
-  return body as T
-}
-
-type DashState = {
-  ts?: number
-  downloads?: unknown[]
-  soularr?: { phase?: string; current?: string | null; events?: unknown[] }
-  rescue?: unknown
-  imports?: unknown[]
-  requests?: { items?: unknown[]; worker?: { phase?: string; current?: string | null; events?: unknown[] }; error?: string }
-  wanted?: number
 }
 
 const searchQuery = z.object({
@@ -75,23 +35,13 @@ const requestBody = z.object({
   sub: z.string().trim().max(500).default(''),
 })
 
-type DashHit = {
-  kind: string
-  id: string
-  title: string
-  sub: string
-  inLibrary?: boolean
-  coverTiny?: string
-  coverFull?: string
-}
-
 function itunesArtSize(url: string, px: number): string {
   return url
     .replace(/\/\d+x\d+bb(\.[a-z]+)$/i, `/${px}x${px}bb$1`)
     .replace(/\d+x\d+([a-z-]*)\.(jpg|png|webp)/i, `${px}x${px}$1.$2`)
 }
 
-function parseHitIdentity(hit: DashHit): { album: string; artist: string; track: string } {
+function parseHitIdentity(hit: AcquireHit): { album: string; artist: string; track: string } {
   const m = /^has "([^"]+)"\s*·\s*(.+)$/.exec(hit.sub || '')
   if (m) {
     return {
@@ -186,11 +136,7 @@ async function lookupItunesCover(
   return null
 }
 
-/**
- * Attach Apple CDN cover URLs in-process so the phone never does a second
- * iTunes hop. Hard time budget keeps search snappy; cache hits are free.
- */
-async function enrichCovers(hits: DashHit[]): Promise<DashHit[]> {
+async function enrichCovers(hits: AcquireHit[]): Promise<AcquireHit[]> {
   const slice = hits.slice(0, 8)
   const jobs = slice.map(async (hit) => {
     const { album, artist, track } = parseHitIdentity(hit)
@@ -207,43 +153,80 @@ async function enrichCovers(hits: DashHit[]): Promise<DashHit[]> {
 }
 
 const SONG_SEARCH_TTL_MS = 10 * 60_000
-const songSearchCache = new Map<string, { at: number; results: DashHit[] }>()
-const songSearchInflight = new Map<string, Promise<DashHit[]>>()
+const songSearchCache = new Map<string, { at: number; results: AcquireHit[] }>()
+const songSearchInflight = new Map<string, Promise<AcquireHit[]>>()
+
+function downloadRows(users: Awaited<ReturnType<typeof slskdDownloads>>) {
+  const albums: {
+    user: string
+    name: string
+    files: number
+    size: number
+    done: number
+    speed: number
+    status: string
+    latest: string
+  }[] = []
+  for (const user of users) {
+    for (const d of user.directories || []) {
+      const files = d.files || []
+      if (!files.length) continue
+      const states = files.map((f) => f.state.split(',').pop()?.trim() || f.state)
+      const size = files.reduce((n, f) => n + (f.size || 0), 0)
+      const done = files.reduce((n, f) => n + (f.bytesTransferred || 0), 0)
+      const speed = files.reduce((n, f) => n + (f.state === 'InProgress' || f.state.endsWith('InProgress') ? f.averageSpeed || 0 : 0), 0)
+      const latest = files
+        .map((f) => f.endedAt || f.startedAt || f.requestedAt || '')
+        .sort()
+        .at(-1) || ''
+      const name = d.directory.split(/[/\\]/).filter(Boolean).at(-1) || d.directory
+      let status = 'queued'
+      if (states.every((s) => s === 'Succeeded')) status = 'done'
+      else if (files.some((f) => f.state.includes('InProgress'))) status = 'downloading'
+      else if (
+        states.some((s) => ['Errored', 'Cancelled', 'TimedOut', 'Rejected', 'Aborted'].includes(s)) &&
+        !states.some((s) => ['Remotely', 'Locally', 'Initializing', 'Requested'].includes(s))
+      ) {
+        status = 'failed'
+      }
+      albums.push({ user: user.username, name, files: files.length, size, done, speed, status, latest })
+    }
+  }
+  const order: Record<string, number> = { downloading: 0, queued: 1, failed: 2, done: 3 }
+  albums.sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9))
+  return albums
+}
 
 export function registerAcquireRoutes(app: FastifyInstance, { authUser }: Deps) {
+  startAcquireWorker()
+
   const fail = (reply: { code: (n: number) => { send: (b: unknown) => unknown } }, err: unknown) => {
-    const status = err instanceof DashError ? err.status : 502
+    const status = err instanceof AcquireError ? err.status : 502
     return reply.code(status).send({ error: err instanceof Error ? err.message : String(err) })
   }
 
   app.get('/api/acquire/state', async (req, reply) => {
     if (!authUser(req)) return reply.code(401).send({ error: 'Unauthorized' })
-    if (!BASE) return { enabled: false }
+    if (!acquireConfigured()) return { enabled: false }
     try {
-      const s = await dash<DashState>('/api/state')
       const mb = musicbrainzBaseUrl()
+      const downloads = await slskdDownloads()
+        .then((users) => downloadRows(users).slice(0, 40))
+        .catch(() => [])
+      const wanted = lidarrWantedCount()
+      const imports = lidarrImports()
       return {
         enabled: true,
-        ts: s.ts ?? Date.now() / 1000,
-        wanted: s.wanted ?? null,
+        ts: Date.now() / 1000,
+        wanted,
         musicbrainzUrl: mb || null,
-        downloads: (s.downloads ?? []).slice(0, 40),
-        soularr: {
-          phase: s.soularr?.phase ?? 'idle',
-          current: s.soularr?.current ?? null,
-          events: (s.soularr?.events ?? []).slice(0, 15),
-        },
-        imports: (s.imports ?? []).slice(0, 15),
+        downloads,
+        soularr: acquireWorkerStatus(),
+        imports,
         requests: {
-          items: (s.requests?.items ?? []).slice(0, 50),
-          worker: s.requests?.worker
-            ? {
-                phase: s.requests.worker.phase ?? '',
-                current: s.requests.worker.current ?? null,
-                events: (s.requests.worker.events ?? []).slice(0, 10),
-              }
-            : null,
-          error: s.requests?.error ?? null,
+          items: listAcquireRequests(),
+          worker: acquireWorkerStatus(),
+          error: undefined,
         },
       }
     } catch (err) {
@@ -253,27 +236,20 @@ export function registerAcquireRoutes(app: FastifyInstance, { authUser }: Deps) 
 
   app.get('/api/acquire/search', async (req, reply) => {
     if (!authUser(req)) return reply.code(401).send({ error: 'Unauthorized' })
-    if (!BASE) return reply.code(404).send({ error: 'Music requests are not configured' })
+    if (!acquireConfigured()) return reply.code(404).send({ error: 'Music requests are not configured' })
     const parsed = searchQuery.safeParse(req.query)
     if (!parsed.success) return reply.code(400).send({ error: 'Invalid search' })
-    // Optional LAN MusicBrainz mirror (admin setting / CIRRUS_MUSICBRAINZ_URL).
-    const mb = parsed.data.kind === 'song' ? musicbrainzBaseUrl() : ''
-    const runSearch = async (timeoutMs: number) => {
-      const q = new URLSearchParams(parsed.data)
-      if (mb) q.set('mb', mb)
-      const results = await dash<unknown[]>(`/api/search?${q}`, undefined, timeoutMs)
-      return (Array.isArray(results) ? results : []) as DashHit[]
-    }
 
-    // Song search: musicdash tries the mirror and falls back to public MB itself,
-    // so one call covers both sources.
+    const runSearch = async () => searchCatalogue(parsed.data.kind, parsed.data.q, parsed.data.artist)
+
     if (parsed.data.kind === 'song') {
+      const mb = musicbrainzBaseUrl()
       const key = `${mb}|${parsed.data.q.toLowerCase()}|${parsed.data.artist.toLowerCase()}`
       const hit = songSearchCache.get(key)
       if (hit && Date.now() - hit.at < SONG_SEARCH_TTL_MS) return { results: hit.results }
       let pending = songSearchInflight.get(key)
       if (!pending) {
-        pending = runSearch(25_000)
+        pending = runSearch()
           .then(async (list) => {
             const results = list.length ? await enrichCovers(list) : list
             if (songSearchCache.size >= 200) {
@@ -297,10 +273,9 @@ export function registerAcquireRoutes(app: FastifyInstance, { authUser }: Deps) 
       }
     }
 
-    // Album/Artist go through Lidarr's metadata lookup, which intermittently 503s.
     for (let attempt = 0; ; attempt++) {
       try {
-        return { results: await runSearch(45_000) }
+        return { results: await runSearch() }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
         if (/\b503\b/.test(msg)) {
@@ -320,14 +295,11 @@ export function registerAcquireRoutes(app: FastifyInstance, { authUser }: Deps) 
   app.post('/api/acquire/request', async (req, reply) => {
     const user = authUser(req)
     if (!user) return reply.code(401).send({ error: 'Unauthorized' })
-    if (!BASE) return reply.code(404).send({ error: 'Music requests are not configured' })
+    if (!acquireConfigured()) return reply.code(404).send({ error: 'Music requests are not configured' })
     const parsed = requestBody.safeParse(req.body)
     if (!parsed.success) return reply.code(400).send({ error: 'Invalid request' })
     try {
-      const result = await dash<unknown>('/api/request', {
-        method: 'POST',
-        body: JSON.stringify(parsed.data),
-      })
+      const result = enqueueAcquireRequest(parsed.data)
       req.log.info({ user: user.username, kind: parsed.data.kind, label: parsed.data.label }, 'music request')
       return { status: 'ok', result }
     } catch (err) {

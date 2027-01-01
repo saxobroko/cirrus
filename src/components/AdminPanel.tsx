@@ -6,14 +6,16 @@ import {
   adminLibraryScan,
   adminLibraryStatus,
   adminListUsers,
+  adminProbeLidarr,
   adminProbeMusicBrainz,
+  adminProbeSlskd,
   adminPutSettings,
   adminUpdateUser,
   type AdminListUser,
   type UserRole,
 } from '../api/account'
 import { useAuthStore } from '../stores/auth'
-import { IconShield, IconUsers, IconRefresh, IconCirrusMark, IconSearch } from './Icons'
+import { IconShield, IconUsers, IconRefresh, IconCirrusMark, IconSearch, IconDownload } from './Icons'
 
 export function AdminPanel() {
   const me = useAuthStore((s) => s.user)
@@ -42,6 +44,16 @@ export function AdminPanel() {
   const [mbUrl, setMbUrl] = useState('')
   const [mbEnabled, setMbEnabled] = useState(false)
   const [mbProbe, setMbProbe] = useState<string | null>(null)
+  const [lidarrUrl, setLidarrUrl] = useState('')
+  const [lidarrApiKey, setLidarrApiKey] = useState('')
+  const [lidarrKeySet, setLidarrKeySet] = useState(false)
+  const [slskdUrl, setSlskdUrl] = useState('')
+  const [slskdApiKey, setSlskdApiKey] = useState('')
+  const [slskdKeySet, setSlskdKeySet] = useState(false)
+  const [slskdDownloadDir, setSlskdDownloadDir] = useState('')
+  const [lidarrDownloadDir, setLidarrDownloadDir] = useState('')
+  const [lidarrRootFolder, setLidarrRootFolder] = useState('')
+  const [acquireProbe, setAcquireProbe] = useState<string | null>(null)
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -61,6 +73,13 @@ export function AdminPanel() {
         const url = s.musicbrainzUrl || s.envDefaultMusicbrainzUrl || ''
         setMbUrl(url)
         setMbEnabled(Boolean(s.musicbrainzUrl || s.envDefaultMusicbrainzUrl))
+        setLidarrUrl(s.lidarrUrl || '')
+        setLidarrKeySet(Boolean(s.lidarrApiKeySet))
+        setSlskdUrl(s.slskdUrl || '')
+        setSlskdKeySet(Boolean(s.slskdApiKeySet))
+        setSlskdDownloadDir(s.slskdDownloadDir || '')
+        setLidarrDownloadDir(s.lidarrDownloadDir || '')
+        setLidarrRootFolder(s.lidarrRootFolder || '')
       } catch {
         /* settings endpoint optional on older servers */
       }
@@ -303,6 +322,172 @@ export function AdminPanel() {
         )}
       </div>
       {mbProbe && <p className="field-hint">{mbProbe}</p>}
+    </div>
+
+    <div className="prefs-card admin-panel">
+      <div className="prefs-card-head">
+        <IconDownload size={16} />
+        <h3>Admin · Get music</h3>
+      </div>
+      <p className="field-hint admin-lead">
+        Cirrus talks to Lidarr and slskd directly. Song search uses MusicBrainz;
+        album and artist search use Lidarr. Requests are added to Lidarr, grabbed
+        from Soulseek, then imported into the library.
+      </p>
+      <label className="field">
+        <span>Lidarr URL</span>
+        <input
+          type="url"
+          value={lidarrUrl}
+          onChange={(e) => setLidarrUrl(e.target.value)}
+          placeholder="http://192.168.1.20:8686"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+        />
+      </label>
+      <label className="field">
+        <span>Lidarr API key {lidarrKeySet ? '(saved)' : ''}</span>
+        <input
+          type="password"
+          value={lidarrApiKey}
+          onChange={(e) => setLidarrApiKey(e.target.value)}
+          placeholder={lidarrKeySet ? 'Leave blank to keep the saved key' : 'Lidarr Settings → General'}
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+        />
+      </label>
+      <label className="field">
+        <span>slskd URL</span>
+        <input
+          type="url"
+          value={slskdUrl}
+          onChange={(e) => setSlskdUrl(e.target.value)}
+          placeholder="http://192.168.1.20:5030"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+        />
+      </label>
+      <label className="field">
+        <span>slskd API key {slskdKeySet ? '(saved)' : ''}</span>
+        <input
+          type="password"
+          value={slskdApiKey}
+          onChange={(e) => setSlskdApiKey(e.target.value)}
+          placeholder={slskdKeySet ? 'Leave blank to keep the saved key' : 'slskd API key'}
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+        />
+      </label>
+      <label className="field">
+        <span>slskd download folder (path inside Cirrus)</span>
+        <input
+          type="text"
+          value={slskdDownloadDir}
+          onChange={(e) => setSlskdDownloadDir(e.target.value)}
+          placeholder="/downloads"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+        />
+      </label>
+      <label className="field">
+        <span>Same folder as Lidarr sees it</span>
+        <input
+          type="text"
+          value={lidarrDownloadDir}
+          onChange={(e) => setLidarrDownloadDir(e.target.value)}
+          placeholder="/downloads"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+        />
+      </label>
+      <label className="field">
+        <span>Lidarr root folder (optional)</span>
+        <input
+          type="text"
+          value={lidarrRootFolder}
+          onChange={(e) => setLidarrRootFolder(e.target.value)}
+          placeholder="Leave blank to use Lidarr’s first root folder"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+        />
+      </label>
+      <div className="prefs-actions">
+        <button
+          type="button"
+          className="btn btn-primary btn-sm"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true)
+            setError(null)
+            setMsg(null)
+            setAcquireProbe(null)
+            try {
+              const saved = await adminPutSettings({
+                lidarrUrl: lidarrUrl.trim().replace(/\/+$/, ''),
+                slskdUrl: slskdUrl.trim().replace(/\/+$/, ''),
+                slskdDownloadDir: slskdDownloadDir.trim(),
+                lidarrDownloadDir: lidarrDownloadDir.trim(),
+                lidarrRootFolder: lidarrRootFolder.trim(),
+                ...(lidarrApiKey.trim() ? { lidarrApiKey: lidarrApiKey.trim() } : {}),
+                ...(slskdApiKey.trim() ? { slskdApiKey: slskdApiKey.trim() } : {}),
+              })
+              setLidarrUrl(saved.lidarrUrl)
+              setSlskdUrl(saved.slskdUrl)
+              setLidarrKeySet(saved.lidarrApiKeySet)
+              setSlskdKeySet(saved.slskdApiKeySet)
+              setLidarrApiKey('')
+              setSlskdApiKey('')
+              setMsg(saved.acquireConfigured ? 'Get music is connected' : 'Saved. Add both API keys to enable Get music.')
+            } catch (e) {
+              setError(e instanceof Error ? e.message : String(e))
+            } finally {
+              setBusy(false)
+            }
+          }}
+        >
+          Save
+        </button>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          disabled={busy || !lidarrUrl.trim()}
+          onClick={async () => {
+            setAcquireProbe('Checking Lidarr…')
+            try {
+              const r = await adminProbeLidarr(lidarrUrl.trim().replace(/\/+$/, ''), lidarrApiKey.trim() || undefined)
+              setAcquireProbe(r.ok ? `Lidarr reachable in ${r.ms}ms` : r.error || 'Lidarr unreachable')
+            } catch (e) {
+              setAcquireProbe(e instanceof Error ? e.message : String(e))
+            }
+          }}
+        >
+          Test Lidarr
+        </button>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          disabled={busy || !slskdUrl.trim()}
+          onClick={async () => {
+            setAcquireProbe('Checking slskd…')
+            try {
+              const r = await adminProbeSlskd(slskdUrl.trim().replace(/\/+$/, ''), slskdApiKey.trim() || undefined)
+              setAcquireProbe(r.ok ? `slskd reachable in ${r.ms}ms` : r.error || 'slskd unreachable')
+            } catch (e) {
+              setAcquireProbe(e instanceof Error ? e.message : String(e))
+            }
+          }}
+        >
+          Test slskd
+        </button>
+      </div>
+      {acquireProbe && <p className="field-hint">{acquireProbe}</p>}
     </div>
 
     <div className="prefs-card admin-panel">

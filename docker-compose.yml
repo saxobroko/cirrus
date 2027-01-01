@@ -24,8 +24,14 @@ services:
       # - CIRRUS_BEETS_INBOX=/inbox
       # Run beets elsewhere instead of the bundled one:
       # - CIRRUS_BEETS_CMD=docker exec -i beets beet
-      # Optional Lidarr/Soularr "music downloads" dashboard — enables Get music
-      # - CIRRUS_MUSICDASH_URL=http://192.168.1.20:30590
+      # Optional Get music: Lidarr + slskd. Also configurable in Admin.
+      # - CIRRUS_LIDARR_URL=http://192.168.1.20:8686
+      # - CIRRUS_LIDARR_API_KEY=
+      # - CIRRUS_SLSKD_URL=http://192.168.1.20:5030
+      # - CIRRUS_SLSKD_API_KEY=
+      # Mount the slskd completed-download folder and tell Lidarr the path it sees:
+      # - CIRRUS_SLSKD_DOWNLOAD_DIR=/downloads
+      # - CIRRUS_LIDARR_DOWNLOAD_DIR=/downloads
       # Optional local MusicBrainz web service (song search). Also toggleable in Admin.
       # - CIRRUS_MUSICBRAINZ_URL=http://192.168.1.20:30600
       # Optional lrcsmith command; the library path is appended:
@@ -38,6 +44,8 @@ services:
       - ${CIRRUS_MUSIC_HOST_PATH:-./music}:/music:ro
       # Where new downloads land for "Import new music"
       # - ${CIRRUS_INBOX_HOST_PATH:-./inbox}:/inbox
+      # slskd completed downloads, if you use Get music
+      # - ${CIRRUS_SLSKD_DOWNLOAD_HOST_PATH:-./downloads}:/downloads
 
 volumes:
   cirrus-data:

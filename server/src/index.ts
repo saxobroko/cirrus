@@ -41,7 +41,9 @@ import { requestLyricsGeneration } from './library/lyrics-queue.js'
 import { diagLog, serverDiag } from './diag-log.js'
 import { registerListenRoutes } from './listen-routes.js'
 import { registerAcquireRoutes } from './acquire.js'
-import { loadAppSettings, updateAppSettings } from './app-settings.js'
+import { loadAppSettings, publicAdminSettings, updateAppSettings } from './app-settings.js'
+import { probeLidarr } from './acquire-lidarr.js'
+import { probeSlskd } from './acquire-slskd.js'
 import { registerNavidromeRoutes } from './navidrome-native.js'
 import { registerRecommendRoutes } from './recommend.js'
 import { insertListens, setPlayingNow } from './listens.js'
@@ -575,36 +577,118 @@ async function main() {
   app.get('/api/admin/settings', async (req, reply) => {
     const admin = requireAdmin(req)
     if ('error' in admin) return reply.code(admin.status).send({ error: admin.error })
-    const s = loadAppSettings()
-    return {
-      musicbrainzUrl: s.musicbrainzUrl,
-      musicdashConfigured: Boolean((process.env.CIRRUS_MUSICDASH_URL || '').trim()),
-      envDefaultMusicbrainzUrl: (process.env.CIRRUS_MUSICBRAINZ_URL || '').trim().replace(/\/+$/, '') || null,
-    }
+    return publicAdminSettings()
   })
 
   app.put('/api/admin/settings', async (req, reply) => {
     const admin = requireAdmin(req)
     if ('error' in admin) return reply.code(admin.status).send({ error: admin.error })
+    const optionalUrl = z
+      .string()
+      .trim()
+      .max(300)
+      .refine((v) => !v || /^https?:\/\/[^\s]+$/i.test(v), 'Must be empty or an http(s) URL')
     const parsed = z
       .object({
-        musicbrainzUrl: z
-          .string()
-          .trim()
-          .max(300)
-          .refine(
-            (v) => !v || /^https?:\/\/[^\s]+$/i.test(v),
-            'Must be empty or an http(s) URL',
-          ),
+        musicbrainzUrl: optionalUrl.optional(),
+        lidarrUrl: optionalUrl.optional(),
+        lidarrApiKey: z.string().max(200).optional(),
+        slskdUrl: optionalUrl.optional(),
+        slskdApiKey: z.string().max(200).optional(),
+        slskdDownloadDir: z.string().trim().max(500).optional(),
+        lidarrDownloadDir: z.string().trim().max(500).optional(),
+        lidarrRootFolder: z.string().trim().max(500).optional(),
+        qualityProfileId: z.number().int().min(0).optional(),
+        metadataProfileId: z.number().int().min(0).optional(),
       })
       .safeParse(req.body)
     if (!parsed.success) {
       return reply.code(400).send({ error: parsed.error.issues[0]?.message || 'Invalid settings' })
     }
-    const s = updateAppSettings({
-      musicbrainzUrl: parsed.data.musicbrainzUrl.replace(/\/+$/, ''),
-    })
-    return { musicbrainzUrl: s.musicbrainzUrl }
+    const patch: {
+      musicbrainzUrl?: string
+      lidarrUrl?: string
+      lidarrApiKey?: string
+      slskdUrl?: string
+      slskdApiKey?: string
+      slskdDownloadDir?: string
+      lidarrDownloadDir?: string
+      lidarrRootFolder?: string
+      qualityProfileId?: number
+      metadataProfileId?: number
+    } = {}
+    if (parsed.data.musicbrainzUrl !== undefined) {
+      patch.musicbrainzUrl = parsed.data.musicbrainzUrl.replace(/\/+$/, '')
+    }
+    if (parsed.data.lidarrUrl !== undefined) patch.lidarrUrl = parsed.data.lidarrUrl.replace(/\/+$/, '')
+    if (parsed.data.slskdUrl !== undefined) patch.slskdUrl = parsed.data.slskdUrl.replace(/\/+$/, '')
+    if (parsed.data.lidarrApiKey !== undefined && parsed.data.lidarrApiKey.trim()) {
+      patch.lidarrApiKey = parsed.data.lidarrApiKey.trim()
+    }
+    if (parsed.data.slskdApiKey !== undefined && parsed.data.slskdApiKey.trim()) {
+      patch.slskdApiKey = parsed.data.slskdApiKey.trim()
+    }
+    if (parsed.data.slskdDownloadDir !== undefined) patch.slskdDownloadDir = parsed.data.slskdDownloadDir
+    if (parsed.data.lidarrDownloadDir !== undefined) patch.lidarrDownloadDir = parsed.data.lidarrDownloadDir
+    if (parsed.data.lidarrRootFolder !== undefined) patch.lidarrRootFolder = parsed.data.lidarrRootFolder
+    if (parsed.data.qualityProfileId !== undefined) patch.qualityProfileId = parsed.data.qualityProfileId
+    if (parsed.data.metadataProfileId !== undefined) patch.metadataProfileId = parsed.data.metadataProfileId
+    updateAppSettings(patch)
+    return publicAdminSettings()
+  })
+
+  app.post('/api/admin/settings/lidarr-probe', async (req, reply) => {
+    const admin = requireAdmin(req)
+    if ('error' in admin) return reply.code(admin.status).send({ error: admin.error })
+    const parsed = z
+      .object({
+        url: z.string().trim().max(300).refine((v) => /^https?:\/\/[^\s]+$/i.test(v), 'Must be an http(s) URL'),
+        apiKey: z.string().trim().max(200).optional(),
+      })
+      .safeParse(req.body)
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.issues[0]?.message || 'Invalid Lidarr settings' })
+    }
+    const key = parsed.data.apiKey || loadAppSettings().lidarrApiKey
+    if (!key) return reply.code(400).send({ error: 'Lidarr API key required' })
+    const t0 = Date.now()
+    try {
+      await probeLidarr(parsed.data.url, key)
+      return { ok: true, ms: Date.now() - t0 }
+    } catch (err) {
+      return reply.code(502).send({
+        ok: false,
+        ms: Date.now() - t0,
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
+  })
+
+  app.post('/api/admin/settings/slskd-probe', async (req, reply) => {
+    const admin = requireAdmin(req)
+    if ('error' in admin) return reply.code(admin.status).send({ error: admin.error })
+    const parsed = z
+      .object({
+        url: z.string().trim().max(300).refine((v) => /^https?:\/\/[^\s]+$/i.test(v), 'Must be an http(s) URL'),
+        apiKey: z.string().trim().max(200).optional(),
+      })
+      .safeParse(req.body)
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.issues[0]?.message || 'Invalid slskd settings' })
+    }
+    const key = parsed.data.apiKey || loadAppSettings().slskdApiKey
+    if (!key) return reply.code(400).send({ error: 'slskd API key required' })
+    const t0 = Date.now()
+    try {
+      await probeSlskd(parsed.data.url, key)
+      return { ok: true, ms: Date.now() - t0 }
+    } catch (err) {
+      return reply.code(502).send({
+        ok: false,
+        ms: Date.now() - t0,
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
   })
 
   app.post('/api/admin/settings/musicbrainz-probe', async (req, reply) => {

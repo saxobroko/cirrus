@@ -57,7 +57,7 @@ const MISSING_DEBOUNCE_MS = 600
 
 type MissingLabels = { title: string; sub: string; artist: string; album: string }
 
-/** musicdash sub: `has "Track" · Artist · Single · 2024` → song-like title/sub */
+/** catalogue sub: `has "Track" · Artist · Single · 2024` → song-like title/sub */
 function missingHitLabels(item: AcquireResult): MissingLabels {
   const m = /^has "([^"]+)"\s*·\s*(.+)$/.exec(item.sub || '')
   if (m) {

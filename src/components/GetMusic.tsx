@@ -166,7 +166,7 @@ function DownloadRow({ d }: { d: AcquireDownload }) {
   )
 }
 
-/** Search MusicBrainz/Lidarr and send priority requests to the NAS download stack */
+/** Search MusicBrainz/Lidarr and queue Soulseek downloads through the Cirrus server */
 export function GetMusic() {
   const viewParam = useLibraryStore((s) => s.viewParam)
   const toast = useToastStore((s) => s.show)
@@ -300,9 +300,8 @@ export function GetMusic() {
             <h3>Get music</h3>
           </div>
           <p className="field-hint acq-hint">
-            Music requests aren&apos;t set up on this Cirrus server. Set{' '}
-            <code>CIRRUS_MUSICDASH_URL</code> to the downloads dashboard (for example{' '}
-            <code>http://192.168.1.20:30590</code>) and restart Cirrus.
+            Music requests aren&apos;t set up on this Cirrus server. An admin can
+            connect Lidarr and slskd under You → Admin · Get music.
           </p>
         </div>
       </section>
@@ -510,7 +509,7 @@ export function GetMusic() {
             )}
           </div>
           <p className="field-hint acq-hint">
-            Soularr is {state.soularr.phase === 'idle' ? 'idle' : state.soularr.phase}
+            Downloader is {state.soularr.phase === 'idle' ? 'idle' : state.soularr.phase}
             {state.soularr.current ? ` · ${state.soularr.current}` : ''}
             {state.wanted != null ? ` · ${state.wanted.toLocaleString()} albums wanted` : ''}
           </p>

@@ -70,6 +70,7 @@ Shots use the copyright-safe demo library (fictional artists and original covers
 - **OpenSubsonic / Subsonic / Navidrome** compatible REST API
 - **Cloudflare Zero Trust** modes (service token, JWT, custom headers)
 - Liked songs, playlists, unlimited autoplay, lyrics enrichment (self-hosted LRCLIB + public fallback)
+- **Get music** — optional Lidarr + slskd requests from the Cirrus UI
 - Docker image with volume for user data
 - **Progressive Web App (PWA)** — install to iPhone/Android home screen for an app-like experience
 
@@ -171,6 +172,67 @@ environment:
   # - CIRRUS_ADMIN_USER=admin
   # - CIRRUS_ADMIN_PASSWORD=long-password
 ```
+
+### Optional integrations
+
+Cirrus runs without these. Turn on only what you already host.
+
+| Integration | What it does | How to connect |
+|---|---|---|
+| **Lidarr + slskd** | Get music: search, request, Soulseek download, Lidarr import | Admin · Get music, or `CIRRUS_LIDARR_URL` + `CIRRUS_LIDARR_API_KEY` and `CIRRUS_SLSKD_URL` + `CIRRUS_SLSKD_API_KEY` |
+| **MusicBrainz** | Song catalogue for Get music | Public musicbrainz.org by default. Admin · MusicBrainz or `CIRRUS_MUSICBRAINZ_URL` for a LAN mirror |
+| **LRCLIB** | Synced lyrics | `CIRRUS_LRCLIB_URL` (falls back to public lrclib.net) |
+| **beets** | Tag, ReplayGain, MusicBrainz match, inbox import | Bundled in the Docker image. Mount music writable. Optional `CIRRUS_BEETS_INBOX` |
+| **lrcsmith** | Generate missing synced lyrics | `CIRRUS_LRCSMITH_CMD`, or a queue dir plus a separate GPU worker |
+| **DLNA** | Cast to LAN renderers | SSDP, plus `CIRRUS_RENDERERS` when multicast cannot leave the container |
+
+#### Get music (Lidarr + slskd)
+
+Cirrus talks to Lidarr and slskd itself. You do not need a separate downloads dashboard.
+
+1. Run Lidarr and slskd on the same LAN as Cirrus. slskd must be logged into Soulseek.
+2. Mount slskd’s completed-download folder into the Cirrus container, for example `/downloads`.
+3. In Lidarr, make sure that same folder is visible (the path Lidarr uses can differ from the Cirrus mount).
+4. Open **You → Admin · Get music**. Enter the Lidarr URL and API key, the slskd URL and API key, the Cirrus download path, and the Lidarr download path. Save, then use **Test**.
+5. Users request songs, albums, or artists from **Get music**. Cirrus adds the release to Lidarr, searches Soulseek, downloads through slskd, and asks Lidarr to import.
+
+Env vars for a compose install:
+
+```yaml
+environment:
+  - CIRRUS_LIDARR_URL=http://192.168.1.20:8686
+  - CIRRUS_LIDARR_API_KEY=...
+  - CIRRUS_SLSKD_URL=http://192.168.1.20:5030
+  - CIRRUS_SLSKD_API_KEY=...
+  - CIRRUS_SLSKD_DOWNLOAD_DIR=/downloads
+  - CIRRUS_LIDARR_DOWNLOAD_DIR=/downloads
+volumes:
+  - /path/to/slskd/downloads:/downloads
+```
+
+Song search uses MusicBrainz and returns the albums or singles that contain the track. Album and artist search uses Lidarr. Artist requests queue missing Lidarr albums of type Album or EP.
+
+A background Soularr (or Lidarr + torrent client) setup can still fill Lidarr’s wanted list. Get music does not require Soularr.
+
+#### MusicBrainz
+
+Get music song search hits MusicBrainz. The public API is rate-limited. If you run a local MusicBrainz Docker mirror, set it under **You → Admin · MusicBrainz** or `CIRRUS_MUSICBRAINZ_URL`. Leave it off to use musicbrainz.org.
+
+Library tools (beets) also match files against MusicBrainz.
+
+#### Lyrics (LRCLIB and lrcsmith)
+
+Cirrus looks for embedded or sidecar lyrics, then a self-hosted LRCLIB if `CIRRUS_LRCLIB_URL` is set, then public lrclib.net.
+
+If a track still has no synced lyrics, Cirrus can queue it for lrcsmith. Point `CIRRUS_LRCSMITH_CMD` at a command that accepts the library path, or set `CIRRUS_LRCSMITH_QUEUE_DIR` and run a worker that drains that folder.
+
+#### Library tools (beets)
+
+The official image includes beets. Mount the music volume writable and open **You → Admin · library tools**. Inbox import needs `CIRRUS_BEETS_INBOX` (default `/inbox`). To run beets outside the container, set `CIRRUS_BEETS_CMD`.
+
+#### DLNA
+
+Cirrus can discover renderers over SSDP. Bridged Docker often blocks multicast, so list receiver IPs in `CIRRUS_RENDERERS`. Set `CIRRUS_LAN_URL` to a URL the renderer can use to fetch the stream.
 
 ### Cirrus as a Navidrome alternative
 
