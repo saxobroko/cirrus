@@ -51,8 +51,14 @@ function resistedX(x: number): number {
   return track + overflow * 0.2
 }
 
+function setSwipeDragging(on: boolean) {
+  if (typeof document === 'undefined') return
+  document.documentElement.classList.toggle('swipe-back-dragging', on)
+}
+
 /** Drop swipe styles before the browser paints the previous view (useLayoutEffect). */
 export function clearSwipeBackStyles(root: HTMLElement | null) {
+  setSwipeDragging(false)
   if (!root) return
   root.style.transition = 'none'
   root.style.transform = ''
@@ -85,6 +91,9 @@ function commitWithGhost(root: HTMLElement, held: number, velocity: number, onBa
   // Prefer a longer settle over a snappy flick — reads smoother on ProMotion
   const speed = Math.max(velocity > COMMIT_VELOCITY ? velocity * 0.85 : 780, 620)
   const ms = Math.min(480, Math.max(360, ((target - held) / speed) * 1000))
+  const wash = getComputedStyle(document.documentElement)
+    .getPropertyValue('--app-wash')
+    .trim()
 
   ghost.style.cssText = [
     'position:fixed',
@@ -105,12 +114,14 @@ function commitWithGhost(root: HTMLElement, held: number, velocity: number, onBa
     'box-shadow:-14px 0 48px rgba(0,0,0,0.4)',
     'border-radius:0',
     'overflow:hidden',
-    'background:var(--bg,#05070d)',
+    `background:${wash || 'var(--bg,#05070d)'}`,
   ].join(';')
 
   document.body.appendChild(ghost)
 
-  // Reset the live pane under the ghost (still covered)
+  // Reset the live pane under the ghost (still covered). Drop dragging first
+  // so the previous page can restore header frost as soon as it paints.
+  setSwipeDragging(false)
   clearSwipeBackStyles(root)
 
   // Flush layout, then start the slide on the compositor before React navigates.
@@ -180,6 +191,7 @@ export function useSwipeBack(
     let committing = false
 
     const clearTransform = () => {
+      setSwipeDragging(false)
       root.style.transition = ''
       root.style.transform = ''
       root.style.removeProperty('--swipe-back')
@@ -253,6 +265,7 @@ export function useSwipeBack(
         root.classList.add('swipe-back-active')
         root.dataset.swipeBack = 'active'
         root.style.transition = 'none'
+        setSwipeDragging(true)
       }
 
       d.x = dx
@@ -296,6 +309,7 @@ export function useSwipeBack(
     root.addEventListener('touchcancel', onEnd, { capture: true })
     return () => {
       clearTransform()
+      setSwipeDragging(false)
       document.querySelectorAll('.swipe-back-ghost').forEach((n) => n.remove())
       window.removeEventListener('orientationchange', onOrient)
       root.removeEventListener('touchstart', onStart, true)

@@ -565,7 +565,7 @@
 }
 .swipe-back-ghost {
   /* Live clone of the outgoing page — slides off while previous view sits underneath */
-  background: var(--bg, #05070d) !important;
+  background: var(--app-wash, var(--bg, #05070d)) !important;
   /* Keep the layer on the compositor; child motion would fight the slide */
   -webkit-transform: translateZ(0);
   transform: translateZ(0);
@@ -575,6 +575,24 @@
   animation: none !important;
   /* Don't let nested transitions steal frames from the ghost transform */
   transition: none !important;
+}
+/* Transformed panes kill backdrop-filter in WKWebView — freeze a wash frost
+   for the drag so the header does not unblur, then snap back. */
+html.swipe-back-dragging .main-header::before,
+.swipe-back-ghost .main-header::before {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--app-wash, #1c1c1e) 78%, transparent) 0%,
+    color-mix(in srgb, var(--app-wash, #1c1c1e) 42%, transparent) 55%,
+    transparent 100%
+  );
+}
+html.swipe-back-dragging .glass-round,
+.swipe-back-ghost .glass-round {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .main-pane > .main-header {
@@ -772,16 +790,27 @@
     transform var(--dur-fast) var(--ease-out);
 }
 
-/* After edge-swipe back, home remounts under the ghost — don't re-blur covers */
-html.swipe-back-settle .cover-art--lowres,
-html.swipe-back-settle .cover-art--ready {
+/* After edge-swipe back, home remounts under the ghost — don't re-blur covers.
+   Leave the full-page wash alone: it uses CoverArt too, and wiping its filter
+   unblurs the backdrop, then dropping translate(-50%, -50%) jumps it. */
+html.swipe-back-settle .cover-art--lowres:not(.app-dynamic-cover-img),
+html.swipe-back-settle .cover-art--ready:not(.app-dynamic-cover-img) {
   filter: none !important;
   transform: none !important;
   transition: none !important;
 }
 html.swipe-back-settle .album-card,
 html.swipe-back-settle .rail-card,
-html.swipe-back-settle .rail-song {
+html.swipe-back-settle .rail-song,
+html.swipe-back-settle .you-page > *,
+html.swipe-back-settle .you-avatar,
+html.swipe-back-settle .prefs-card-head > svg,
+html.swipe-back-settle .page-anim--forward > .content-section,
+html.swipe-back-settle .page-anim--back > .content-section,
+html.swipe-back-settle .page-anim--forward > section:not(.home-hero),
+html.swipe-back-settle .page-anim--back > section:not(.home-hero),
+html.swipe-back-settle .page-anim--forward > .home-feed > *,
+html.swipe-back-settle .page-anim--back > .home-feed > * {
   animation: none !important;
 }
 
@@ -1926,6 +1955,7 @@ input[type='range']::-moz-range-thumb {
   .mobile-page-title {
     display: block;
     flex: 1;
+    min-width: 0;
   }
 
   .mobile-page-title h1 {
@@ -2792,6 +2822,9 @@ html.dynamic-theme .mobile-nav {
   overflow: hidden;
   background-color: var(--app-wash, #6e655e);
   transition: background-color var(--dur-theme) var(--ease-out);
+  /* Own compositor layer so a transforming main-pane cannot drop the cover blur */
+  transform: translateZ(0);
+  -webkit-transform: translateZ(0);
 }
 
 html.cover-bg,
@@ -3416,16 +3449,17 @@ html.cover-bg .app-shell {
   padding: 0.2rem;
   margin: 0.15rem 0 0.35rem;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
+  background: color-mix(in srgb, var(--bg-elevated) 94%, var(--bg));
   border: 1px solid var(--border);
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
+  /* Scroller already pads by the overlay header; top: 0 docks under it. */
   position: sticky;
-  top: calc(var(--main-header-h, 3.5rem) + 0.25rem);
-  z-index: 5;
-  backdrop-filter: blur(14px) saturate(1.2);
-  -webkit-backdrop-filter: blur(14px) saturate(1.2);
+  top: 0;
+  z-index: 6;
+  backdrop-filter: blur(18px) saturate(1.3);
+  -webkit-backdrop-filter: blur(18px) saturate(1.3);
 }
 
 .settings-tabs::-webkit-scrollbar {
@@ -11960,6 +11994,14 @@ button.np-meta-link:active {
   display: none;
 }
 
+.main-header-actions {
+  display: flex;
+  gap: 0.45rem;
+  flex-shrink: 0;
+  margin-left: auto;
+  align-items: center;
+}
+
 /* Search empty-state browse cards (Home tile language on all breakpoints). */
 .search-shortcuts .home-tiles {
   display: grid;
@@ -14620,8 +14662,9 @@ button.np-meta-link:active {
   .settings-tabs {
     margin: 0.85rem 1rem 0.35rem;
     padding: 0.25rem;
-    background: var(--surface-1);
+    background: color-mix(in srgb, var(--app-wash, var(--bg-elevated)) 38%, #000);
     border-color: var(--hairline);
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.32);
   }
 
   .settings-tab {

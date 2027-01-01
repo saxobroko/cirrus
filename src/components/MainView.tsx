@@ -98,6 +98,7 @@ import { ListenHistoryPage } from './ListenHistoryPage'
 import { ListenHistorySettings } from './ListenHistorySettings'
 import { LibraryTools } from './LibraryTools'
 import { GetMusic } from './GetMusic'
+import { GetMusicSettings } from './GetMusicSettings'
 import { normalizeLbUser } from '../api/listenbrainz'
 import { canGoBack, takeNavDirection, takeSkipPageAnim } from '../lib/nav-history'
 import { clearSwipeBackStyles, useSwipeBack } from '../lib/use-swipe-back'
@@ -133,6 +134,7 @@ import {
   IconMusic,
   IconMore,
   IconChevronRight,
+  IconSettings,
 } from './Icons'
 import { BottomSheet } from './BottomSheet'
 
@@ -156,6 +158,27 @@ const ALBUM_SORTS: { id: AlbumSortId; label: string }[] = [
 ]
 
 const SLEEP_OPTIONS: SleepMinutes[] = [0, 5, 15, 30, 45, 60, 90]
+
+/** Pushed pages: header Back + edge swipe returns to the previous view. */
+const NESTED_VIEWS = new Set([
+  'album',
+  'artist',
+  'playlist',
+  'genre',
+  'forYou',
+  'discover',
+  'rateSwipe',
+  'rediscoverSongs',
+  'dailyMix',
+  'moods',
+  'moodMix',
+  'listens',
+  'libraryTools',
+  'libraryHealth',
+  'history',
+  'getMusic',
+  'getMusicSettings',
+])
 
 const REPLAY_GAIN_DB_STEPS = Array.from({ length: 31 }, (_, i) => 15 - i)
 
@@ -363,19 +386,7 @@ export function MainView() {
   const headerRef = useRef<HTMLElement>(null)
   const goBackRef = useRef(() => {})
   const swipeBackEnabled =
-    view === 'album' ||
-    view === 'artist' ||
-    view === 'playlist' ||
-    view === 'genre' ||
-    view === 'forYou' ||
-    view === 'discover' ||
-    view === 'rateSwipe' ||
-    view === 'rediscoverSongs' ||
-    view === 'dailyMix' ||
-    view === 'moods' ||
-    view === 'moodMix' ||
-    view === 'listens' ||
-    view === 'libraryTools'
+    NESTED_VIEWS.has(view) || (view === 'settings' && canGoBack())
   useSwipeBack(paneRef, () => goBackRef.current(), swipeBackEnabled)
   useLayoutEffect(() => {
     const pane = paneRef.current
@@ -387,7 +398,7 @@ export function MainView() {
     const ro = new ResizeObserver(sync)
     ro.observe(header)
     return () => ro.disconnect()
-  }, [])
+  }, [view])
   const [displayNameDraft, setDisplayNameDraft] = useState(prefs.displayName)
   const [lbDraft, setLbDraft] = useState(prefs.listenbrainzUser)
   const [pwCurrent, setPwCurrent] = useState('')
@@ -524,6 +535,11 @@ export function MainView() {
       'dailyMix',
       'moodMix',
       'listens',
+      'libraryTools',
+      'libraryHealth',
+      'history',
+      'getMusic',
+      'getMusicSettings',
     ])
     const listViews = new Set([
       'albums',
@@ -536,7 +552,7 @@ export function MainView() {
       'search',
       'downloads',
       'stats',
-      'getMusic',
+      'settings',
     ])
     let dir: 'forward' | 'back' = 'forward'
     if (historyDir === 'back') dir = 'back'
@@ -616,6 +632,18 @@ export function MainView() {
       navigate('stats')
       return
     }
+    if (view === 'getMusicSettings') {
+      navigate('getMusic')
+      return
+    }
+    if (view === 'getMusic') {
+      navigate('settings')
+      return
+    }
+    if (view === 'history' || view === 'libraryHealth' || view === 'settings') {
+      navigate('home')
+      return
+    }
     navigate(
       view === 'album'
         ? 'albums'
@@ -653,19 +681,7 @@ export function MainView() {
         className={`main-header${view === 'search' ? ' main-header--search' : ''}`}
         ref={headerRef}
       >
-        {(view === 'album' ||
-          view === 'artist' ||
-          view === 'playlist' ||
-          view === 'genre' ||
-          view === 'forYou' ||
-          view === 'discover' ||
-          view === 'rateSwipe' ||
-          view === 'rediscoverSongs' ||
-          view === 'dailyMix' ||
-          view === 'moods' ||
-          view === 'moodMix' ||
-          view === 'listens' ||
-          view === 'libraryTools') && (
+        {(NESTED_VIEWS.has(view) || (view === 'settings' && canGoBack())) && (
           <button
             type="button"
             className="btn btn-ghost btn-sm back-btn"
@@ -827,12 +843,30 @@ export function MainView() {
             <h1>Get music</h1>
           </div>
         )}
+        {view === 'getMusicSettings' && (
+          <div className="mobile-page-title">
+            <h1>Get music settings</h1>
+          </div>
+        )}
         {view === 'libraryHealth' && (
           <div className="mobile-page-title">
             <h1>Library health</h1>
           </div>
         )}
         {headerSearch}
+        {view === 'getMusic' && user?.isAdmin && (
+          <div className="main-header-actions">
+            <button
+              type="button"
+              className="glass-round"
+              onClick={() => navigate('getMusicSettings')}
+              aria-label="Get music settings"
+              title="Get music settings"
+            >
+              <IconSettings size={18} />
+            </button>
+          </div>
+        )}
       </header>
 
       <main className={`main-view page-anim page-anim--${pageAnim}`}>
@@ -1632,6 +1666,8 @@ export function MainView() {
       {view === 'libraryTools' && !direct && user?.isAdmin && <LibraryTools />}
 
       {view === 'getMusic' && !direct && <GetMusic />}
+
+      {view === 'getMusicSettings' && !direct && user?.isAdmin && <GetMusicSettings />}
 
       {view === 'history' && (
         <section className="content-section">

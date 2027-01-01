@@ -89,6 +89,7 @@ export type ViewId =
   | 'moods'
   | 'moodMix'
   | 'getMusic'
+  | 'getMusicSettings'
 
 export type MixStatus = 'idle' | 'ok' | 'needsRatings' | 'unavailable'
 

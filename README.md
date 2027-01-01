@@ -179,8 +179,8 @@ Cirrus runs without these. Turn on only what you already host.
 
 | Integration | What it does | How to connect |
 |---|---|---|
-| **Lidarr + slskd** | Get music: search, request, Soulseek download, Lidarr import | Admin · Get music, or `CIRRUS_LIDARR_URL` + `CIRRUS_LIDARR_API_KEY` and `CIRRUS_SLSKD_URL` + `CIRRUS_SLSKD_API_KEY` |
-| **MusicBrainz** | Song catalogue for Get music | Public musicbrainz.org by default. Admin · MusicBrainz or `CIRRUS_MUSICBRAINZ_URL` for a LAN mirror |
+| **Lidarr + slskd** | Get music: search, request, Soulseek download, Lidarr import | Get music settings, or `CIRRUS_LIDARR_URL` + `CIRRUS_LIDARR_API_KEY` and `CIRRUS_SLSKD_URL` + `CIRRUS_SLSKD_API_KEY` |
+| **MusicBrainz** | Song catalogue for Get music | Public musicbrainz.org by default. Get music settings or `CIRRUS_MUSICBRAINZ_URL` for a LAN mirror |
 | **LRCLIB** | Synced lyrics | `CIRRUS_LRCLIB_URL` (falls back to public lrclib.net) |
 | **beets** | Tag, ReplayGain, MusicBrainz match, inbox import | Bundled in the Docker image. Mount music writable. Optional `CIRRUS_BEETS_INBOX` |
 | **lrcsmith** | Generate missing synced lyrics | `CIRRUS_LRCSMITH_CMD`, or a queue dir plus a separate GPU worker |
@@ -193,7 +193,7 @@ Cirrus talks to Lidarr and slskd itself. You do not need a separate downloads da
 1. Run Lidarr and slskd on the same LAN as Cirrus. slskd must be logged into Soulseek.
 2. Mount slskd’s completed-download folder into the Cirrus container, for example `/downloads`.
 3. In Lidarr, make sure that same folder is visible (the path Lidarr uses can differ from the Cirrus mount).
-4. Open **You → Admin · Get music**. Enter the Lidarr URL and API key, the slskd URL and API key, the Cirrus download path, and the Lidarr download path. Save, then use **Test**.
+4. Open **Get music**, tap the settings button, and enter the Lidarr URL and API key, the slskd URL and API key, the Cirrus download path, and the Lidarr download path. Save, then use **Test**.
 5. Users request songs, albums, or artists from **Get music**. Cirrus adds the release to Lidarr, searches Soulseek, downloads through slskd, and asks Lidarr to import.
 
 Env vars for a compose install:
@@ -216,7 +216,7 @@ A background Soularr (or Lidarr + torrent client) setup can still fill Lidarr’
 
 #### MusicBrainz
 
-Get music song search hits MusicBrainz. The public API is rate-limited. If you run a local MusicBrainz Docker mirror, set it under **You → Admin · MusicBrainz** or `CIRRUS_MUSICBRAINZ_URL`. Leave it off to use musicbrainz.org.
+Get music song search hits MusicBrainz. The public API is rate-limited. If you run a local MusicBrainz Docker mirror, set it under **Get music → Get music settings** or `CIRRUS_MUSICBRAINZ_URL`. Leave it off to use musicbrainz.org.
 
 Library tools (beets) also match files against MusicBrainz.
 

@@ -301,7 +301,7 @@ export function GetMusic() {
           </div>
           <p className="field-hint acq-hint">
             Music requests aren&apos;t set up on this Cirrus server. An admin can
-            connect Lidarr and slskd under You → Admin · Get music.
+            connect Lidarr and slskd from Get music settings.
           </p>
         </div>
       </section>

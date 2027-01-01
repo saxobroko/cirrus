@@ -96,6 +96,7 @@ function isSlotActive(
     )
   if (slot === 'search') return view === 'search'
   if (slot === 'settings') return view === 'settings' || view === 'libraryTools'
+  if (slot === 'getMusic') return view === 'getMusic' || view === 'getMusicSettings'
   // Fallback: treat library-ish slots as active for their subtree
   if (meta.view && isLibrarySubtree(view) && view === meta.view) return true
   return view === meta.view

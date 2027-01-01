@@ -66,6 +66,7 @@ function isActive(id: ViewId, view: ViewId): boolean {
   if (id === 'genres') return view === 'genre'
   if (id === 'moods') return view === 'moodMix'
   if (id === 'stats') return view === 'listens'
+  if (id === 'getMusic') return view === 'getMusicSettings'
   return false
 }
 
