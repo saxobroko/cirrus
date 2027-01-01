@@ -267,6 +267,7 @@ export type AdminAppSettings = {
   qualityProfileId: number
   metadataProfileId: number
   acquireConfigured: boolean
+  acquireGrabber?: 'slskd' | 'lidarr'
 }
 
 export type AdminSettingsPatch = {

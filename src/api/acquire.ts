@@ -74,6 +74,8 @@ export type AcquireState =
       enabled: true
       ts: number
       wanted: number | null
+      /** slskd when Soulseek is configured, otherwise Lidarr download clients */
+      grabber?: 'slskd' | 'lidarr'
       /** Local MusicBrainz mirror when configured in Admin settings */
       musicbrainzUrl?: string | null
       downloads: AcquireDownload[]

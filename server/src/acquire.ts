@@ -1,9 +1,9 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
-import { acquireConfigured, musicbrainzBaseUrl } from './app-settings.js'
+import { acquireConfigured, acquireGrabber, musicbrainzBaseUrl } from './app-settings.js'
 import type { UserRecord } from './db.js'
 import { AcquireError } from './acquire-http.js'
-import { lidarrImports, lidarrWantedCount } from './acquire-lidarr.js'
+import { lidarrImports, lidarrQueueDownloads, lidarrWantedCount } from './acquire-lidarr.js'
 import { searchCatalogue, type AcquireHit } from './acquire-search.js'
 import { slskdDownloads } from './acquire-slskd.js'
 import {
@@ -14,8 +14,8 @@ import {
 } from './acquire-worker.js'
 
 /**
- * Get music talks to Lidarr and slskd directly. Search, the request queue,
- * Soulseek grabs, and Lidarr import all run inside the Cirrus server.
+ * Get music talks to Lidarr directly, and to slskd when Soulseek is configured.
+ * Lidarr-only setups use Lidarr’s own download clients.
  */
 
 type Deps = {
@@ -210,15 +210,20 @@ export function registerAcquireRoutes(app: FastifyInstance, { authUser }: Deps) 
     if (!acquireConfigured()) return { enabled: false }
     try {
       const mb = musicbrainzBaseUrl()
-      const downloads = await slskdDownloads()
-        .then((users) => downloadRows(users).slice(0, 40))
-        .catch(() => [])
+      const grabber = acquireGrabber()
+      const downloads =
+        grabber === 'slskd'
+          ? await slskdDownloads()
+              .then((users) => downloadRows(users).slice(0, 40))
+              .catch(() => [])
+          : await lidarrQueueDownloads()
       const wanted = lidarrWantedCount()
       const imports = lidarrImports()
       return {
         enabled: true,
         ts: Date.now() / 1000,
         wanted,
+        grabber,
         musicbrainzUrl: mb || null,
         downloads,
         soularr: acquireWorkerStatus(),

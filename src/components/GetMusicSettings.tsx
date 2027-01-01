@@ -147,12 +147,12 @@ export function GetMusicSettings() {
       <div className="prefs-card admin-panel">
         <div className="prefs-card-head">
           <IconDownload size={16} />
-          <h3>Lidarr and slskd</h3>
+          <h3>Lidarr</h3>
         </div>
         <p className="field-hint admin-lead">
-          Cirrus talks to Lidarr and slskd directly. Song search uses MusicBrainz;
-          album and artist search use Lidarr. Requests are added to Lidarr, grabbed
-          from Soulseek, then imported into the library.
+          Lidarr URL and API key are enough. Cirrus adds the request to Lidarr and
+          asks Lidarr to search with its own download clients (qBittorrent, SABnzbd,
+          and similar). Add slskd if you want Cirrus to grab from Soulseek instead.
         </p>
         <label className="field">
           <span>Lidarr URL</span>
@@ -179,7 +179,7 @@ export function GetMusicSettings() {
           />
         </label>
         <label className="field">
-          <span>slskd URL</span>
+          <span>slskd URL (optional)</span>
           <input
             type="url"
             value={slskdUrl}
@@ -191,7 +191,7 @@ export function GetMusicSettings() {
           />
         </label>
         <label className="field">
-          <span>slskd API key {slskdKeySet ? '(saved)' : ''}</span>
+          <span>slskd API key (optional) {slskdKeySet ? '(saved)' : ''}</span>
           <input
             type="password"
             value={slskdApiKey}
@@ -203,7 +203,7 @@ export function GetMusicSettings() {
           />
         </label>
         <label className="field">
-          <span>slskd download folder (path inside Cirrus)</span>
+          <span>slskd download folder (Soulseek path, optional)</span>
           <input
             type="text"
             value={slskdDownloadDir}
@@ -215,7 +215,7 @@ export function GetMusicSettings() {
           />
         </label>
         <label className="field">
-          <span>Same folder as Lidarr sees it</span>
+          <span>Same Soulseek folder as Lidarr sees it</span>
           <input
             type="text"
             value={lidarrDownloadDir}
@@ -264,7 +264,13 @@ export function GetMusicSettings() {
                 setSlskdKeySet(saved.slskdApiKeySet)
                 setLidarrApiKey('')
                 setSlskdApiKey('')
-                setMsg(saved.acquireConfigured ? 'Get music is connected' : 'Saved. Add both API keys to enable Get music.')
+                setMsg(
+                  saved.acquireConfigured
+                    ? saved.acquireGrabber === 'lidarr'
+                      ? 'Get music is connected through Lidarr'
+                      : 'Get music is connected through Lidarr and Soulseek'
+                    : 'Saved. Add the Lidarr API key to enable Get music.',
+                )
               } catch (e) {
                 setError(e instanceof Error ? e.message : String(e))
               } finally {

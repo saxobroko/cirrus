@@ -2331,7 +2331,7 @@ export function MainView() {
               >
                 <div className="prefs-label">
                   <strong>Request songs, albums & artists</strong>
-                  <span>Lidarr + Soulseek downloads, with live progress</span>
+                  <span>Lidarr requests, with live download progress</span>
                 </div>
                 <IconChevronLeft size={16} style={{ transform: 'rotate(180deg)' }} />
               </button>

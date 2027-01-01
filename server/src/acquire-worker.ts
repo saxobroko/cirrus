@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
-import { acquireConfigured, loadAppSettings } from './app-settings.js'
+import { acquireConfigured, loadAppSettings, slskdConfigured } from './app-settings.js'
 import { DATA_DIR } from './db.js'
 import {
   albumHasFiles,
@@ -8,6 +8,7 @@ import {
   ensureArtistAlbums,
   lidarr,
   scanDownloadedAlbum,
+  searchLidarrAlbums,
   warmLidarrCaches,
   type LidarrAlbum,
   type LidarrRelease,
@@ -341,6 +342,43 @@ async function importGrab(grab: Grab): Promise<void> {
   if (libraryEnabled()) void startLibraryScan(false)
 }
 
+async function grabWithLidarr(state: AcquireRequestRecord[], albumIds: number[]) {
+  worker.phase = 'Searching Lidarr'
+  worker.current = albumIds.length === 1 ? null : `${albumIds.length} albums`
+  if (albumIds.length === 1) {
+    try {
+      const album = await albumDetails(albumIds[0]!)
+      worker.current = `${album.artist.artistName} — ${album.title}`
+    } catch {
+      worker.current = '1 album'
+    }
+  }
+  try {
+    await searchLidarrAlbums(albumIds)
+    logEvent('search', `Lidarr is searching for ${albumIds.length} album${albumIds.length === 1 ? '' : 's'}`)
+  } catch (err) {
+    logEvent('error', err instanceof Error ? err.message : String(err))
+  }
+
+  worker.phase = 'Waiting for Lidarr'
+  const start = Date.now()
+  while (Date.now() - start < STALL_MS) {
+    const { got, total } = await progress(albumIds)
+    worker.current = `${got}/${total} albums`
+    for (const rec of state) {
+      if (rec.status !== 'running') continue
+      const ids = rec.allAlbumIds || rec.albumIds || []
+      const next = await progress(ids)
+      rec.got = next.got
+      rec.total = next.total
+    }
+    saveState(state)
+    if (got === total) break
+    await new Promise((r) => setTimeout(r, 8000))
+  }
+  if (libraryEnabled()) void startLibraryScan(false)
+}
+
 async function progress(ids: number[]): Promise<{ got: number; total: number }> {
   let got = 0
   for (const id of ids) {
@@ -411,43 +449,47 @@ async function processQueue() {
   }
 
   const unique = [...new Set(albumIds)]
-  for (const albumId of unique) {
-    const recs = state.filter((r) => r.status === 'running' && (r.albumIds || []).includes(albumId))
-    try {
-      const album = await albumDetails(albumId)
-      worker.phase = 'Searching Soulseek'
-      const grab = await findAndEnqueue(album)
-      if (!grab) {
-        logEvent('timeout', `No Soulseek match for ${album.artist.artistName} — ${album.title}`)
-        continue
-      }
-      worker.phase = 'Downloading'
-      const ok = await waitForGrab(grab)
-      if (!ok) {
-        for (const f of grab.files) if (f.id) await slskdCancel(grab.username, f.id)
-        logEvent('timeout', `Download failed for ${grab.title}`)
-        continue
-      }
-      const localRoot = localDownloadDir()
-      if (localRoot) {
-        const folder = grab.fileDir.split(/[/\\]/).pop() || grab.fileDir
-        const waitUntil = Date.now() + 60_000
-        while (Date.now() < waitUntil) {
-          const missing = grab.files.filter((f) => {
-            const name = basename(f.filename.replace(/\\/g, '/'))
-            return !existsSync(join(localRoot, folder, name))
-          })
-          if (!missing.length) break
-          await new Promise((r) => setTimeout(r, 2000))
+  if (unique.length && !slskdConfigured()) {
+    await grabWithLidarr(state, unique)
+  } else {
+    for (const albumId of unique) {
+      const recs = state.filter((r) => r.status === 'running' && (r.albumIds || []).includes(albumId))
+      try {
+        const album = await albumDetails(albumId)
+        worker.phase = 'Searching Soulseek'
+        const grab = await findAndEnqueue(album)
+        if (!grab) {
+          logEvent('timeout', `No Soulseek match for ${album.artist.artistName} — ${album.title}`)
+          continue
         }
+        worker.phase = 'Downloading'
+        const ok = await waitForGrab(grab)
+        if (!ok) {
+          for (const f of grab.files) if (f.id) await slskdCancel(grab.username, f.id)
+          logEvent('timeout', `Download failed for ${grab.title}`)
+          continue
+        }
+        const localRoot = localDownloadDir()
+        if (localRoot) {
+          const folder = grab.fileDir.split(/[/\\]/).pop() || grab.fileDir
+          const waitUntil = Date.now() + 60_000
+          while (Date.now() < waitUntil) {
+            const missing = grab.files.filter((f) => {
+              const name = basename(f.filename.replace(/\\/g, '/'))
+              return !existsSync(join(localRoot, folder, name))
+            })
+            if (!missing.length) break
+            await new Promise((r) => setTimeout(r, 2000))
+          }
+        }
+        await importGrab(grab)
+      } catch (err) {
+        logEvent('error', err instanceof Error ? err.message : String(err))
+        for (const rec of recs) {
+          rec.note = err instanceof Error ? err.message.slice(0, 200) : String(err)
+        }
+        saveState(state)
       }
-      await importGrab(grab)
-    } catch (err) {
-      logEvent('error', err instanceof Error ? err.message : String(err))
-      for (const rec of recs) {
-        rec.note = err instanceof Error ? err.message.slice(0, 200) : String(err)
-      }
-      saveState(state)
     }
   }
 

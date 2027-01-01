@@ -337,6 +337,97 @@ export function warmLidarrCaches(): void {
   void lidarrImports()
 }
 
+export async function searchLidarrAlbums(albumIds: number[]): Promise<void> {
+  const ids = [...new Set(albumIds.filter((id) => id > 0))]
+  if (!ids.length) return
+  const command = await lidarr<{ id: number }>('command', {
+    body: { name: 'AlbumSearch', albumIds: ids },
+    timeoutMs: 30_000,
+  })
+  const end = Date.now() + 10 * 60_000
+  while (Date.now() < end) {
+    const current = await lidarr<{ status?: string; message?: string }>(`command/${command.id}`, {
+      timeoutMs: 15_000,
+    })
+    const status = String(current.status || '').toLowerCase()
+    if (status && !['queued', 'started'].includes(status)) {
+      if (status.includes('fail') || (current.message || '').toLowerCase().includes('fail')) {
+        throw new AcquireError(current.message || 'Lidarr album search failed', 502)
+      }
+      return
+    }
+    await new Promise((r) => setTimeout(r, 2000))
+  }
+}
+
+type LidarrQueueRecord = {
+  albumId?: number
+  title?: string
+  status?: string
+  trackedDownloadState?: string
+  size?: number
+  sizeleft?: number
+  downloadClient?: string
+  estimatedCompletionTime?: string
+  album?: { title?: string }
+  artist?: { artistName?: string }
+}
+
+export type LidarrQueueDownload = {
+  user: string
+  name: string
+  files: number
+  size: number
+  done: number
+  speed: number
+  status: string
+  latest: string
+}
+
+function queueStatus(row: LidarrQueueRecord): string {
+  const status = `${row.status ?? ''} ${row.trackedDownloadState ?? ''}`.toLowerCase()
+  if (status.includes('fail')) return 'failed'
+  if (status.includes('complet') || status.includes('import')) return 'done'
+  if (status.includes('download')) return 'downloading'
+  return 'queued'
+}
+
+/** Active Lidarr download-client queue, shaped like the Get music downloads list. */
+export async function lidarrQueueDownloads(): Promise<LidarrQueueDownload[]> {
+  try {
+    let page: LidarrQueueRecord[] | { records?: LidarrQueueRecord[] }
+    try {
+      page = await lidarr<LidarrQueueRecord[] | { records?: LidarrQueueRecord[] }>('queue', {
+        params: { page: 1, pageSize: 50, includeAlbum: true, includeArtist: true },
+        timeoutMs: 15_000,
+      })
+    } catch {
+      page = await lidarr<LidarrQueueRecord[] | { records?: LidarrQueueRecord[] }>('queue', {
+        timeoutMs: 15_000,
+      })
+    }
+    const records = Array.isArray(page) ? page : page.records || []
+    return records.slice(0, 40).map((row) => {
+      const size = row.size || 0
+      const left = row.sizeleft || 0
+      const album = row.album?.title || row.title || 'Download'
+      const artist = row.artist?.artistName
+      return {
+        user: row.downloadClient || 'Lidarr',
+        name: artist ? `${artist} — ${album}` : album,
+        files: 1,
+        size,
+        done: Math.max(0, size - left),
+        speed: 0,
+        status: queueStatus(row),
+        latest: row.estimatedCompletionTime || '',
+      }
+    })
+  } catch {
+    return []
+  }
+}
+
 export async function scanDownloadedAlbum(path: string): Promise<void> {
   const command = await lidarr<{ id: number }>('command', {
     body: { name: 'DownloadedAlbumsScan', path },

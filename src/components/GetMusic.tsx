@@ -93,15 +93,18 @@ function SearchAgainButton({
 function RequestRow({
   r,
   retrying,
+  runningLabel,
   onSearchAgain,
   onHint,
 }: {
   r: AcquireRequest
   retrying?: boolean
+  runningLabel: string
   onSearchAgain?: (r: AcquireRequest) => void
   onHint?: () => void
 }) {
   const tone = statusTone(r.status)
+  const label = r.status === 'running' ? runningLabel : (STATUS_LABEL[r.status] ?? r.status)
   const canRetry = RETRYABLE_STATUSES.has(r.status) && onSearchAgain
   const extra = [
     r.total ? `${r.got ?? 0}/${r.total} albums` : '',
@@ -122,7 +125,7 @@ function RequestRow({
       <div className="acq-row-side">
         <span className={`acq-status acq-status--${tone}`}>
           {tone === 'busy' && <span className="acq-pulse" aria-hidden />}
-          {STATUS_LABEL[r.status] ?? r.status}
+          {label}
         </span>
         {canRetry && (
           <SearchAgainButton
@@ -140,7 +143,7 @@ function DownloadRow({ d }: { d: AcquireDownload }) {
   const pct = d.size > 0 ? Math.min(100, (d.done / d.size) * 100) : 0
   const meta =
     d.status === 'downloading'
-      ? `${formatBytes(d.done)} of ${formatBytes(d.size)} · ${formatBytes(d.speed)}/s`
+      ? `${formatBytes(d.done)} of ${formatBytes(d.size)}${d.speed > 0 ? ` · ${formatBytes(d.speed)}/s` : ''}`
       : `${d.files} file${d.files === 1 ? '' : 's'} · ${formatBytes(d.size)}`
   return (
     <li className={`acq-row acq-dl acq-dl--${d.status}`}>
@@ -166,7 +169,7 @@ function DownloadRow({ d }: { d: AcquireDownload }) {
   )
 }
 
-/** Search MusicBrainz/Lidarr and queue Soulseek downloads through the Cirrus server */
+/** Search MusicBrainz/Lidarr and queue downloads through the Cirrus server */
 export function GetMusic() {
   const viewParam = useLibraryStore((s) => s.viewParam)
   const toast = useToastStore((s) => s.show)
@@ -301,7 +304,7 @@ export function GetMusic() {
           </div>
           <p className="field-hint acq-hint">
             Music requests aren&apos;t set up on this Cirrus server. An admin can
-            connect Lidarr and slskd from Get music settings.
+            connect Lidarr from Get music settings. slskd is optional.
           </p>
         </div>
       </section>
@@ -319,6 +322,8 @@ export function GetMusic() {
   const worker = enabled ? state.requests.worker : null
   const workerBusy = requests.some((r) => r.status === 'running')
   const placeholder = KINDS.find((k) => k.id === kind)!.placeholder
+  const lidarrOnly = enabled && state.grabber === 'lidarr'
+  const runningLabel = lidarrOnly ? 'Searching Lidarr' : 'Searching Soulseek'
 
   return (
     <section className="content-section you-page acq-page">
@@ -410,7 +415,7 @@ export function GetMusic() {
                   {canRetryQueued && queued ? (
                     <div className="acq-row-side">
                       <span className={`acq-status acq-status--${statusTone(queued.status)}`}>
-                        {STATUS_LABEL[queued.status] ?? queued.status}
+                        {queued.status === 'running' ? runningLabel : (STATUS_LABEL[queued.status] ?? queued.status)}
                       </span>
                       <SearchAgainButton
                         busy={retryBusy}
@@ -435,7 +440,9 @@ export function GetMusic() {
                       <span>
                         {done
                           ? queued
-                            ? (STATUS_LABEL[queued.status] ?? queued.status)
+                            ? queued.status === 'running'
+                              ? runningLabel
+                              : (STATUS_LABEL[queued.status] ?? queued.status)
                             : 'Requested'
                           : s === 'failed'
                             ? 'Retry'
@@ -460,7 +467,7 @@ export function GetMusic() {
           </button>
         </div>
       )}
-      {!state && !stateError && <p className="field-hint acq-hint">Connecting to the downloads server…</p>}
+      {!state && !stateError && <p className="field-hint acq-hint">Connecting…</p>}
 
       {enabled && (
         <div className="prefs-card">
@@ -485,6 +492,7 @@ export function GetMusic() {
                   key={r.rid}
                   r={r}
                   retrying={retrying[r.rid]}
+                  runningLabel={runningLabel}
                   onSearchAgain={(req) => void searchAgain(req)}
                   onHint={() => toast('Hold to search again')}
                 />
@@ -493,7 +501,9 @@ export function GetMusic() {
           ) : (
             <p className="field-hint acq-hint">
               Nothing requested yet. Requests skip the queue: they&apos;re added to Lidarr and
-              searched on Soulseek straight away.
+              {lidarrOnly
+                ? ' searched with Lidarr’s download clients straight away.'
+                : ' searched on Soulseek straight away.'}
             </p>
           )}
         </div>
@@ -520,7 +530,9 @@ export function GetMusic() {
               ))}
             </ul>
           ) : (
-            <p className="field-hint acq-hint">No Soulseek transfers right now.</p>
+            <p className="field-hint acq-hint">
+              {lidarrOnly ? 'No Lidarr downloads right now.' : 'No Soulseek transfers right now.'}
+            </p>
           )}
         </div>
       )}

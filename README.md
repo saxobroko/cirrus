@@ -70,7 +70,7 @@ Shots use the copyright-safe demo library (fictional artists and original covers
 - **OpenSubsonic / Subsonic / Navidrome** compatible REST API
 - **Cloudflare Zero Trust** modes (service token, JWT, custom headers)
 - Liked songs, playlists, unlimited autoplay, lyrics enrichment (self-hosted LRCLIB + public fallback)
-- **Get music** — optional Lidarr + slskd requests from the Cirrus UI
+- **Get music** — optional Lidarr requests from the Cirrus UI, with Soulseek through slskd when you want it
 - Docker image with volume for user data
 - **Progressive Web App (PWA)** — install to iPhone/Android home screen for an app-like experience
 
@@ -179,16 +179,24 @@ Cirrus runs without these. Turn on only what you already host.
 
 | Integration | What it does | How to connect |
 |---|---|---|
-| **Lidarr + slskd** | Get music: search, request, Soulseek download, Lidarr import | Get music settings, or `CIRRUS_LIDARR_URL` + `CIRRUS_LIDARR_API_KEY` and `CIRRUS_SLSKD_URL` + `CIRRUS_SLSKD_API_KEY` |
+| **Lidarr** | Get music: search, request, and import. Uses Lidarr’s download clients, or slskd/Soulseek when those are also set | Get music settings, or `CIRRUS_LIDARR_URL` + `CIRRUS_LIDARR_API_KEY`. Optional `CIRRUS_SLSKD_URL` + `CIRRUS_SLSKD_API_KEY` |
 | **MusicBrainz** | Song catalogue for Get music | Public musicbrainz.org by default. Get music settings or `CIRRUS_MUSICBRAINZ_URL` for a LAN mirror |
 | **LRCLIB** | Synced lyrics | `CIRRUS_LRCLIB_URL` (falls back to public lrclib.net) |
 | **beets** | Tag, ReplayGain, MusicBrainz match, inbox import | Bundled in the Docker image. Mount music writable. Optional `CIRRUS_BEETS_INBOX` |
 | **lrcsmith** | Generate missing synced lyrics | `CIRRUS_LRCSMITH_CMD`, or a queue dir plus a separate GPU worker |
 | **DLNA** | Cast to LAN renderers | SSDP, plus `CIRRUS_RENDERERS` when multicast cannot leave the container |
 
-#### Get music (Lidarr + slskd)
+#### Get music (Lidarr, optional slskd)
 
-Cirrus talks to Lidarr and slskd itself. You do not need a separate downloads dashboard.
+Cirrus talks to Lidarr itself. You do not need a separate downloads dashboard. slskd is optional.
+
+**Lidarr only.** Lidarr must already have a download client configured (qBittorrent, SABnzbd, and similar). Cirrus adds the request, tells Lidarr to search, and waits for the import.
+
+1. Run Lidarr on the same LAN as Cirrus, with at least one download client set up in Lidarr.
+2. Open **Get music**, tap the settings button, and enter the Lidarr URL and API key. Save, then use **Test Lidarr**.
+3. Users request songs, albums, or artists from **Get music**. Cirrus adds the release to Lidarr and asks Lidarr to search with its download clients.
+
+**Lidarr + slskd.** Cirrus grabs from Soulseek instead of Lidarr’s download clients.
 
 1. Run Lidarr and slskd on the same LAN as Cirrus. slskd must be logged into Soulseek.
 2. Mount slskd’s completed-download folder into the Cirrus container, for example `/downloads`.
@@ -196,12 +204,18 @@ Cirrus talks to Lidarr and slskd itself. You do not need a separate downloads da
 4. Open **Get music**, tap the settings button, and enter the Lidarr URL and API key, the slskd URL and API key, the Cirrus download path, and the Lidarr download path. Save, then use **Test**.
 5. Users request songs, albums, or artists from **Get music**. Cirrus adds the release to Lidarr, searches Soulseek, downloads through slskd, and asks Lidarr to import.
 
-Env vars for a compose install:
+Env vars for a Lidarr-only compose install:
 
 ```yaml
 environment:
   - CIRRUS_LIDARR_URL=http://192.168.1.20:8686
   - CIRRUS_LIDARR_API_KEY=...
+```
+
+Add these when you also want Soulseek:
+
+```yaml
+environment:
   - CIRRUS_SLSKD_URL=http://192.168.1.20:5030
   - CIRRUS_SLSKD_API_KEY=...
   - CIRRUS_SLSKD_DOWNLOAD_DIR=/downloads

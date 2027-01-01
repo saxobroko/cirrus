@@ -192,8 +192,21 @@ export function musicbrainzBaseUrl(): string {
   return loadAppSettings().musicbrainzUrl
 }
 
+export function lidarrConfigured(settings = loadAppSettings()): boolean {
+  return Boolean(settings.lidarrUrl && settings.lidarrApiKey)
+}
+
+export function slskdConfigured(settings = loadAppSettings()): boolean {
+  return Boolean(settings.slskdUrl && settings.slskdApiKey)
+}
+
+/** Lidarr is enough. slskd is used when both slskd URL and API key are set. */
 export function acquireConfigured(settings = loadAppSettings()): boolean {
-  return Boolean(settings.lidarrUrl && settings.lidarrApiKey && settings.slskdUrl && settings.slskdApiKey)
+  return lidarrConfigured(settings)
+}
+
+export function acquireGrabber(settings = loadAppSettings()): 'slskd' | 'lidarr' {
+  return slskdConfigured(settings) ? 'slskd' : 'lidarr'
 }
 
 export function publicAdminSettings() {
@@ -211,5 +224,6 @@ export function publicAdminSettings() {
     qualityProfileId: s.qualityProfileId,
     metadataProfileId: s.metadataProfileId,
     acquireConfigured: acquireConfigured(s),
+    acquireGrabber: acquireGrabber(s),
   }
 }
