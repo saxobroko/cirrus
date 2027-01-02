@@ -621,7 +621,12 @@ async function main() {
       patch.musicbrainzUrl = parsed.data.musicbrainzUrl.replace(/\/+$/, '')
     }
     if (parsed.data.lidarrUrl !== undefined) patch.lidarrUrl = parsed.data.lidarrUrl.replace(/\/+$/, '')
-    if (parsed.data.slskdUrl !== undefined) patch.slskdUrl = parsed.data.slskdUrl.replace(/\/+$/, '')
+    if (parsed.data.slskdUrl !== undefined) {
+      const url = parsed.data.slskdUrl
+      let end = url.length
+      while (end > 0 && url[end - 1] === '/') end--
+      patch.slskdUrl = url.slice(0, end)
+    }
     if (parsed.data.lidarrApiKey !== undefined && parsed.data.lidarrApiKey.trim()) {
       patch.lidarrApiKey = parsed.data.lidarrApiKey.trim()
     }
