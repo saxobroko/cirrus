@@ -1,3 +1,5 @@
+# Advanced CodeQL setup. Default setup cannot scan Swift here: Capacitor iOS
+# needs npm dependencies and generated web assets before xcodebuild.
 name: CodeQL
 
 on:
